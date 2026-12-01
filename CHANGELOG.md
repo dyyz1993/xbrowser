@@ -2,6 +2,14 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；由 `npm run lint:changelog` 约束（版本条目齐全、格式、去重、降序）。
 
+## [1.39.0] - 2026-12-01
+
+### Added
+- **CDP 交互适配层：Page Profiler + smart-click / smart-type / profile**：一次 `Runtime.evaluate` 探测页面框架指纹（React 版本走 devtools hook 权威、key 形态兜底；Vue2/3、Next（含 App Router 的 `/_next/` 信号）、Nuxt3（`/_nuxt/`）、Angular（ng-version）、Svelte、Solid（资源名启发式）、jQuery、Shadow DOM，<30ms），然后按策略阶梯执行交互——P0 真实事件（Input 域坐标/键流）→ P1 懒加载定位（QQ 邮箱搜索框形态：先点容器等目标出现）→ P2 框架处理器直调（React16 handlers / React17+ props+fiber 上溯 / Vue $listeners+vnode props，受控输入回弹自动降级原生 value setter + onChange），每次降级记录原因，失败返回「试过什么、被什么挡住」的 `tried[]`。同源 iframe 定位自动穿透（坐标换算到顶层视口），OOPIF 走 `--frame`（frame 会话 + frame 坐标）；open shadow DOM 自动穿透。三通道同源：主通道与面板通道直调 `src/interaction/`，桥接通道经 `dist/bridge-entry.js`（`POST /exec {"cmd":"smartClick"|"smartType"|"profile"}`，每条内部命令逐条过守卫，做完自动切回原 tab）。预工具钩子 `smart_interaction_hint.py`（ZCode 侧）在命令含页面点击/输入意图时注入 smart 系列提示（非阻断）。
+
+### Fixed
+- **守卫 `dispatchEvent(new Event('input'/'change'))` 判定保持 warn（放行）**：驱动自己的 `locator.fill` / `selectOption` / `setInputFiles` 管线靠这个表达式过守卫（`element-handle.ts` / `page-file-input.ts` / `locator.ts` 共 10 处）；把规则顺序「修正」成 block 会让 16 个 cdp-driver 用例全红——已回退并用测试钉住（承重墙注释 + 驱动原文表达式的回归用例）。event-simulation 拦截文案与 advisor 代码示例改为优先指向 `xbrowser smart-click` / `xbrowser smart-type`。
+
 ## [1.38.0] - 2026-11-27
 
 ### Added

@@ -47,7 +47,7 @@ npx vitest run tests/cli/session-routes.test.ts  # 快速跑单个测试
 |------|------|
 | `bin/cli.ts` | CLI 入口（`xbrowser` 命令） |
 | `src/` | 核心代码（`browser.ts` / `commands/` / `cli/` / `daemon/` / `cdp-driver/`） |
-| `src/commands/` | 59 个内置命令（goto / click / fill / wait / waitForTimeout / check / uncheck / scroll / browse / record / replay / preview…） |
+| `src/commands/` | 62 个内置命令（goto / click / fill / wait / waitForTimeout / check / uncheck / scroll / browse / record / replay / preview…） |
 | `src/cdp-driver/` | 自研 CDP 驱动（Playwright 替代） |
 | `src/cli/` | 子命令路由（session / plugin / record / preview / viewer） |
 | `src/daemon/` | 后台 daemon + WebSocket preview 服务器 |
@@ -1296,6 +1296,20 @@ xbrowser marketplace publish <plugin-name> --registry https://your-registry.com
 ## 14. CDP 模式踩坑速查
 
 完整内容见 `.opencode/ui-automator/troubleshooting/`。
+
+### smart 系列：框架页面点击/输入的一等命令（2026-12-01）
+
+React/Vue/Next/Nuxt 页面上 `click`/`fill` 没反应时，**先 `xbrowser profile` 看指纹，再用 smart 系列**，不要手搓 fiber / `__reactProps$` / 合成事件（被 CDP Guard 拦，且下个框架版本就失效）：
+
+```bash
+xbrowser profile                                          # react18.3.1 / vue3 / angular22.3.0 / svelte …（<30ms）
+xbrowser smart-click --text 'Connect a domain'            # 策略阶梯：P0 真实事件 → P1 懒加载 → P2 框架直调
+xbrowser smart-type --selector '#q' --text 'hi' --press-enter-after   # 受控回弹自动降级 setter+onChange
+xbrowser smart-click --selector '.wrap input' --lazy-container '.wrap' # QQ 邮箱搜索框形态
+xbrowser smart-click --selector '#agree' --frame captcha.example.com   # OOPIF；同源 iframe 自动穿透
+```
+
+桥接通道等价命令：`POST /exec {"cmd":"smartClick"|"smartType"|"profile","args":{…}}`（server.mjs 加载 `dist/bridge-entry.js`，与主通道同源；每条内部命令逐条过守卫，做完自动切回原 tab）。失败响应带 `tried[]`（试过什么、被什么挡住）。实测校准：CF dash=react-dom 18.3.1（hook 权威），QQ 邮箱搜索框=React 16 懒加载受控。
 
 ### CDP vs Computer Use 分工（必须遵守！）
 
