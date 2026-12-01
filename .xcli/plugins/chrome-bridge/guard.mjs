@@ -21,6 +21,9 @@ const DANGER_CMDS = new Set(['cdp', 'click', 'evaluate']);
 // setFiles（文件上传，server.mjs 编排 Runtime.evaluate → DOM.setFileInputFiles）
 // 设计上放行：它不派发任何合成事件，走的正是 file-input 守卫规则给出的替代
 // 路径——toCdpShape 不认识它，checkBridgeCommand 在展开前即返回放行。
+// smartClick / smartType / profile 本身不是浏览器命令（server 侧编排），直接放行；
+// 但它们内部发出的每一条 evaluate / cdp / trustedClick 仍然逐条过 checkBridgeCommand
+// （见 server.mjs handleSmart 的 exec 注入）——铁律：没有守卫的通道就是裸奔通道。
 
 /**
  * 动态加载规则引擎（dist/index.js 的 createRuleEngine）。
