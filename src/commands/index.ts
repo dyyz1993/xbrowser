@@ -1,5 +1,6 @@
 import './navigation.js';
 import './interaction.js';
+import './smart-interaction.js';
 import './query.js';
 import './wait.js';
 import './scroll.js';
