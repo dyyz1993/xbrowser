@@ -12,6 +12,7 @@ import { describe, it, expect } from 'vitest';
 import type { RuleContext } from '../../src/cdp-interceptor/types.js';
 import { createRuleEngine } from '../../src/cdp-interceptor/rules-engine.js';
 import { fileInputRule } from '../../src/cdp-interceptor/rules/file-input.js';
+import { advise } from '../../src/cdp-interceptor/advisor.js';
 
 function makeCtx(expression: string, method = 'Runtime.evaluate'): RuleContext {
   return {
@@ -100,5 +101,51 @@ describe('file-input rule — synthetic click on a file input', () => {
     });
     expect(d?.ruleId).toBe('event-simulation');
     expect(d?.suggestion).toContain('Input.dispatchMouseEvent');
+  });
+});
+
+describe('guard refusal advice points at the smart series (T4 联动)', () => {
+  const engineFor = () => {
+    const engine = createRuleEngine();
+    engine.start();
+    return engine;
+  };
+  const decide = (expression: string) => engineFor().evaluate({
+    method: 'Runtime.evaluate',
+    params: { expression },
+    sessionId: 's',
+    direction: 'client→browser',
+  });
+
+  it('el.click() advice names smart-click before the raw alternative', () => {
+    const d = decide(`document.querySelector('#btn').click()`);
+    expect(d?.ruleId).toBe('event-simulation');
+    expect(d?.suggestion).toContain('xbrowser smart-click --selector');
+    expect(d?.suggestion).toContain('Input.dispatchMouseEvent');
+  });
+
+  it('synthetic InputEvent refusal advice names smart-type', () => {
+    const d = decide(`el.dispatchEvent(new InputEvent('input', { bubbles: true }))`);
+    expect(d?.ruleId).toBe('event-simulation');
+    expect(d?.action).toBe('block');
+    expect(d?.suggestion).toContain('xbrowser smart-type --selector');
+  });
+
+  it('synthetic Event("input"/"change") is never blocked (the driver itself relies on it) — see interceptor-rules.test.ts', () => {
+    // 规则层是 warn/pass，引擎层对 warn 直接不产生判定（null）；两层都不拦。这里钉住「不被 block」。
+    for (const expr of [
+      `el.dispatchEvent(new Event('change', { bubbles: true }))`,
+      `el.dispatchEvent(new Event('input', { bubbles: true }))`,
+    ]) {
+      const d = decide(expr);
+      expect(d == null || d.action === 'pass', expr).toBe(true);
+    }
+  });
+
+  it('the advisor code example leads with the smart series and tells agents not to hand-roll fiber hacks', () => {
+    const adv = advise({ ruleId: 'event-simulation', action: 'block', severity: 'danger', reason: 'Event simulation detected: "el.click()".' }, 'Runtime.evaluate');
+    expect(adv.codeExample).toContain('xbrowser smart-click --selector');
+    expect(adv.codeExample).toContain('xbrowser smart-type --selector');
+    expect(adv.codeExample).toContain('do not hand-roll fiber hacks');
   });
 });
