@@ -36,6 +36,16 @@ export default defineConfig([
     define: buildDefine,
   },
   {
+    // chrome-bridge server.mjs 加载的交互适配层（smartClick/smartType/Profiler 的桥接入口）——
+    // 与主通道同一份策略代码（src/interaction/ladder.ts），三通道同源
+    entry: ['src/interaction/bridge-entry.ts'],
+    format: ['esm'],
+    dts: false,
+    clean: false,
+    external: ['undici'],
+    define: buildDefine,
+  },
+  {
     entry: ['src/data-collector/index.ts'],
     format: ['esm'],
     dts: true,

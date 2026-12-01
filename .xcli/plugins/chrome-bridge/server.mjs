@@ -204,6 +204,10 @@ function handleExecInner(req, res, cmd, args, clientSel) {
     const clientId = entry[0];
     const client = entry[1];
     if (cmd === 'setFiles') { handleSetFiles(res, args || {}, clientId, client); return; }
+    if (cmd === 'smartClick' || cmd === 'smartType' || cmd === 'profile') {
+      handleSmart(res, cmd, args || {}, clientId, client, clientSel);
+      return;
+    }
     const id = nextId++;
     const t0 = Date.now();
     const t = setTimeout(() => {
@@ -229,11 +233,16 @@ function handleExecInner(req, res, cmd, args, clientSel) {
 const OBJECT_STALE_RE = /Object id doesn't reference a Node|no node with given id/i;
 
 function bridgeCall(client, clientId, cdpArgs, timeoutMs = 20000) {
+  return bridgeSend(client, clientId, 'cdp', cdpArgs, timeoutMs, 'setFiles inner');
+}
+
+// 通用命令往返：给任意 bridge 命令（smart 系列用它发 evaluate / trustedClick / cdp / tab-activate）
+function bridgeSend(client, clientId, cmd, args, timeoutMs = 20000, label = cmd) {
   const id = nextId++;
   return new Promise((resolve, reject) => {
     const t = setTimeout(() => {
       pending.delete(id);
-      log('exec-timeout', `#${clientId} cmd=cdp (setFiles inner)`);
+      log('exec-timeout', `#${clientId} cmd=${cmd} (${label})`);
       reject(new Error('timeout'));
     }, timeoutMs);
     pending.set(id, {
@@ -242,8 +251,105 @@ function bridgeCall(client, clientId, cdpArgs, timeoutMs = 20000) {
       reject: (e) => { clearTimeout(t); reject(e); },
       timer: t,
     });
-    client.ws.send(JSON.stringify({ id, cmd: 'cdp', args: cdpArgs || {} }));
+    client.ws.send(JSON.stringify({ id, cmd, args: args || {} }));
   });
+}
+
+// ── smartClick / smartType / profile：交互适配层（Page Profiler + 策略阶梯）──
+// 策略代码与主通道同源：dist/bridge-entry.js 是 src/interaction/bridge-entry.ts 的构建产物，
+// 这里只负责把它要的 LadderPage 原语接到桥接的 /exec 上（guard.mjs 加载 dist 的同款探测）。
+// P0 真实事件要求页面可见：适配层内部会 tab-activate + 等 outerWidth>0；结束后切回用户原来的 tab。
+/** @type {Promise<any> | null} */
+let interactionModPromise = null;
+function loadInteraction() {
+  if (interactionModPromise) return interactionModPromise;
+  interactionModPromise = (async () => {
+    const { existsSync } = await import('node:fs');
+    const { fileURLToPath } = await import('node:url');
+    const candidates = [];
+    if (process.env.XBROWSER_DIST_DIR) candidates.push(process.env.XBROWSER_DIST_DIR + '/bridge-entry.js');
+    let dir = fileURLToPath(new URL('.', import.meta.url));
+    for (let i = 0; i < 6; i++) {
+      candidates.push(dir + 'dist/bridge-entry.js');
+      dir += '../';
+    }
+    for (const c of candidates) {
+      try {
+        if (!existsSync(c)) continue;
+        const mod = await import(c);
+        if (typeof mod.bridgeSmartClick !== 'function') continue;
+        return mod;
+      } catch { /* try next candidate */ }
+    }
+    return null;
+  })();
+  return interactionModPromise;
+}
+
+async function handleSmart(res, cmd, args, clientId, client, clientSel) {
+  const t0 = Date.now();
+  const finish = (code, body) => {
+    log(code === 200 ? 'exec-ok' : 'exec-fail', `#${clientId} cmd=${cmd} ${Date.now() - t0}ms`);
+    res.writeHead(code, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(body));
+  };
+  const mod = await loadInteraction();
+  if (!mod) {
+    finish(503, { ok: false, error: '[smart] 交互适配层不可用（dist/bridge-entry.js 未找到）——设置 XBROWSER_DIST_DIR 指向 xbrowser 的 dist 后重启 bridge' });
+    return;
+  }
+  const tabId = args.tabId != null && !Number.isNaN(Number(args.tabId)) ? Number(args.tabId) : null;
+  if (tabId == null) {
+    finish(400, { ok: false, error: 'smartClick/smartType/profile requires tabId (the task tab to act on)' });
+    return;
+  }
+  // 记住用户原来的活动 tab：P0 需要把目标 tab 切到前台，做完切回去（不抢用户焦点）
+  // bridgeSend 的返回形状是 { ok, data }——tabId 在 data 里
+  const activeBefore = await bridgeSend(client, clientId, 'active-tab', {}, 8000, 'smart active-tab').catch(() => null);
+  const previousTabId = activeBefore?.data?.tabId ?? null;
+  const reply = await bridgeSend(client, clientId, 'cdp', { tabId, method: 'Runtime.evaluate', params: { expression: '1', returnByValue: true } }, 8000, 'smart tab probe').catch((e) => ({ error: e.message }));
+  if (!reply || reply.ok === false) {
+    finish(400, { ok: false, error: `tab ${tabId} is not reachable: ${String(reply?.error ?? 'no reply')}` });
+    return;
+  }
+  // 铁律：smart 系列内部发出的每条命令逐条过守卫——适配层产出的页面脚本也要被规则引擎看到。
+  // 被拦时把 [CDP-Guard] 原因 | 替代 完整抛出（调用方读得到）。
+  const exec = async (c, a) => {
+    const guard = await checkBridgeCommand(c, a || {});
+    if (guard.blocked) throw new Error(guard.message);
+    return bridgeSend(client, clientId, c, a, 30000, 'smart ' + c);
+  };
+  // 先算结果，再切回原 tab，最后才回应——切回必须在回应之前完成：
+  // server 并发处理请求，若在 finally 里切回，调用方拿到响应后立刻发的下一条命令
+  // 会和切回赛跑（2026-12-01 实测：active-tab 读到的还是目标 tab）。
+  let result = null;
+  let failure = null;
+  try {
+    if (cmd === 'smartClick') result = await mod.bridgeSmartClick(exec, tabId, { selector: args.selector, text: args.text, lazyContainer: args.lazyContainer });
+    else if (cmd === 'smartType') {
+      if (typeof args.text !== 'string') {
+        finish(400, { ok: false, error: 'smartType requires text' });
+        return;
+      }
+      result = await mod.bridgeSmartType(exec, tabId, { selector: args.selector, text: args.text, lazyContainer: args.lazyContainer, pressEnterAfter: args.pressEnterAfter === true });
+    } else {
+      const profile = await mod.bridgeProfile(exec, tabId);
+      result = { profile: mod.describeProfile ? mod.describeProfile(profile) : null, ...profile };
+    }
+  } catch (e) {
+    failure = String(e && e.message || e);
+  }
+  // 切回用户原来的 tab（只在它不是目标 tab 时；tab 已关闭 / 激活失败则如实上报）
+  let restored = null;
+  if (previousTabId && previousTabId !== tabId) {
+    const back = await bridgeSend(client, clientId, 'tab-activate', { tabId: previousTabId }, 8000, 'smart restore-tab').catch((e) => ({ ok: false, error: e.message }));
+    restored = back && back.ok ? { restoredTo: previousTabId } : { restoreFailed: String((back && back.error) || 'no reply') };
+  }
+  if (failure) {
+    finish(502, { ok: false, error: failure, ...(restored || {}) });
+    return;
+  }
+  finish(200, { ok: true, data: { ...result, ...(restored || {}) } });
 }
 
 async function handleSetFiles(res, args, clientId, client) {

@@ -13,7 +13,7 @@
 
 ## Features
 
-- **One command instead of a script** — 59 built-in commands (`scrape`, `click`, `fill`, `search`, `screenshot`, …), each a one-liner
+- **One command instead of a script** — 62 built-in commands (`scrape`, `click`, `fill`, `search`, `screenshot`, …), each a one-liner
 - **Command chains** — string steps together with `&&`, `->`, `,`, `+`, `||`, or pipe and heredoc a whole workflow
 - **Record & replay** — record a flow once to YAML, replay it in CI or export it as a standalone Playwright script; stale selectors re-resolve themselves ([self-healing replay](docs/recording.md))
 - **126 site plugins** — publish, search, and collect on real sites (Dev.to, Juejin, CSDN, GitHub, …), one plugin per site: `xbrowser plugin install <name>`, or scaffold your own with `xbrowser create my-plugin`
@@ -22,7 +22,7 @@
 
 ## 特性
 
-- **一条命令替代一个脚本** — 59 个内置命令（`scrape`、`click`、`fill`、`search`、`screenshot` 等），每个都是一行
+- **一条命令替代一个脚本** — 62 个内置命令（`scrape`、`click`、`fill`、`search`、`screenshot` 等），每个都是一行
 - **命令链** — 用 `&&`、`->`、`,`、`+`、`||` 串联多步，整条流程也可以走管道和 Heredoc
 - **录制 / 回放** — 录一次存成 YAML，CI 里随时回放，也可导出成独立的 Playwright 脚本；选择器失效会自动重新定位（[自愈回放](docs/recording.md)）
 - **126 个站点插件** — 在真实站点上发布、搜索、采集（Dev.to、掘金、CSDN、GitHub 等），一个站点一个插件：`xbrowser plugin install <name>` 安装，或用 `xbrowser create my-plugin` 脚手架写自己的
@@ -942,7 +942,7 @@ npm run validate
 ```
 xbrowser/
 ├── src/
-│   ├── commands/        # 59 个浏览器命令定义
+│   ├── commands/        # 62 个浏览器命令定义
 │   ├── builtins/        # CLI 内置命令（config, plugin, session, create）
 │   ├── recorder/        # 录制引擎（录制器 + 回放器）
 │   ├── session/         # 会话管理

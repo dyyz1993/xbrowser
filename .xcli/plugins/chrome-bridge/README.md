@@ -56,6 +56,24 @@ xbrowser chrome-bridge exec --cmd screenshot                    # 可视区截�
 | screenshot | - | 可视区 PNG base64 |
 | url | tabId? | 当前 tab URL/title |
 | setFiles | tabId?, selector, files[] | **文件上传**：`DOM.setFileInputFiles` 一等命令，见下「文件上传」 |
+| smartClick | tabId, selector?/text?, lazyContainer?, frame? | **框架页面智能点击**：先探测页面指纹，再走 P0 真实事件 → P1 懒加载 → P2 框架直调；见下「smart 系列」 |
+| smartType | tabId, selector, text, lazyContainer?, pressEnterAfter?, frame? | **框架页面智能输入**：真实键流 → 受控回弹检测 → 原生 setter + onChange |
+| profile | tabId | **页面指纹**：React 版本 / Vue / Next / Nuxt / Angular / Svelte / Solid / jQuery / Shadow DOM，<30ms |
+
+## smart 系列（框架页面点击/输入）
+
+React/Vue 页面上 `click`/`fill` 没反应时，用 smart 系列——每次做完自动切回你原来的 tab（不抢焦点），内部每条命令逐条过守卫：
+
+```bash
+xbrowser chrome-bridge exec --cmd profile    --args '{"tabId":123}'
+xbrowser chrome-bridge exec --cmd smartClick --args '{"tabId":123,"selector":"#btn"}'
+xbrowser chrome-bridge exec --cmd smartType  --args '{"tabId":123,"selector":"#q","text":"hi","pressEnterAfter":true}'
+xbrowser chrome-bridge exec --cmd smartClick --args '{"tabId":123,"selector":".wrap input","lazyContainer":".wrap"}'
+```
+
+- 响应 `data` 里带 `strategy`（P0-real-event / P1-locate / P2-framework-call）、`tried[]`（逐级尝试与被挡原因）、`profile` / `profileMs`；smartType 带 `value` 与 `controlledRevert`
+- 目标在**跨域 iframe（OOPIF）**里传 `frame`（URL 子串）——桥接通道暂不支持 frame 会话，会返回诊断；同源 iframe 不需要传，定位脚本自动穿透并把坐标换算到顶层视口
+- 后台 tab 会先 `tab-activate` 等页面可见再发真实事件（Chrome 对后台 tab 丢弃点击/按键），结束后自动切回
 
 ## 文件上传（setFiles = `DOM.setFileInputFiles`）
 

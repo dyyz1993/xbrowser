@@ -1072,11 +1072,31 @@ describe('event-simulation rule — extended patterns', () => {
       expectBlock(d, 'event-simulation', 'warn');
     });
 
-    it('dispatchEvent("input") → blocked (danger)', () => {
+    it('dispatchEvent(new Event("input")) → warn（放行：驱动的 fill/setInputFiles/selectOption 靠它）', () => {
+      // ⚠️ 承重墙（2026-12-01 实测）：规则表里 input/change 那条是 danger，但被更靠前的通用
+      // Event/CustomEvent 规则（warn）遮蔽，实际判定是 warn。src/cdp-driver 的
+      // element-handle.ts / page-file-input.ts / locator.ts 共 10 处正是用这个表达式过守卫的
+      // （fill 清空、setInputFiles 回调、selectOption 回调）。把它改成 block，tests/cdp-driver
+      // 16 个用例全红、locator.fill 在现网直接不可用。要升级先改驱动管线，再动规则顺序。
       const d = eventSimulationRule.evaluate(makeCtx('Runtime.evaluate', {
-        expression: 'el.dispatchEvent(new Event("input"))',
+        expression: `function() {
+          this.dispatchEvent(new Event('input', { bubbles: true }));
+          this.dispatchEvent(new Event('change', { bubbles: true }));
+        }`,
       }));
-      expectBlock(d, 'event-simulation', 'warn');
+      expect(d).not.toBeNull();
+      expect(d!.action).toBe('pass');
+      expect(d!.severity).toBe('warn');
+    });
+
+    it('驱动 setInputFiles 的回调表达式也必须放行（warn）', () => {
+      // page-file-input.ts:69-70 原文形态
+      const d = eventSimulationRule.evaluate(makeCtx('Runtime.evaluate', {
+        expression: "input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true }));",
+      }));
+      expect(d).not.toBeNull();
+      expect(d!.action).toBe('pass');
+      expect(d!.severity).toBe('warn');
     });
 
     it('dispatchEvent(new CompositionEvent(...)) → blocked (info)', () => {
