@@ -7,6 +7,7 @@
 ### Added
 - **第三方插件的访问面报告与安装确认**：插件是进程内代码，权限等于当前用户，还能用浏览器里的登录态——此前装任何插件都不告诉你这些。新增 `xbrowser plugin inspect`（静态读源码：访问的站点、是否用登录态、用到的 Node 能力及 `文件:行` 证据、`risk`）与安装闸门：风险为 `high` 的远程插件必须有人确认（终端询问；无终端直接拒绝并附报告，`--yes` 表示已读并同意），`medium` 仅对未审核来源询问，marketplace 上已审核的打印一行披露；闸门在安装器内部，早于任何代码加载。MCP 新增 `plugin_inspect` / `plugin_validate`。这是披露而非沙箱。
 - **`xbrowser plugin validate`**：发布 / 安装前自检——package.json 与入口文件（ESM 或 CommonJS）、市场元数据、`xbrowser.permissions` 声明与实际使用是否一致；不可用时退出码 1。
+- **内置插件包 `api-search`**：maven、packagist、rubygems、nuget、crates、semanticscholar、pubmed、stackoverflow、pypi 九个只封装公开 JSON 接口的插件收成一个**随 npm 包发的内置插件包**，免安装，命令语法不变（`xbrowser maven search jackson`）。机制：源码在 `src/plugin-packs/`，构建到 `dist/plugin-packs/<pack>/`，插件加载器把它当作优先级最低的根目录（用户自己装的同名插件优先）；`xbrowser plugin list` / `plugin search` 中显示为 `builtin`，不能卸载。移植对照：先用旧实现对线上 API 录下黄金夹具，新实现须请求相同、输出相同。
 - **MCP 插件发现工具**：`plugin_search` / `plugin_info` / `plugin_list` 三个只读工具，与 `xbrowser plugin search|info|list` 共用同一份实现（`src/plugin/discovery.ts`），agent 不必离开 MCP 就能找到并了解插件。MCP `initialize` 返回的版本改为读 package.json（此前回退到写死的 1.23.0）。
 - **`plugin search` / `plugin info` 按来源合并**：一个插件一条结果，`sources[]` 列出本地已装版本、市场版本、npm 版本，`installed` / `latest` / `updateAvailable` 直接可比；某个来源不可达时写进 `errors[]`，不再静默消失。
 
@@ -19,6 +20,10 @@
 - **npm 的 `--tag` / `--site` 过滤从未生效**：它们作为额外的 `keywords:` 项把查询串推过 64 字符，同样 400；改为取回结果后按 keywords 在客户端过滤。
 - **搜索不再被 marketplace 的缓存串台误导**：marketplace 的 API 缓存键不含 `search`，`search=zhihu` 会被答以 60 秒内别人的查询结果（上游 bug，见 xbrowser-marketplace `api-cache.ts`）；查询词是插件名时客户端直接按 slug 查详情接口，搜索结果只保留与查询词匹配的条目。上游修复仍需在市场后端完成。
 - **安装市场包不再生成假插件**：包里没有入口文件时，此前会写一个每个命令都返回「executed」的占位插件；现在直接报错并清理，不留下调不通的幽灵插件。
+
+- **`maven search` 崩溃**：把 Maven Central 返回的打包类型（字符串）当数组调用 `.join`，线上必抛 `TypeError`；移入内置包时修正。
+- **`pypi search` 恒为零结果**（已知限制，未修）：PyPI 对非浏览器请求返回人机验证页，HTML 解析拿不到条目；要能用需要走浏览器，属于另一类命令。
+- **`semanticscholar search` 匿名限流**（已知限制，未修）：不带 API key 的请求常被 HTTP 429 拒绝，命令如实报错而不是返回空结果。
 
 ## [1.39.0] - 2026-12-01
 

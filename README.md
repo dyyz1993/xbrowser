@@ -16,7 +16,7 @@
 - **One command instead of a script** — 62 built-in commands (`scrape`, `click`, `fill`, `search`, `screenshot`, …), each a one-liner
 - **Command chains** — string steps together with `&&`, `->`, `,`, `+`, `||`, or pipe and heredoc a whole workflow
 - **Record & replay** — record a flow once to YAML, replay it in CI or export it as a standalone Playwright script; stale selectors re-resolve themselves ([self-healing replay](docs/recording.md))
-- **126 site plugins** — publish, search, and collect on real sites (Dev.to, Juejin, CSDN, GitHub, …), one plugin per site: `xbrowser plugin install <name>`, or scaffold your own with `xbrowser create my-plugin`
+- **117 site plugins + built-in packs** — publish, search, and collect on real sites (Dev.to, Juejin, CSDN, GitHub, …), one plugin per site: `xbrowser plugin install <name>`, or scaffold your own with `xbrowser create my-plugin`
 - **Built for AI agents** — built-in MCP server (`xbrowser mcp`), `--json` output, token-friendly page snapshots
 - **Use the browser you already have** — attach to a running Chrome over CDP and keep your logins; multi-session, daemon mode, and a [stealth layer](docs/stealth.md)
 
@@ -25,7 +25,7 @@
 - **一条命令替代一个脚本** — 62 个内置命令（`scrape`、`click`、`fill`、`search`、`screenshot` 等），每个都是一行
 - **命令链** — 用 `&&`、`->`、`,`、`+`、`||` 串联多步，整条流程也可以走管道和 Heredoc
 - **录制 / 回放** — 录一次存成 YAML，CI 里随时回放，也可导出成独立的 Playwright 脚本；选择器失效会自动重新定位（[自愈回放](docs/recording.md)）
-- **126 个站点插件** — 在真实站点上发布、搜索、采集（Dev.to、掘金、CSDN、GitHub 等），一个站点一个插件：`xbrowser plugin install <name>` 安装，或用 `xbrowser create my-plugin` 脚手架写自己的
+- **117 个站点插件 + 内置插件包** — 在真实站点上发布、搜索、采集（Dev.to、掘金、CSDN、GitHub 等），一个站点一个插件：`xbrowser plugin install <name>` 安装，或用 `xbrowser create my-plugin` 脚手架写自己的
 - **为 AI Agent 而生** — 内置 MCP Server（`xbrowser mcp`）、`--json` 输出、对 token 友好的页面快照
 - **复用你已有的浏览器** — 通过 CDP 连接正在运行的 Chrome、保留登录态；多会话并行、Daemon 常驻、[Stealth 伪装层](docs/stealth.md)
 
@@ -959,7 +959,7 @@ xbrowser/
 │   └── config.ts        # 配置管理
 ├── bin/
 │   └── cli.ts           # CLI 入口
-├── .xcli/plugins/       # 站点插件（126 个）
+├── .xcli/plugins/       # 站点插件（117 个）+ src/plugin-packs/（内置包）
 ├── tests/               # 测试
 └── docs/                # 文档
 ```
@@ -972,7 +972,7 @@ xbrowser/
 | **Setup** | `npm i -g` — 0 config | Install + browser download | Install + browser download | Install + WebDriver + drivers |
 | **Web Scraping** | Built-in (`scrape`, `crawl`, `map`) | Write custom scripts | Write custom scripts | Write custom scripts |
 | **Search** | Built-in multi-engine (`search`) | No | No | No |
-| **Plugin Ecosystem** | 126 plugins | Limited | Limited | No |
+| **Plugin Ecosystem** | 117 plugins + built-in packs | Limited | Limited | No |
 | **No Code Required** | ✅ CLI commands | ❌ Must write JS/TS | ❌ Must write JS/TS | ❌ Must write code |
 | **Headless Mode** | ✅ Default | ✅ | ✅ | ✅ |
 | **Record/Replay** | ✅ Built-in (`record`/`replay`) | ✅ Codegen | ❌ | ❌ |

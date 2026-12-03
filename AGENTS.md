@@ -51,7 +51,8 @@ npx vitest run tests/cli/session-routes.test.ts  # 快速跑单个测试
 | `src/cdp-driver/` | 自研 CDP 驱动（Playwright 替代） |
 | `src/cli/` | 子命令路由（session / plugin / record / preview / viewer） |
 | `src/daemon/` | 后台 daemon + WebSocket preview 服务器 |
-| `.xcli/plugins/` | **插件主目录**（126 个插件） |
+| `.xcli/plugins/` | **插件主目录**（117 个插件） |
+| `src/plugin-packs/` | **内置插件包**（随 npm 发、免安装；构建到 `dist/plugin-packs/`，优先级最低的插件根目录） |
 | `.xcli/storage/` | 插件持久化数据（cookie、登录态、运行缓存） |
 | `tests/` | 单元/E2E 测试 |
 | `lint-scripts/` | lint 规则（Plugin Contract 校验、参数检查） |
@@ -818,6 +819,15 @@ xbrowser plugin validate <目录> [--json]             # 装之前 / 发之前�
 - 改判定的用例：故意写的坏样本（导入 `child_process`、读 `GITHUB_TOKEN`、POST 到外部主机）必须判 `high` 且证据落在对应行——`tests/plugin/access-report.test.ts` 第一组；它一旦变成「无害」，检测器就是摆设。
 - MCP：`plugin_inspect`（同 inspect）、`plugin_validate`（同 validate）。
 
+#### 10.0.10 内置插件包：纯 API 的站点收进一个包（2026-12-04）
+
+「一个站点一个目录」对**不需要登录、不需要浏览器**的站点是纯开销：每个目录 50 行里一半是 `createSite` + `package.json` + 测试样板，而且没人装。这类能力做成内置插件包，随 npm 包发，免安装。
+
+- **源码**在 `src/plugin-packs/<pack>/`：`index.ts`（入口，逐站点 `registerSite`）、`engine.ts`（列表型搜索命令的公共骨架）、`providers.ts`（各站点的 URL、取数路径、行映射）、`pack.json`（包元数据，含 `xbrowser.sites` 每站点的描述与命令）。tsup 把它打成 `dist/plugin-packs/<pack>/index.js` + `package.json`（zod 与 xcli-core 保持外部引用）。
+- **加载**：`src/plugin/builtin-packs.ts` 把 `dist/plugin-packs/` 作为优先级最低的插件根目录交给加载器；`xbrowser plugin list` / `plugin search` 里显示为 `builtin`，不能 `uninstall`。命令语法不变（`xbrowser maven search jackson`）。
+- **什么时候该进包、什么时候不该**：只要 fetch 一个公开 JSON 接口、无登录态、无页面渲染 → 进包。要登录、要点页面、要过风控的站点**不要**进包（它们需要 `--bridge` / viewer / 任务分组那一整套，插件目录才是对的容器）。
+- **移植纪律（把旧插件收进包时）**：删旧目录之前，先用旧实现对线上 API 各录一份黄金夹具（`tests/plugin-packs/fixtures/<site>.<cmd>.json`：请求、响应、旧输出），新实现必须做到**请求相同、输出相同**。旧实现在线上本来就坏的（如 `maven search` 把字符串当数组 `.join`）、或被站点挡住的（如 `pypi search` 拿到的是人机验证页），在 providers.ts 顶部说明里写清楚，不要悄悄「修好」或悄悄保留。线上录制不到的（限流 429）用合成样本并标注 `synthetic: true`。
+
 ### 10.1 插件结构（参考）
 
 ```
@@ -941,6 +951,7 @@ if (!page) throw new Error('需要浏览器页面');
 2. `../.xcli/plugins/`
 3. `~/.xcli/plugins/`
 4. `~/.xbrowser/plugins/`
+5. `dist/plugin-packs/` — 内置插件包（随 npm 包发），同名时被上面任何一项覆盖
 
 本地优先于全局。**开发时直接编辑 `.xcli/plugins/<name>/` 即可生效，无需 npm link。**
 
