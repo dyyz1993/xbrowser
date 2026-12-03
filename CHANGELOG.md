@@ -5,6 +5,8 @@
 ## [1.40.0] - 2026-12-03
 
 ### Added
+- **第三方插件的访问面报告与安装确认**：插件是进程内代码，权限等于当前用户，还能用浏览器里的登录态——此前装任何插件都不告诉你这些。新增 `xbrowser plugin inspect`（静态读源码：访问的站点、是否用登录态、用到的 Node 能力及 `文件:行` 证据、`risk`）与安装闸门：风险为 `high` 的远程插件必须有人确认（终端询问；无终端直接拒绝并附报告，`--yes` 表示已读并同意），`medium` 仅对未审核来源询问，marketplace 上已审核的打印一行披露；闸门在安装器内部，早于任何代码加载。MCP 新增 `plugin_inspect` / `plugin_validate`。这是披露而非沙箱。
+- **`xbrowser plugin validate`**：发布 / 安装前自检——package.json 与入口文件（ESM 或 CommonJS）、市场元数据、`xbrowser.permissions` 声明与实际使用是否一致；不可用时退出码 1。
 - **MCP 插件发现工具**：`plugin_search` / `plugin_info` / `plugin_list` 三个只读工具，与 `xbrowser plugin search|info|list` 共用同一份实现（`src/plugin/discovery.ts`），agent 不必离开 MCP 就能找到并了解插件。MCP `initialize` 返回的版本改为读 package.json（此前回退到写死的 1.23.0）。
 - **`plugin search` / `plugin info` 按来源合并**：一个插件一条结果，`sources[]` 列出本地已装版本、市场版本、npm 版本，`installed` / `latest` / `updateAvailable` 直接可比；某个来源不可达时写进 `errors[]`，不再静默消失。
 

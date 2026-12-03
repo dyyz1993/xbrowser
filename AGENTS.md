@@ -802,6 +802,22 @@ describe('<name> plugin', () => {
 
 ---
 
+#### 10.0.9 第三方插件：访问面报告与安装确认（2026-12-04）
+
+插件是跑在 xbrowser 进程里的代码，权限等于当前用户；经 chrome-bridge 还能用浏览器里的全部登录态。装别人写的插件之前，先看它能拿到什么：
+
+```bash
+xbrowser plugin inspect <目录|已装插件名> [--json]   # 访问面报告：站点、是否用登录态、Node 能力（带 file:line 证据）、risk
+xbrowser plugin validate <目录> [--json]             # 装之前 / 发之前自检：package.json、入口文件、市场元数据 + 访问面报告
+```
+
+- **风险分级**：`high` = 能跑 shell / 生成代码，或「读凭证 + 联网」「读 cookie + 联网」；`medium` = 写文件、读凭证、读 cookie、用登录态；其余 `low`。
+- **安装闸门**在安装器内部——文件落地并校验之后、任何代码被加载之前，CLI / 命令链 / MCP 都绕不过：`low` 直接装；`high` 必须有人同意（终端里打印报告后询问；非终端——脚本、agent、命令链——直接拒绝并在错误里附上报告，重新执行时加 `--yes` 才算同意）；`medium` 只有来源未经审核时才询问（marketplace 上 `approved` 的条目打印一行披露后放行；npm / git / URL 来源一律按未审核处理）；本地目录是用户手边的代码，只提示不询问。
+- **能力清单**（可在 `package.json` 的 `xbrowser.permissions` 里声明；不声明时 `validate` 会提示）：`shell` `dynamic-code` `env-secrets` `filesystem-write` `filesystem-read` `network` `cookies` `clipboard` `process-control`。声明了但不齐，`validate` 逐条警告 `uses "<能力>" but xbrowser.permissions does not declare it`。
+- **这是披露，不是沙箱**：静态读源码，不执行任何代码，也不阻止插件做这些事。真正的强制隔离（权限拒绝 / 进程外运行）是后续工作，别把这层当成安全边界。
+- 改判定的用例：故意写的坏样本（导入 `child_process`、读 `GITHUB_TOKEN`、POST 到外部主机）必须判 `high` 且证据落在对应行——`tests/plugin/access-report.test.ts` 第一组；它一旦变成「无害」，检测器就是摆设。
+- MCP：`plugin_inspect`（同 inspect）、`plugin_validate`（同 validate）。
+
 ### 10.1 插件结构（参考）
 
 ```
