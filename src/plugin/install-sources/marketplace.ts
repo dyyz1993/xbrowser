@@ -72,12 +72,15 @@ export async function installFromMarketplace(
 
   writeMarketplacePackageJson(plugin, slug, name, baseUrl, targetDir);
 
-  ensureIndexFile(plugin, name, targetDir);
-
+  // No entry file = a broken package. An earlier version fabricated a stub plugin
+  // here whose every command answered "executed": the install looked successful
+  // and nothing worked. Fail loudly and leave nothing behind.
   const verify = verifyPlugin(targetDir, { metadataField: 'xbrowser' });
   if (!verify.valid) {
     safeCleanup(targetDir);
-    throw new Error(`Invalid marketplace plugin: ${verify.error}`);
+    throw new Error(
+      `Invalid marketplace plugin: ${verify.error} ("${name}") — nothing was installed; the published package is broken, not this install.`,
+    );
   }
 
   const trackUrl = `${baseUrl}/api/plugins/${realSlug}/install`;
@@ -240,46 +243,5 @@ function writeMarketplacePackageJson(
     } catch {
       writeFileSync(pkgPath, JSON.stringify(packageJson, null, 2));
     }
-  }
-}
-
-function ensureIndexFile(
-  plugin: Record<string, unknown>,
-  name: string,
-  targetDir: string
-): void {
-  if (!existsSync(resolve(targetDir, 'index.ts')) && !existsSync(resolve(targetDir, 'index.js'))) {
-    const commands = (plugin.commands || []) as string[];
-    const commandHandlers = commands.length > 0
-      ? commands.map((cmd: string) => {
-          return [
-            `  site.command('${cmd}', {`,
-            `    description: '${cmd} command',`,
-            `    handler: async () => ({ data: { message: '${cmd} executed' }, tips: [] }),`,
-            `  });`,
-          ].join('\n');
-        }).join('\n')
-      : [
-          `  site.command('hello', {`,
-          `    description: 'Hello from ${name}',`,
-          `    handler: async () => ({ data: { message: 'Hello from ${name}!' }, tips: [] }),`,
-          `  });`,
-        ].join('\n');
-
-    writeFileSync(
-      resolve(targetDir, 'index.ts'),
-      [
-        `import type { XCLIAPI } from '@dyyz1993/xcli-core';`,
-        ``,
-        `export default function (xcli: XCLIAPI): void {`,
-        `  const site = xcli.createSite({`,
-        `    name: '${name}',`,
-        `    url: 'https://example.com',`,
-        `  });`,
-        ``,
-        commandHandlers,
-        `}`,
-      ].join('\n')
-    );
   }
 }

@@ -38,6 +38,7 @@ import {
   downloadToFile,
   extractTarGz,
   verifyPlugin,
+  safeCleanup,
 } from '@dyyz1993/xcli-core';
 import { getMarketplaceUrl } from '../../src/config.js';
 
@@ -463,7 +464,7 @@ describe('install-sources/marketplace', () => {
     expect(result.path).toContain('actual-slug');
   });
 
-  it('should handle plugin with no commands generating default hello command', async () => {
+  it('does not fabricate an entry file when the package has none', async () => {
     mockFetch
       .mockResolvedValueOnce({
         ok: true,
@@ -479,13 +480,50 @@ describe('install-sources/marketplace', () => {
       })
       .mockResolvedValueOnce({ ok: true });
 
-    // Create a manifest with no index.ts so ensureIndexFile creates a default
+    // A package whose manifest carries no entry file
     setupManifestDownloadWithFiles([
       { path: 'readme.md', content: Buffer.from('# NoCmd plugin').toString('base64') },
     ]);
     vi.mocked(verifyPlugin).mockReturnValue({ valid: true, warnings: [] });
 
     const result = await installFromMarketplace(pluginsDir, 'no-cmd');
+
+    // An earlier version wrote a stub index.ts here whose every command answered
+    // "executed" — the install looked successful and nothing worked.
     expect(result.id).toBe('no-cmd');
+    expect(existsSync(resolve(pluginsDir, 'no-cmd', 'index.ts'))).toBe(false);
+    expect(existsSync(resolve(pluginsDir, 'no-cmd', 'index.js'))).toBe(false);
+  });
+
+  it('rejects a package with no entry file and leaves nothing behind', async () => {
+    mockFetch
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: { slug: 'no-entry', name: 'NoEntry', description: 'x', commands: ['run'] },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 302,
+        headers: { get: (name: string) => name === 'location' ? 'https://cdn.test/ne.tar.gz' : null },
+      });
+
+    setupManifestDownloadWithFiles([
+      { path: 'readme.md', content: Buffer.from('# no entry').toString('base64') },
+    ]);
+    // what xcli-core's verifyPlugin answers for a package without index.ts / index.js
+    vi.mocked(verifyPlugin).mockReturnValue({
+      valid: false,
+      error: 'No index.ts or index.js entry point found',
+      warnings: [],
+    });
+
+    await expect(installFromMarketplace(pluginsDir, 'no-entry')).rejects.toThrow(
+      'Invalid marketplace plugin: No index.ts or index.js entry point found ("no-entry")',
+    );
+    // safeCleanup is a no-op mock here; the contract is that it is asked to remove the target
+    expect(safeCleanup).toHaveBeenCalledWith(resolve(pluginsDir, 'no-entry'));
   });
 });

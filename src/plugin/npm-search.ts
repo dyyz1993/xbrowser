@@ -1,5 +1,5 @@
 import type { NPMPluginSearchResult, SearchOptions } from './types.js';
-import { NPM_REGISTRY_URL, NPM_SCOPE } from '../config.js';
+import { NPM_REGISTRY_URL } from '../config.js';
 import { ensureProxyFetch } from '../utils/proxy-fetch.js';
 
 export class NPMSearcher {
@@ -7,7 +7,7 @@ export class NPMSearcher {
     await ensureProxyFetch();
     const { query = '', tag, site, limit = 20 } = options;
 
-    const npmQuery = this.buildQuery(query, tag, site);
+    const npmQuery = this.buildQuery(query);
     const url = `${NPM_REGISTRY_URL}/-/v1/search?text=${encodeURIComponent(npmQuery)}&size=${limit}`;
 
     try {
@@ -22,7 +22,9 @@ export class NPMSearcher {
       };
       const results = data.objects.map((obj) => this.parseNPMPackage(obj.package));
 
-      return results;
+      // tag / site are filtered here, not sent to npm: as extra `keywords:` terms
+      // they pushed `text` past npm's 64-character limit, so they never worked.
+      return results.filter((r) => this.hasKeyword(r, tag) && this.hasKeyword(r, site));
     } catch (e) {
       if (e instanceof Error) {
         throw new Error(`Failed to search npm: ${e.message}`);
@@ -31,27 +33,28 @@ export class NPMSearcher {
     }
   }
 
-  private static buildQuery(query: string, tag?: string, site?: string): string {
-    const parts: string[] = [];
+  private static hasKeyword(result: NPMPluginSearchResult, want?: string): boolean {
+    if (!want) return true;
+    const needle = want.toLowerCase();
+    return (result.keywords ?? []).some((k) => k.toLowerCase() === needle);
+  }
 
-    parts.push(`scope:${NPM_SCOPE.slice(0, -1)}`);
+  /** npm rejects a `text` longer than this (HTTP 400, `ERR_TEXT_LENGTH`) */
+  private static readonly MAX_QUERY_LENGTH = 64;
 
-    if (query) {
-      parts.push(query);
-    }
-
-    parts.push('keywords:xbrowser-plugin');
-    parts.push('keywords:xbrowser');
-
-    if (tag) {
-      parts.push(`keywords:${tag}`);
-    }
-
-    if (site) {
-      parts.push(`keywords:${site}`);
-    }
-
-    return parts.join(' ');
+  /**
+   * `query keywords:xbrowser-plugin keywords:xbrowser`, cut to npm's limit.
+   *
+   * No `scope:` term. The old query opened with `scope:@xbrowser` (16 chars),
+   * which left room for a 5-letter query at most: "doubao" and "juejin" both
+   * answered HTTP 400 (2026-12-03 实测). That term never kept unscoped
+   * `xbrowser-plugin-*` packages out of the results either, so dropping it
+   * loses nothing. If the query is still too long, the keywords go first.
+   */
+  private static buildQuery(query: string): string {
+    const terms = [query, 'keywords:xbrowser-plugin', 'keywords:xbrowser'].filter(Boolean);
+    while (terms.length > 1 && terms.join(' ').length > this.MAX_QUERY_LENGTH) terms.pop();
+    return terms.join(' ').slice(0, this.MAX_QUERY_LENGTH);
   }
 
   private static parseNPMPackage(pkg: unknown): NPMPluginSearchResult {

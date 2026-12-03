@@ -937,6 +937,15 @@ xbrowser plugin schema <plugin> <command>
 xbrowser plugin schema <plugin> <command> --json
 ```
 
+### 10.6.1 找插件：一份实现，三个入口
+
+`xbrowser plugin search|info`、命令链里的 `plugin search`、MCP 的 `plugin_search` / `plugin_info` / `plugin_list` 全部走 `src/plugin/discovery.ts`——改搜索行为只改这一处，三处同时生效。一个插件一条结果，`sources[]` 列出已安装 / marketplace / npm 各自的版本，`updateAvailable` 直接可比，来源不可达进 `errors[]`（不静默）。
+
+- 搜索不加载插件代码、不探测登录态（只读 package.json）。
+- 查询词是插件名时直接查 `/api/plugins/<slug>`：marketplace 的 API 缓存键不含 `search`（上游 `api-cache.ts` 的 `CACHEABLE_PARAMS`），搜索接口会返回 60 秒内别人的查询结果；详情接口的缓存键是 slug，不受影响。
+- npm 搜索的 `text` 上限 64 字符：查询串不要再加 `scope:` 之类的固定项；tag / site 在客户端按 keywords 过滤。
+- **实测 CLI 行为前先 `xbrowser --version`**：全局命令可能落后于仓库（2026-12-03：全局 1.31.0 对 master 1.39.0，两个「缺陷」其实是旧版现象）。验证 master 用 `node dist/cli.js`。
+
 ### 10.7 需要登录的插件
 
 ```typescript
