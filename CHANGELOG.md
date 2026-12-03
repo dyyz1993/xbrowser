@@ -2,7 +2,7 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；由 `npm run lint:changelog` 约束（版本条目齐全、格式、去重、降序）。
 
-## [1.40.0] - 2026-12-03
+## [1.40.0] - 2026-12-04
 
 ### Added
 - **第三方插件的访问面报告与安装确认**：插件是进程内代码，权限等于当前用户，还能用浏览器里的登录态——此前装任何插件都不告诉你这些。新增 `xbrowser plugin inspect`（静态读源码：访问的站点、是否用登录态、用到的 Node 能力及 `文件:行` 证据、`risk`）与安装闸门：风险为 `high` 的远程插件必须有人确认（终端询问；无终端直接拒绝并附报告，`--yes` 表示已读并同意），`medium` 仅对未审核来源询问，marketplace 上已审核的打印一行披露；闸门在安装器内部，早于任何代码加载。MCP 新增 `plugin_inspect` / `plugin_validate`。这是披露而非沙箱。
@@ -18,9 +18,8 @@
 - **命令链 / MCP 里的 `plugin search` 也能搜到市场**：内置命令表那份实现依赖 marketplace 插件从未注册的 `search` 命令，市场分支恒为空；两份实现合并为一份。
 - **npm 搜索对 6 个字母以上的查询词必然失败**：npm 要求 `text` 不超过 64 字符，查询串开头的 `scope:@xbrowser` 占掉 16 个，`doubao`、`juejin` 都答 HTTP 400（`ERR_TEXT_LENGTH`）并被静默吞掉；去掉该项，超长时先舍弃 keywords。
 - **npm 的 `--tag` / `--site` 过滤从未生效**：它们作为额外的 `keywords:` 项把查询串推过 64 字符，同样 400；改为取回结果后按 keywords 在客户端过滤。
-- **搜索不再被 marketplace 的缓存串台误导**：marketplace 的 API 缓存键不含 `search`，`search=zhihu` 会被答以 60 秒内别人的查询结果（上游 bug，见 xbrowser-marketplace `api-cache.ts`）；查询词是插件名时客户端直接按 slug 查详情接口，搜索结果只保留与查询词匹配的条目。上游修复仍需在市场后端完成。
+- **搜索不再被 marketplace 的缓存串台误导**：marketplace 的 API 缓存键不含 `search`，`search=zhihu` 会被答以 60 秒内别人的查询结果（上游 bug，见 xbrowser-marketplace `api-cache.ts`）；查询词是插件名时客户端直接按 slug 查详情接口，搜索结果只保留与查询词匹配的条目。上游修复已于 2026-12-03 上线（xbrowser-marketplace #46：带凭证或带自由文本参数的请求不再缓存）。
 - **安装市场包不再生成假插件**：包里没有入口文件时，此前会写一个每个命令都返回「executed」的占位插件；现在直接报错并清理，不留下调不通的幽灵插件。
-
 - **`maven search` 崩溃**：把 Maven Central 返回的打包类型（字符串）当数组调用 `.join`，线上必抛 `TypeError`；移入内置包时修正。
 - **`pypi search` 恒为零结果**（已知限制，未修）：PyPI 对非浏览器请求返回人机验证页，HTML 解析拿不到条目；要能用需要走浏览器，属于另一类命令。
 - **`semanticscholar search` 匿名限流**（已知限制，未修）：不带 API key 的请求常被 HTTP 429 拒绝，命令如实报错而不是返回空结果。
