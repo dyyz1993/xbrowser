@@ -1,0 +1,42 @@
+{
+ "site": "semanticscholar",
+ "command": "search",
+ "params": {
+  "query": "attention is all you need",
+  "limit": 5
+ },
+ "synthetic": true,
+ "note": "The live API answered HTTP 429 (anonymous rate limit) on every attempt of the 2026-12-04 recording session. This body follows the API's documented shape; the output is what the OLD plugin returned for it.",
+ "recorded": [
+  {
+   "url": "https://api.semanticscholar.org/graph/v1/paper/search?query=attention%20is%20all%20you%20need&limit=5&fields=title,authors,year,externalIds,citationCount,openAccessPdf",
+   "headers": {},
+   "status": 200,
+   "body": "{\"total\":2,\"offset\":0,\"next\":0,\"data\":[{\"paperId\":\"6c8a4d2e1f0b3a9c7d5e2f4a6b8c0d1e\",\"externalIds\":{\"DOI\":\"10.48550/arXiv.1706.03762\",\"ArXiv\":\"1706.03762\"},\"title\":\"Attention is All you Need\",\"authors\":[{\"authorId\":\"1\",\"name\":\"A. Vaswani\"},{\"authorId\":\"2\",\"name\":\"N. Shazeer\"},{\"authorId\":\"3\",\"name\":\"N. Parmar\"},{\"authorId\":\"4\",\"name\":\"J. Uszkoreit\"}],\"year\":2017,\"citationCount\":175000,\"openAccessPdf\":{\"url\":\"https://arxiv.org/pdf/1706.03762\",\"status\":\"GREEN\"}},{\"paperId\":\"abc123\",\"title\":\"Attention Is All You Need\",\"year\":null,\"authors\":[{\"name\":\"Vaswani\"}],\"citationCount\":90000,\"externalIds\":{}}]}"
+  }
+ ],
+ "output": {
+  "success": true,
+  "data": [
+   {
+    "rank": 1,
+    "paperId": "6c8a4d2e1f0b3a9c7d5e2f4a6b8c0d1e",
+    "title": "Attention is All you Need",
+    "year": 2017,
+    "authors": "A. Vaswani, N. Shazeer, N. Parmar",
+    "citationCount": 175000,
+    "url": "https://doi.org/10.48550/arXiv.1706.03762"
+   },
+   {
+    "rank": 2,
+    "paperId": "abc123",
+    "title": "Attention Is All You Need",
+    "year": "",
+    "authors": "Vaswani",
+    "citationCount": 90000,
+    "url": "https://www.semanticscholar.org/paper/abc123"
+   }
+  ],
+  "tips": []
+ }
+}

@@ -1,14 +1,14 @@
 # 插件完成度看板
 
 > **自动生成，请勿手改** · 由 `lint-scripts/check-plugin-status.mjs` 生成
-> 生成时间：2026-11-27 · 规范见 `docs/plans/2026-06-27-plugin-completion-spec.md`
+> 生成时间：2026-12-03 · 规范见 `docs/plans/2026-06-27-plugin-completion-spec.md`
 
 ## 汇总
 
 | 指标 | 值 |
 |------|-----|
-| 插件总数 | 127 |
-| ✅ 已完成（有实现+有测试） | 127 |
+| 插件总数 | 118 |
+| ✅ 已完成（有实现+有测试） | 118 |
 | 🟡 有实现无测试 | 0 |
 | 🔴 scaffold 待实现 | 0 |
 | **当前债务** | **0** |
@@ -25,7 +25,7 @@
 | 插件 | 行数 | 命令数 | scope |
 |------|------|--------|-------|
 
-## ✅ 已完成（127）
+## ✅ 已完成（118）
 
 | 插件 | 命令数 | scope |
 |------|--------|-------|
@@ -56,7 +56,6 @@
 | cnblogs | 3 | `browser`, `page` |
 | confluence | 2 | `project` |
 | content | 3 | `page`, `project` |
-| crates | 2 | `project` |
 | csdn | 5 | `browser`, `page` |
 | ctrip | 1 | `browser` |
 | ctrip-review | 1 | `browser` |
@@ -100,35 +99,27 @@
 | login-bridge | 5 | `page`, `project` |
 | login-state | 2 | `page`, `project` |
 | marketplace | 3 | `cli` |
-| maven | 1 | `project` |
 | medium | 5 | `browser`, `page` |
 | mureka | 6 | `browser` |
 | npm | 6 | `page`, `project` |
-| nuget | 1 | `project` |
 | oschina | 3 | `browser`, `page` |
 | p500px | 1 | `browser` |
-| packagist | 1 | `project` |
 | pexels | 1 | `browser` |
 | pinterest | 1 | `browser` |
 | pixabay | 1 | `browser` |
 | pixiv | 2 | `browser` |
 | producthunt | 4 | `browser`, `page` |
-| pubmed | 1 | `project` |
-| pypi | 3 | `project` |
 | qianwen | 5 | `browser`, `page` |
 | quanjing | 1 | `browser` |
 | quora | 5 | `browser`, `page` |
 | qwen | 4 | `browser` |
 | reddit | 5 | `browser` |
 | reuters | 1 | `browser` |
-| rubygems | 1 | `project` |
 | segmentfault | 3 | `browser`, `page` |
-| semanticscholar | 1 | `project` |
 | seo | 16 | `browser`, `project` |
 | shutterstock | 1 | `browser` |
 | smzdm | 1 | `page` |
 | spotify | 1 | `browser` |
-| stackoverflow | 1 | `project` |
 | stats | 6 | `browser`, `cli` |
 | steam | 1 | `browser` |
 | substack | 1 | `browser` |

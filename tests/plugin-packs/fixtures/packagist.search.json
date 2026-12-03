@@ -1,0 +1,64 @@
+{
+ "query": "logger",
+ "limit": 5,
+ "params": {
+  "query": "logger",
+  "limit": 5
+ },
+ "site": "packagist",
+ "command": "search",
+ "recorded": [
+  {
+   "url": "https://packagist.org/search.json?q=logger&per_page=5",
+   "headers": {},
+   "status": 200,
+   "body": "{\"results\":[{\"name\":\"psr\\/log\",\"description\":\"Common interface for logging libraries\",\"url\":\"https:\\/\\/packagist.org\\/packages\\/psr\\/log\",\"repository\":\"https:\\/\\/github.com\\/php-fig\\/log\",\"downloads\":1374111375,\"favers\":10602},{\"name\":\"monolog\\/monolog\",\"description\":\"Sends your logs to files, sockets, inboxes, databases and various web services\",\"url\":\"https:\\/\\/packagist.org\\/packages\\/monolog\\/monolog\",\"repository\":\"https:\\/\\/github.com\\/Seldaek\\/monolog\",\"downloads\":1147610560,\"favers\":22277},{\"name\":\"spatie\\/laravel-activitylog\",\"description\":\"A very simple activity logger to monitor the users of your website or application\",\"url\":\"https:\\/\\/packagist.org\\/packages\\/spatie\\/laravel-activitylog\",\"repository\":\"https:\\/\\/github.com\\/spatie\\/laravel-activitylog\",\"downloads\":75957704,\"favers\":5995},{\"name\":\"opcodesio\\/log-viewer\",\"description\":\"Fast and easy-to-use log viewer for your Laravel application\",\"url\":\"https:\\/\\/packagist.org\\/packages\\/opcodesio\\/log-viewer\",\"repository\":\"https:\\/\\/github.com\\/opcodesio\\/log-viewer\",\"downloads\":16023410,\"favers\":4451},{\"name\":\"symfony\\/monolog-bundle\",\"description\":\"Symfony MonologBundle\",\"url\":\"https:\\/\\/packagist.org\\/packages\\/symfony\\/monolog-bundle\",\"repository\":\"https:\\/\\/github.com\\/symfony\\/monolog-bundle\",\"downloads\":295622450,\"favers\":2928}],\"total\":8093,\"next\":\"https:\\/\\/packagist.org\\/search.json?q=logger\\u0026page=2\\u0026per_page=5\"}"
+  }
+ ],
+ "output": {
+  "success": true,
+  "data": [
+   {
+    "rank": 1,
+    "name": "psr/log",
+    "description": "Common interface for logging libraries",
+    "downloads": 1374111375,
+    "favers": 10602,
+    "url": "https://packagist.org/packages/psr/log"
+   },
+   {
+    "rank": 2,
+    "name": "monolog/monolog",
+    "description": "Sends your logs to files, sockets, inboxes, databases and various web services",
+    "downloads": 1147610560,
+    "favers": 22277,
+    "url": "https://packagist.org/packages/monolog/monolog"
+   },
+   {
+    "rank": 3,
+    "name": "spatie/laravel-activitylog",
+    "description": "A very simple activity logger to monitor the users of your website or application",
+    "downloads": 75957704,
+    "favers": 5995,
+    "url": "https://packagist.org/packages/spatie/laravel-activitylog"
+   },
+   {
+    "rank": 4,
+    "name": "opcodesio/log-viewer",
+    "description": "Fast and easy-to-use log viewer for your Laravel application",
+    "downloads": 16023410,
+    "favers": 4451,
+    "url": "https://packagist.org/packages/opcodesio/log-viewer"
+   },
+   {
+    "rank": 5,
+    "name": "symfony/monolog-bundle",
+    "description": "Symfony MonologBundle",
+    "downloads": 295622450,
+    "favers": 2928,
+    "url": "https://packagist.org/packages/symfony/monolog-bundle"
+   }
+  ],
+  "tips": []
+ }
+}

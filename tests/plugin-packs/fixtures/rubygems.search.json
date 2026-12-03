@@ -1,0 +1,69 @@
+{
+ "query": "http",
+ "limit": 5,
+ "params": {
+  "query": "http",
+  "limit": 5
+ },
+ "site": "rubygems",
+ "command": "search",
+ "recorded": [
+  {
+   "url": "https://rubygems.org/api/v1/search.json?query=http",
+   "headers": {},
+   "status": 200,
+   "body": "[{\"documentation_uri\":\"https://www.rubydoc.info/gems/http/6.0.4\",\"metadata\":{\"documentation_uri\":\"https://www.rubydoc.info/gems/http/6.0.4\",\"homepage_uri\":\"https://github.com/httprb/http\",\"bug_tracker_uri\":\"https://github.com/httprb/http/issues\",\"rubygems_mfa_required\":\"true\",\"changelog_uri\":\"https://github.com/httprb/http/blob/v6.0.4/CHANGELOG.md\",\"source_code_uri\":\"https://github.com/httprb/http/tree/v6.0.4\"},\"homepage_uri\":\"https://github.com/httprb/http\",\"funding_uri\":null,\"bug_tracker_uri\":\"https://github.com/httprb/http/issues\",\"project_uri\":\"https://rubygems.org/gems/http\",\"version\":\"6.0.4\",\"sha\":\"3768f902489ea8309424f1881c668af8d3ca73675648a755dfe2cb0030d42d26\",\"platform\":\"ruby\",\"changelog_uri\":\"https://github.com/httprb/http/blob/v6.0.4/CHANGELOG.md\",\"source_code_uri\":\"https://github.com/httprb/http/tree/v6.0.4\",\"licenses\":[\"MIT\"],\"gem_uri\":\"https://rubygems.org/gems/http-6.0.4.gem\",\"downloads\":222807687,\"mailing_list_uri\":null,\"name\":\"http\",\"wiki_uri\":null,\"version_downloads\":1717273,\"info\":\"An easy-to-use client library for making requests from Ruby. It uses a simple method chaining system for building requests, similar to Python's Requests.\",\"authors\":\"Tony Arcieri, Erik Berlin, Alexey V. Zapparov, Zachary Anker\"},{\"documentation_uri\":\"https://www.rubydoc.info/gems/http-cookie/1.1.6\",\"metadata\":{},\"homepage_uri\":\"https://github.com/sparklemotion/http-cookie\",\"funding_uri\":null,\"bug_tracker_uri\":null,\"project_uri\":\"https://rubygems.org/gems/http-cookie\",\"version\":\"1.1.6\",\"sha\":\"ba4b82be64de61dc281243dac70e3c382c45142f20268ed9276a3670c93feaa9\",\"platform\":\"ruby\",\"changelog_uri\":null,\"source_code_uri\":null,\"licenses\":[\"MIT\"],\"gem_uri\":\"https://rubygems.org/gems/http-cookie-1.1.6.gem\",\"downloads\":714187837,\"mailing_list_uri\":null,\"name\":\"http-cookie\",\"wiki_uri\":null,\"version_downloads\":27878031,\"info\":\"HTTP::Cookie is a Ruby library to handle HTTP Cookies based on RFC 6265.  It has with security, standards compliance and compatibility in mind, to behave just the same as today's major web browsers.  It has builtin support for the legacy cookies.txt and the latest cookies.sqlite formats of Mozilla Firefox, and its modular API makes it easy to add support for a new backend store.\",\"authors\":\"Akinori MUSHA, Aaron Patterson, Eric Hodel, Mike Dalessio\"},{\"documentation_uri\":null,\"metadata\":{\"funding_uri\":\"https://github.com/sponsors/ioquatix/\",\"bug_tracker_uri\":\"https://github.com/ioquatix/http-accept/issues\",\"changelog_uri\":\"https://github.com/ioquatix/http-accept/blob/main/releases.md\",\"source_code_uri\":\"https://github.com/ioquatix/http-accept.git\"},\"homepage_uri\":\"https://github.com/ioquatix/http-accept\",\"funding_uri\":\"https://github.com/sponsors/ioquatix/\",\"bug_tracker_uri\":\"https://github.com/ioquatix/http-accept/issues\",\"project_uri\":\"https://rubygems.org/gems/http-accept\",\"version\":\"2.2.2\",\"sha\":\"c439ead5671a2a648f754460d4fedb8af61086dc09f8d4465e2f78144bc6adf0\",\"platform\":\"ruby\",\"changelog_uri\":\"https://github.com/ioquatix/http-accept/blob/main/releases.md\",\"source_code_uri\":\"https://github.com/ioquatix/http-accept.git\",\"licenses\":[\"MIT\"],\"gem_uri\":\"https://rubygems.org/gems/http-accept-2.2.2.gem\",\"downloads\":288270771,\"mailing_list_uri\":null,\"name\":\"http-accept\",\"wiki_uri\":null,\"version_downloads\":23722,\"info\":\"Parse Accept and Accept-Language HTTP headers.\",\"authors\":\"Samuel Williams, Alexis Bernard, Matthew Kerwin, Alif Rachmawadi, Andy Brody, Ian Oxley, Khaled Hassan Hussein, Olle Jonsson, Robert Pritzkow\"},{\"documentation_uri\":\"https://www.rubydoc.info/gems/http-parser/1.2.3\",\"metadata\":{},\"homepage_uri\":\"https://github.com/cotag/http-parser\",\"funding_uri\":null,\"bug_tracker_uri\":null,\"project_uri\":\"https://rubygems.org/gems/http-parser\",\"version\":\"1.2.3\",\"sha\":\"414dec1f443d68e1068509f184ee4b93e3442f626645071182ce49bc27db18a3\",\"platform\":\"ruby\",\"changelog_uri\":null,\"source_code_uri\":null,\"licenses\":[\"MIT\"],\"gem_uri\":\"https://rubygems.org/gems/http-parser-1.2.3.gem\",\"downloads\":55925593,\"mailing_list_uri\":null,\"name\":\"http-parser\",\"wiki_uri\":null,\"version_downloads\":40238632,\"info\":\"    A super fast http parser for ruby.\\n    Cross platform and multiple ruby implementation support thanks to ffi.\\n\",\"authors\":\"Stephen von Takach\"},{\"documentation_uri\":null,\"metadata\":{\"homepage_uri\":\"https://github.com/igrigorik/http-2\",\"bug_tracker_uri\":\"https://github.com/igrigorik/http-2/issues\",\"rubygems_mfa_required\":\"true\",\"changelog_uri\":\"https://github.com/igrigorik/http-2/blob/main/CHANGELOG.md\",\"source_code_uri\":\"https://github.com/igrigorik/http-2\"},\"homepage_uri\":\"https://github.com/igrigorik/http-2\",\"funding_uri\":null,\"bug_tracker_uri\":\"https://github.com/igrigorik/http-2/issues\",\"project_uri\":\"https://rubygems.org/gems/http-2\",\"version\":\"1.3.0\",\"sha\":\"58fc8636c2b937b651853e9f6d9ada9fdaa8bf80b5a7d0333ce15653e5ca6ac1\",\"platform\":\"ruby\",\"changelog_uri\":\"https://github.com/igrigorik/http-2/blob/main/CHANGELOG.md\",\"source_code_uri\":\"https://github.com/igrigorik/http-2\",\"licenses\":[\"MIT\"],\"gem_uri\":\"https://rubygems.org/gems/http-2-1.3.0.gem\",\"downloads\":37628277,\"mailing_list_uri\":null,\"name\":\"http-2\",\"wiki_uri\":null,\"version_downloads\":506908,\"info\":\"Pure-ruby HTTP 2.0 protocol implementation\",\"authors\":\"Tiago Cardoso, Ilya Grigorik, Kaoru Maeda\"}]"
+  }
+ ],
+ "output": {
+  "success": true,
+  "data": [
+   {
+    "rank": 1,
+    "name": "http",
+    "version": "6.0.4",
+    "description": "An easy-to-use client library for making requests from Ruby. It uses a simple method chaining system for building requests, similar to Python's Requests.",
+    "downloads": 222807687,
+    "authors": "Tony Arcieri, Erik Berlin, Alexey V. Zapparov, Zachary Anker",
+    "url": "https://rubygems.org/gems/http"
+   },
+   {
+    "rank": 2,
+    "name": "http-cookie",
+    "version": "1.1.6",
+    "description": "HTTP::Cookie is a Ruby library to handle HTTP Cookies based on RFC 6265.  It has with security, standards compliance and compatibility in mind, to behave just the same as today's major web browsers.  It has builtin support for the legacy cookies.txt and the latest cookies.sqlite formats of Mozilla Firefox, and its modular API makes it easy to add support for a new backend store.",
+    "downloads": 714187837,
+    "authors": "Akinori MUSHA, Aaron Patterson, Eric Hodel, Mike Dalessio",
+    "url": "https://rubygems.org/gems/http-cookie"
+   },
+   {
+    "rank": 3,
+    "name": "http-accept",
+    "version": "2.2.2",
+    "description": "Parse Accept and Accept-Language HTTP headers.",
+    "downloads": 288270771,
+    "authors": "Samuel Williams, Alexis Bernard, Matthew Kerwin, Alif Rachmawadi, Andy Brody, Ian Oxley, Khaled Hassan Hussein, Olle Jonsson, Robert Pritzkow",
+    "url": "https://rubygems.org/gems/http-accept"
+   },
+   {
+    "rank": 4,
+    "name": "http-parser",
+    "version": "1.2.3",
+    "description": "    A super fast http parser for ruby.\n    Cross platform and multiple ruby implementation support thanks to ffi.\n",
+    "downloads": 55925593,
+    "authors": "Stephen von Takach",
+    "url": "https://rubygems.org/gems/http-parser"
+   },
+   {
+    "rank": 5,
+    "name": "http-2",
+    "version": "1.3.0",
+    "description": "Pure-ruby HTTP 2.0 protocol implementation",
+    "downloads": 37628277,
+    "authors": "Tiago Cardoso, Ilya Grigorik, Kaoru Maeda",
+    "url": "https://rubygems.org/gems/http-2"
+   }
+  ],
+  "tips": []
+ }
+}

@@ -1,0 +1,85 @@
+{
+  "name": "xbrowser-plugin-api-search",
+  "version": "1.0.0",
+  "description": "Package registry, paper and Q&A search over public JSON APIs: Maven, Packagist, RubyGems, NuGet, crates.io, PyPI, Semantic Scholar, PubMed, Stack Overflow",
+  "main": "index.js",
+  "keywords": [
+    "xbrowser",
+    "xbrowser-plugin"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "xbrowser": {
+    "slug": "api-search",
+    "name": "api-search",
+    "version": "1.0.0",
+    "author": "dyyz1993",
+    "description": "Package registry, paper and Q&A search over public JSON APIs",
+    "requiresLogin": false,
+    "sites": {
+      "maven": {
+        "description": "Maven - Java 包搜索",
+        "commands": [
+          "search"
+        ]
+      },
+      "packagist": {
+        "description": "Packagist - PHP 包搜索",
+        "commands": [
+          "search"
+        ]
+      },
+      "rubygems": {
+        "description": "RubyGems - Ruby 包搜索",
+        "commands": [
+          "search"
+        ]
+      },
+      "nuget": {
+        "description": "NuGet - .NET 包搜索",
+        "commands": [
+          "search"
+        ]
+      },
+      "crates": {
+        "description": "Crates.io Rust package search and info",
+        "commands": [
+          "search",
+          "crate"
+        ]
+      },
+      "semanticscholar": {
+        "description": "Semantic Scholar - 学术论文搜索引擎",
+        "commands": [
+          "search"
+        ]
+      },
+      "pubmed": {
+        "description": "PubMed - 生物医学文献搜索",
+        "commands": [
+          "search"
+        ]
+      },
+      "stackoverflow": {
+        "description": "Stack Overflow - 技术问答搜索",
+        "commands": [
+          "search"
+        ]
+      },
+      "pypi": {
+        "description": "PyPI package search and info",
+        "commands": [
+          "search",
+          "package",
+          "downloads"
+        ]
+      }
+    },
+    "tags": [
+      "search",
+      "registry",
+      "packages",
+      "papers"
+    ]
+  }
+}

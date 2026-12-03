@@ -1,0 +1,81 @@
+{
+ "query": "serde",
+ "limit": 5,
+ "params": {
+  "query": "serde",
+  "limit": 5
+ },
+ "site": "crates",
+ "command": "search",
+ "recorded": [
+  {
+   "url": "https://crates.io/api/v1/crates?q=serde&per_page=5",
+   "headers": {
+    "user-agent": "xbrowser/1.0"
+   },
+   "status": 200,
+   "body": "{\"crates\":[{\"id\":\"serde\",\"name\":\"serde\",\"updated_at\":\"2026-07-18T23:05:13.266456Z\",\"versions\":null,\"keywords\":null,\"categories\":null,\"badges\":[],\"created_at\":\"2014-12-05T20:20:39.487502Z\",\"downloads\":1835981249,\"recent_downloads\":482881102,\"default_version\":\"1.0.229\",\"num_versions\":316,\"yanked\":false,\"max_version\":\"1.0.229\",\"newest_version\":\"1.0.229\",\"max_stable_version\":\"1.0.229\",\"description\":\"A generic serialization/deserialization framework\",\"homepage\":\"https://serde.rs\",\"documentation\":\"https://docs.rs/serde\",\"repository\":\"https://github.com/serde-rs/serde\",\"links\":{\"version_downloads\":\"/api/v1/crates/serde/downloads\",\"versions\":\"/api/v1/crates/serde/versions\",\"owners\":\"/api/v1/crates/serde/owners\",\"owner_team\":\"/api/v1/crates/serde/owner_team\",\"owner_user\":\"/api/v1/crates/serde/owner_user\",\"reverse_dependencies\":\"/api/v1/crates/serde/reverse_dependencies\"},\"exact_match\":true,\"trustpub_only\":false},{\"id\":\"serde-saphyr\",\"name\":\"serde-saphyr\",\"updated_at\":\"2026-12-02T23:46:01.355877Z\",\"versions\":null,\"keywords\":null,\"categories\":null,\"badges\":[],\"created_at\":\"2025-09-27T20:32:53.691021Z\",\"downloads\":26129899,\"recent_downloads\":20256927,\"default_version\":\"2.2.0\",\"num_versions\":43,\"yanked\":false,\"max_version\":\"3.0.0-rc.2\",\"newest_version\":\"3.0.0-rc.2\",\"max_stable_version\":\"2.2.0\",\"description\":\"YAML (de)serializer for Serde, emphasizing panic-free parsing, fast builds and good error reporting. Supports properties, include, tag and comment capture\",\"homepage\":null,\"documentation\":\"https://docs.rs/serde-saphyr/latest/serde-saphyr/\",\"repository\":\"https://github.com/bourumir-wyngs/serde-saphyr\",\"links\":{\"version_downloads\":\"/api/v1/crates/serde-saphyr/downloads\",\"versions\":\"/api/v1/crates/serde-saphyr/versions\",\"owners\":\"/api/v1/crates/serde-saphyr/owners\",\"owner_team\":\"/api/v1/crates/serde-saphyr/owner_team\",\"owner_user\":\"/api/v1/crates/serde-saphyr/owner_user\",\"reverse_dependencies\":\"/api/v1/crates/serde-saphyr/reverse_dependencies\"},\"exact_match\":false,\"trustpub_only\":true},{\"id\":\"clickhouse\",\"name\":\"clickhouse\",\"updated_at\":\"2026-10-13T08:26:54.451769Z\",\"versions\":null,\"keywords\":null,\"categories\":null,\"badges\":[],\"created_at\":\"2017-05-17T22:21:47.894469Z\",\"downloads\":18682954,\"recent_downloads\":6480860,\"default_version\":\"0.15.3\",\"num_versions\":47,\"yanked\":false,\"max_version\":\"0.15.3\",\"newest_version\":\"0.15.3\",\"max_stable_version\":\"0.15.3\",\"description\":\"Official Rust client for ClickHouse DB\",\"homepage\":\"https://clickhouse.com\",\"documentation\":null,\"repository\":\"https://github.com/ClickHouse/clickhouse-rs\",\"links\":{\"version_downloads\":\"/api/v1/crates/clickhouse/downloads\",\"versions\":\"/api/v1/crates/clickhouse/versions\",\"owners\":\"/api/v1/crates/clickhouse/owners\",\"owner_team\":\"/api/v1/crates/clickhouse/owner_team\",\"owner_user\":\"/api/v1/crates/clickhouse/owner_user\",\"reverse_dependencies\":\"/api/v1/crates/clickhouse/reverse_dependencies\"},\"exact_match\":false,\"trustpub_only\":false},{\"id\":\"serde_yml\",\"name\":\"serde_yml\",\"updated_at\":\"2026-05-27T22:51:08.150617Z\",\"versions\":null,\"keywords\":null,\"categories\":null,\"badges\":[],\"created_at\":\"2024-03-29T13:47:41.460002Z\",\"downloads\":26426151,\"recent_downloads\":3709433,\"default_version\":\"0.0.13\",\"num_versions\":13,\"yanked\":false,\"max_version\":\"0.0.13\",\"newest_version\":\"0.0.13\",\"max_stable_version\":\"0.0.13\",\"description\":\"DEPRECATED — `serde_yml` is unmaintained. This release is a thin compatibility shim that forwards every call to `noyalib` (a pure-Rust, `#![forbid(unsafe_code)]` YAML library). Please migrate to `noyalib`.\\n\",\"homepage\":\"https://github.com/sebastienrousseau/noyalib\",\"documentation\":\"https://docs.rs/serde_yml/\",\"repository\":\"https://github.com/sebastienrousseau/serde_yml\",\"links\":{\"version_downloads\":\"/api/v1/crates/serde_yml/downloads\",\"versions\":\"/api/v1/crates/serde_yml/versions\",\"owners\":\"/api/v1/crates/serde_yml/owners\",\"owner_team\":\"/api/v1/crates/serde_yml/owner_team\",\"owner_user\":\"/api/v1/crates/serde_yml/owner_user\",\"reverse_dependencies\":\"/api/v1/crates/serde_yml/reverse_dependencies\"},\"exact_match\":false,\"trustpub_only\":false},{\"id\":\"serde_valid\",\"name\":\"serde_valid\",\"updated_at\":\"2026-10-04T03:10:38.836129Z\",\"versions\":null,\"keywords\":null,\"categories\":null,\"badges\":[],\"created_at\":\"2022-05-10T14:28:30.423002Z\",\"downloads\":5474587,\"recent_downloads\":1235207,\"default_version\":\"3.2.0\",\"num_versions\":65,\"yanked\":false,\"max_version\":\"3.2.0\",\"newest_version\":\"3.2.0\",\"max_stable_version\":\"3.2.0\",\"description\":\"JSON Schema based validation tool using serde.\",\"homepage\":null,\"documentation\":null,\"repository\":\"https://github.com/ya7010/serde_valid.git\",\"links\":{\"version_downloads\":\"/api/v1/crates/serde_valid/downloads\",\"versions\":\"/api/v1/crates/serde_valid/versions\",\"owners\":\"/api/v1/crates/serde_valid/owners\",\"owner_team\":\"/api/v1/crates/serde_valid/owner_team\",\"owner_user\":\"/api/v1/crates/serde_valid/owner_user\",\"reverse_dependencies\":\"/api/v1/crates/serde_valid/reverse_dependencies\"},\"exact_match\":false,\"trustpub_only\":false}],\"meta\":{\"total\":27213,\"next_page\":\"?q=serde&per_page=5&seek=W2ZhbHNlLDcuNzAwMDAwMywxMjM1MjA3LDU4NDAwN10\",\"prev_page\":null}}"
+  }
+ ],
+ "output": {
+  "success": true,
+  "data": [
+   {
+    "rank": 1,
+    "name": "serde",
+    "version": "1.0.229",
+    "description": "A generic serialization/deserialization framework",
+    "downloads": 1835981249,
+    "recentDownloads": 482881102,
+    "updated": "2026-07-18",
+    "stars": 0,
+    "url": "https://crates.io/crates/serde"
+   },
+   {
+    "rank": 2,
+    "name": "serde-saphyr",
+    "version": "3.0.0-rc.2",
+    "description": "YAML (de)serializer for Serde, emphasizing panic-free parsing, fast builds and good error reporting. Supports properties, include, tag and comment capture",
+    "downloads": 26129899,
+    "recentDownloads": 20256927,
+    "updated": "2026-12-02",
+    "stars": 0,
+    "url": "https://crates.io/crates/serde-saphyr"
+   },
+   {
+    "rank": 3,
+    "name": "clickhouse",
+    "version": "0.15.3",
+    "description": "Official Rust client for ClickHouse DB",
+    "downloads": 18682954,
+    "recentDownloads": 6480860,
+    "updated": "2026-10-13",
+    "stars": 0,
+    "url": "https://crates.io/crates/clickhouse"
+   },
+   {
+    "rank": 4,
+    "name": "serde_yml",
+    "version": "0.0.13",
+    "description": "DEPRECATED — `serde_yml` is unmaintained. This release is a thin compatibility shim that forwards every call to `noyalib` (a pure-Rust, `#![forbid(unsafe_code)]` YAML library). Please migrate to `noyalib`.\n",
+    "downloads": 26426151,
+    "recentDownloads": 3709433,
+    "updated": "2026-05-27",
+    "stars": 0,
+    "url": "https://crates.io/crates/serde_yml"
+   },
+   {
+    "rank": 5,
+    "name": "serde_valid",
+    "version": "3.2.0",
+    "description": "JSON Schema based validation tool using serde.",
+    "downloads": 5474587,
+    "recentDownloads": 1235207,
+    "updated": "2026-10-04",
+    "stars": 0,
+    "url": "https://crates.io/crates/serde_valid"
+   }
+  ],
+  "tips": []
+ }
+}

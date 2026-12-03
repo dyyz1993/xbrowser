@@ -1,0 +1,26 @@
+{
+ "name": "requests",
+ "params": {
+  "name": "requests"
+ },
+ "site": "pypi",
+ "command": "downloads",
+ "recorded": [
+  {
+   "url": "https://pypistats.org/api/packages/requests/recent",
+   "headers": {},
+   "status": 200,
+   "body": "{\"data\":{\"last_day\":58005403,\"last_month\":1492504107,\"last_week\":332055449},\"package\":\"requests\",\"type\":\"recent_downloads\"}\n"
+  }
+ ],
+ "output": {
+  "success": true,
+  "data": {
+   "package": "requests",
+   "lastDay": 58005403,
+   "lastWeek": 332055449,
+   "lastMonth": 1492504107
+  },
+  "tips": []
+ }
+}
