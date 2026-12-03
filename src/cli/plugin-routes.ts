@@ -1,15 +1,10 @@
 import { allBuiltins, handlePluginHelp } from '../builtins/index.js';
 import { errMsg } from '../utils/error.js';
-import { createStubContext } from '../utils/stub-context.js';
-import { XBrowserPluginLoader } from '../plugin/loader.js';
 import { PluginInstaller } from '../plugin/installer.js';
-import { NPMSearcher } from '../plugin/npm-search.js';
+import { describePlugin, discoverPlugins, formatInfoText, formatSearchText } from '../plugin/discovery.js';
 import { startDaemonProcess, stopDaemonProcess, getDaemonProcessStatus } from '../daemon/daemon.js';
 import { currentDaemonPort } from '../daemon/registry.js';
 import { outputEnvelope, outputError } from './output.js';
-import { NPM_REGISTRY_URL, resolveNpmPackageWithFallback } from '../config.js';
-import { getMarketplaceUrl } from '../config.js';
-import { ensureProxyFetch } from '../utils/proxy-fetch.js';
 import { getPluginLoader as getGlobalPluginLoader } from '../utils/plugin-singleton.js';
 import type { PluginCommandContract, PluginContract } from '../plugin/types.js';
 
@@ -54,292 +49,30 @@ function applyRegistryOverride(options: Record<string, unknown>): void {
   }
 }
 
-function extractItems(result: unknown): Array<Record<string, unknown>> {
-  if (!result || typeof result !== 'object') return [];
-  const r = result as Record<string, unknown>;
-  if ('data' in r) {
-    const data = r.data as Record<string, unknown>;
-    if (data && 'items' in data && Array.isArray(data.items)) {
-      return data.items as Array<Record<string, unknown>>;
-    }
-  }
-  if ('items' in r && Array.isArray(r.items)) {
-    return r.items as Array<Record<string, unknown>>;
-  }
-  return [];
-}
-
-async function searchFromMarketplacePlugin(
-  options: { query?: string; tag?: string; site?: string; limit?: number },
-  loader: XBrowserPluginLoader,
-): Promise<Array<Record<string, unknown>>> {
-  const sites = loader.getCore().loader.getSites();
-  // 只找 marketplace site（由 marketplace 插件注册）
-  const marketplaceSite = sites.find(s => s.name === 'marketplace');
-  if (!marketplaceSite) return [];
-
-  const searchCmd = marketplaceSite.getCommand('search');
-  if (!searchCmd) return [];
-
-  try {
-    const result = await searchCmd.handler(
-      {
-        query: options.query,
-        tag: options.tag,
-        site: options.site,
-        limit: options.limit,
-      },
-      createStubContext('marketplace'),
-    );
-
-    const items = extractItems(result);
-    return items.map(item => ({ ...item, source: 'marketplace' }));
-  } catch {
-    // marketplace 插件搜索失败，静默跳过
-    return [];
-  }
-}
-
-async function infoFromMarketplacePlugin(
-  slug: string,
-  loader: XBrowserPluginLoader,
-): Promise<Record<string, unknown> | null> {
-  const sites = loader.getCore().loader.getSites();
-  const marketplaceSite = sites.find(s => s.name === 'marketplace');
-  if (!marketplaceSite) return null;
-
-  const infoCmd = marketplaceSite.getCommand('info');
-  if (!infoCmd) return null;
-
-  try {
-    const result = await infoCmd.handler({ slug }, createStubContext('marketplace'));
-
-    if (!result || typeof result !== 'object') return null;
-    const r = result as Record<string, unknown>;
-
-    let plugin: Record<string, unknown> | null = null;
-    if ('data' in r) {
-      const data = r.data as Record<string, unknown>;
-      plugin = (data?.plugin as Record<string, unknown>) || null;
-    }
-    if (!plugin && 'plugin' in r) {
-      plugin = r.plugin as Record<string, unknown>;
-    }
-
-    if (plugin && plugin.name) {
-      return { ...plugin, source: 'marketplace' };
-    }
-  } catch {
-    // marketplace 插件 info 失败，静默跳过
-  }
-
-  return null;
-}
-
-interface MarketplaceItem {
-  name: string;
-  slug: string;
-  description?: string;
-  version?: string;
-  authorName?: string;
-  downloadCount?: number;
-  tags?: string[];
-  siteUrls?: string[];
-  commands?: string[];
-}
-
-async function searchFromMarketplaceAPI(
-  options: { query?: string; tag?: string; site?: string; limit?: number },
-): Promise<Array<Record<string, unknown>>> {
-  const baseUrl = getMarketplaceUrl();
-  const params = new URLSearchParams();
-  if (options.query) params.set('search', options.query);
-  if (options.tag) params.set('tag', options.tag);
-  if (options.site) params.set('site', options.site);
-  if (options.limit) params.set('limit', String(options.limit));
-  const url = `${baseUrl}/api/plugins?${params.toString()}`;
-
-  const resp = await fetch(url, { signal: AbortSignal.timeout(5000) });
-  if (!resp.ok) return [];
-  const body = await resp.json() as { success?: boolean; data?: { items?: MarketplaceItem[] } };
-  const items = body.data?.items ?? [];
-  return items.map(item => ({
-    name: item.slug || item.name,
-    slug: item.slug,
-    description: item.description,
-    version: item.version,
-    downloads: item.downloadCount,
-    tags: item.tags,
-    sites: item.siteUrls,
-    commands: item.commands,
-    source: 'marketplace',
-  }));
-}
-
-async function infoFromMarketplaceAPI(
-  slug: string,
-): Promise<Record<string, unknown> | null> {
-  const baseUrl = getMarketplaceUrl();
-  const url = `${baseUrl}/api/plugins/${encodeURIComponent(slug)}`;
-
-  const resp = await fetch(url, { signal: AbortSignal.timeout(5000) });
-  if (!resp.ok) return null;
-  const body = await resp.json() as { success?: boolean; data?: MarketplaceItem };
-  if (!body.success || !body.data) return null;
-  const p = body.data;
-  return {
-    name: p.name || slug,
-    slug: p.slug || slug,
-    description: p.description,
-    version: p.version,
-    author: p.authorName,
-    downloads: p.downloadCount ?? 0,
-    tags: p.tags ?? [],
-    sites: p.siteUrls ?? [],
-    commands: p.commands ?? [],
-    source: 'marketplace',
-  };
-}
-
-/**
- * Normalize a plugin name for matching: strip scope/prefix and lowercase.
- * Examples:
- *   "@xbrowser/p500px"        → "p500px"
- *   "xbrowser-plugin-500px"   → "500px"
- *   "p500px"                   → "p500px"
- *   "500px"                    → "500px"
- */
-function normalizePluginName(name: string): string {
-  return name
-    .replace(/^@[^/]+\//, '')        // strip @scope/
-    .replace(/^xbrowser-plugin-/, '') // strip xbrowser-plugin-
-    .toLowerCase();
-}
-
-/**
- * Search locally installed plugins by normalized name.
- * Returns matches sorted by relevance (exact > prefix > substring).
- */
-async function searchLocalPlugins(
-  query: string,
-): Promise<Array<Record<string, unknown>>> {
-  let installed;
-  try {
-    installed = await new PluginInstaller().list();
-  } catch {
-    return [];
-  }
-  if (!installed || installed.length === 0) return [];
-
-  const q = normalizePluginName(query);
-  if (!q) return [];
-
-  const results: Array<{ plugin: Record<string, unknown>; rank: number }> = [];
-  for (const p of installed) {
-    const plugin = p as unknown as Record<string, unknown>;
-    const name = String(plugin.name ?? '');
-    const norm = normalizePluginName(name);
-    if (norm === q) {
-      results.push({ plugin, rank: 0 });
-    } else if (norm.startsWith(q) || q.startsWith(norm)) {
-      results.push({ plugin, rank: 1 });
-    } else if (norm.includes(q) || q.includes(norm)) {
-      results.push({ plugin, rank: 2 });
-    }
-  }
-
-  results.sort((a, b) => a.rank - b.rank);
-  const runtimeInfo = await buildRuntimePluginInfo().catch(() => new Map());
-  return results.map(({ plugin }) => {
-    const name = String(plugin.name ?? '');
-    const metadata = plugin.metadata as Record<string, unknown> | undefined;
-    const staticCommands = metadata?.commands as string[] | undefined;
-    const rt = runtimeInfo.get(name);
-    const commands = rt?.commands || staticCommands;
-    return {
-      name: '@xbrowser/' + name,
-      slug: name,
-      description: metadata?.description as string | undefined,
-      version: metadata?.version as string | undefined,
-      commands,
-      source: 'local',
-    } as Record<string, unknown>;
-  });
-}
-
 async function handleSearch(
   args: string[],
   options: Record<string, unknown>,
   mode: string
 ): Promise<void> {
-  const query = args[0] || '';
+  const query = args[0] || String(options.tag || '');
   applyRegistryOverride(options);
-  await ensureProxyFetch();
 
-  const searchLimit = options.limit ? Number(options.limit) : 20;
-  const searchOpts = { query, tag: options.tag as string | undefined, site: options.site as string | undefined, limit: searchLimit };
-
-  const results: Array<Record<string, unknown>> = [];
-
-  // 1. Always search local installed plugins first (fast, deterministic)
-  const localResults = await searchLocalPlugins(query);
-  results.push(...localResults);
-
-  // 2. Then search marketplace (or npm fallback)
-  const loader = await getGlobalPluginLoader();
-  const pluginResults = await searchFromMarketplacePlugin(searchOpts, loader);
-  results.push(...pluginResults);
-
-  // 3. Direct marketplace REST API fallback (plugin not loaded → npm-only blind spot)
-  if (pluginResults.length === 0) {
-    try {
-      const apiResults = await searchFromMarketplaceAPI(searchOpts);
-      results.push(...apiResults);
-    } catch {
-      // marketplace API unreachable — fall through to npm
-    }
-  }
-
-  if (pluginResults.length === 0) {
-    try {
-      const npmResults = await NPMSearcher.search(searchOpts);
-      for (const r of npmResults) {
-        results.push({ ...r, source: 'npm' });
-      }
-    } catch {
-      // npm search may fail in restricted networks
-    }
-  }
-
-  // Dedupe by normalized name (local may overlap with marketplace/npm)
-  const seen = new Set<string>();
-  const deduped: Array<Record<string, unknown>> = [];
-  for (const r of results) {
-    const key = normalizePluginName(String(r.name ?? ''));
-    if (key && !seen.has(key)) {
-      seen.add(key);
-      deduped.push(r);
-    }
-  }
+  const report = await discoverPlugins({
+    query,
+    tag: options.tag as string | undefined,
+    site: options.site as string | undefined,
+    limit: options.limit ? Number(options.limit) : 20,
+  });
 
   if (mode === 'json') {
-    outputEnvelope({ success: true, data: { results: deduped, total: deduped.length } }, { command: 'plugin search' }, mode);
-  } else {
-    if (deduped.length === 0) {
-      process.stdout.write('No plugins found\n');
-      return;
-    }
-    for (const r of deduped) {
-      const src = r.source === 'marketplace' ? '[marketplace]' : r.source === 'local' ? '[local]' : '[npm]';
-      const slug = r.slug ? ` (${r.slug})` : '';
-      process.stdout.write(`  ${src} ${r.name}${slug}\n`);
-      if (r.description) process.stdout.write(`    ${r.description}\n`);
-      if (r.version) process.stdout.write(`    Version: ${r.version}\n`);
-      if (r.downloads) process.stdout.write(`    Downloads: ${r.downloads}\n`);
-      process.stdout.write('\n');
-    }
-    process.stdout.write(`Total: ${deduped.length} plugins\n`);
+    outputEnvelope(
+      { success: true, data: { query, results: report.entries, total: report.entries.length, errors: report.errors } },
+      { command: 'plugin search' },
+      mode,
+    );
+    return;
   }
+  process.stdout.write(formatSearchText(report, query));
 }
 
 async function handlePluginInfo(
@@ -351,84 +84,40 @@ async function handlePluginInfo(
   if (!slug) outputError('Usage: xbrowser plugin info <slug>');
 
   applyRegistryOverride(options);
-  await ensureProxyFetch();
-
-  const loader = await getGlobalPluginLoader();
 
   try {
-    const pluginInfo = await infoFromMarketplacePlugin(slug, loader);
-    if (pluginInfo) {
-      const d = pluginInfo;
-      if (mode === 'json') {
-        outputEnvelope({ success: true, data: { source: 'marketplace', ...d } }, { command: 'plugin info' }, mode);
-        return;
-      }
-      process.stdout.write(`名称: ${d.name || ''}\n`);
-      process.stdout.write(`版本: ${d.version || ''}\n`);
-      process.stdout.write(`描述: ${d.description || ''}\n`);
-      process.stdout.write(`作者: ${d.author || ''}\n`);
-      process.stdout.write(`命令: ${((d.commands || []) as string[]).join(', ')}\n`);
-      process.stdout.write(`下载量: ${d.downloads || 0}\n`);
-      process.stdout.write(`标签: ${((d.tags || []) as string[]).join(', ')}\n`);
-      process.stdout.write(`网站: ${((d.sites || []) as string[]).join(', ')}\n`);
+    const { entry, errors } = await describePlugin(slug);
+    if (!entry) {
+      const detail = errors.length ? ` (${errors.map((e) => `${e.source}: ${e.message}`).join('; ')})` : '';
+      outputError(`Plugin '${slug}' not found installed, on the marketplace or on npm${detail}`);
       return;
     }
-  } catch {
-    // Plugin-based info unavailable, fallback to npm
-  }
-
-  try {
-    const apiInfo = await infoFromMarketplaceAPI(slug);
-    if (apiInfo) {
-      const d = apiInfo;
-      if (mode === 'json') {
-        outputEnvelope({ success: true, data: { source: 'marketplace', ...d } }, { command: 'plugin info' }, mode);
-        return;
-      }
-      process.stdout.write(`名称: ${d.name || ''}\n`);
-      process.stdout.write(`版本: ${d.version || ''}\n`);
-      process.stdout.write(`描述: ${d.description || ''}\n`);
-      process.stdout.write(`作者: ${d.author || ''}\n`);
-      process.stdout.write(`命令: ${((d.commands || []) as string[]).join(', ')}\n`);
-      process.stdout.write(`下载量: ${d.downloads || 0}\n`);
-      process.stdout.write(`标签: ${((d.tags || []) as string[]).join(', ')}\n`);
-      process.stdout.write(`网站: ${((d.sites || []) as string[]).join(', ')}\n`);
-      process.stdout.write(`来源: marketplace\n`);
+    if (mode === 'json') {
+      outputEnvelope(
+        {
+          success: true,
+          data: {
+            ...entry,
+            author: entry.author ?? '',
+            downloads: entry.downloads ?? 0,
+            tags: entry.tags ?? [],
+            sites: entry.sites ?? [],
+            commands: entry.commands ?? [],
+            errors,
+          },
+        },
+        { command: 'plugin info' },
+        mode,
+      );
       return;
     }
-  } catch {
-    // marketplace API unreachable — fall through to npm
-  }
-
-  try {
-    const npmName = await resolveNpmPackageWithFallback(slug);
-    const resp = await fetch(`${NPM_REGISTRY_URL}/${encodeURIComponent(npmName)}`);
-    if (resp.ok) {
-      const data = (await resp.json()) as Record<string, unknown>;
-      const distTags = data['dist-tags'] as Record<string, string> | undefined;
-      const latest = distTags?.latest;
-      const versions = data.versions as Record<string, Record<string, unknown>> | undefined;
-      const pkg = latest && versions?.[latest];
-      if (pkg) {
-        if (mode === 'json') {
-          outputEnvelope({ success: true, data: { source: 'npm', name: pkg.name, version: latest, description: pkg.description } }, { command: 'plugin info' }, mode);
-          return;
-        }
-        process.stdout.write(`名称: ${pkg.name || ''}\n`);
-        process.stdout.write(`版本: ${latest}\n`);
-        process.stdout.write(`描述: ${pkg.description || ''}\n`);
-        const author = pkg.author as { name?: string } | string | undefined;
-        process.stdout.write(`作者: ${typeof author === 'string' ? author : author?.name || ''}\n`);
-        process.stdout.write(`关键词: ${((pkg.keywords || []) as string[]).join(', ')}\n`);
-        process.stdout.write(`许可证: ${pkg.license || ''}\n`);
-        return;
-      }
-    }
-    outputError(`插件 '${slug}' 未找到`);
+    process.stdout.write(formatInfoText(entry));
+    for (const e of errors) process.stdout.write(`Warning: ${e.source}: ${e.message}\n`);
   } catch (err) {
     outputError('查询失败: ' + errMsg(err));
   }
 }
+
 
 async function handlePluginSchema(
   args: string[],

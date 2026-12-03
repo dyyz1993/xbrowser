@@ -39,40 +39,68 @@ describe('NPMSearcher', () => {
       const results = await NPMSearcher.search({ query: 'test' });
 
       expect(mockFetch).toHaveBeenCalledWith(
-        'https://registry.npmjs.org/-/v1/search?text=scope%3A%40xbrowser%20test%20keywords%3Axbrowser-plugin%20keywords%3Axbrowser&size=20'
+        'https://registry.npmjs.org/-/v1/search?text=test%20keywords%3Axbrowser-plugin%20keywords%3Axbrowser&size=20'
       );
       expect(results).toHaveLength(1);
       expect(results[0].name).toBe('xbrowser-plugin-test');
     });
 
-    it('should filter by tag', async () => {
-      const mockResponse = {
-        ok: true,
-        json: async () => ({ objects: [] }),
-      };
+    it("keeps the query inside npm's 64-character limit", async () => {
+      // Measured 2026-12-03: with the old `scope:@xbrowser …` prefix, "doubao" and
+      // "juejin" (6 letters) answered HTTP 400 ERR_TEXT_LENGTH; only "zhihu" (5) fit.
+      mockFetch.mockResolvedValue({ ok: true, json: async () => ({ objects: [] }) });
 
-      mockFetch.mockResolvedValue(mockResponse);
-
-      await NPMSearcher.search({ query: 'test', tag: 'ecommerce' });
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        expect.stringContaining('keywords%3Aecommerce')
-      );
+      for (const query of ['doubao', 'juejin', 'xiaohongshu']) {
+        mockFetch.mockClear();
+        await NPMSearcher.search({ query });
+        const url = decodeURIComponent(String(mockFetch.mock.calls[0][0]));
+        const text = url.slice(url.indexOf('text=') + 5, url.indexOf('&size='));
+        expect(text.length, query).toBeLessThanOrEqual(64);
+        expect(text.startsWith(`${query} keywords:xbrowser-plugin`), query).toBe(true);
+      }
     });
 
-    it('should filter by site', async () => {
-      const mockResponse = {
+    it('drops the keyword filters before it would shorten a long query', async () => {
+      mockFetch.mockResolvedValue({ ok: true, json: async () => ({ objects: [] }) });
+      const long = 'a'.repeat(60);
+
+      await NPMSearcher.search({ query: long });
+
+      const url = decodeURIComponent(String(mockFetch.mock.calls[0][0]));
+      expect(url.slice(url.indexOf('text=') + 5, url.indexOf('&size='))).toBe(long);
+    });
+
+    it('filters by tag on the client — as a query term it never fitted the 64-character limit', async () => {
+      mockFetch.mockResolvedValue({
         ok: true,
-        json: async () => ({ objects: [] }),
-      };
+        json: async () => ({
+          objects: [
+            { package: { name: 'xbrowser-plugin-shop', version: '1.0.0', keywords: ['xbrowser-plugin', 'ecommerce'], date: '2024-01-01' } },
+            { package: { name: 'xbrowser-plugin-blog', version: '1.0.0', keywords: ['xbrowser-plugin', 'blog'], date: '2024-01-01' } },
+          ],
+        }),
+      });
 
-      mockFetch.mockResolvedValue(mockResponse);
+      const results = await NPMSearcher.search({ query: 'test', tag: 'Ecommerce' });
 
-      await NPMSearcher.search({ query: 'test', site: 'amazon.com' });
+      expect(decodeURIComponent(String(mockFetch.mock.calls[0][0]))).not.toContain('ecommerce');
+      expect(results.map((r) => r.name)).toEqual(['xbrowser-plugin-shop']);
+    });
 
-      expect(mockFetch).toHaveBeenCalledWith(
-        expect.stringContaining('keywords%3Aamazon.com')
-      );
+    it('filters by site on the client', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          objects: [
+            { package: { name: 'xbrowser-plugin-amazon', version: '1.0.0', keywords: ['xbrowser-plugin', 'amazon.com'], date: '2024-01-01' } },
+            { package: { name: 'xbrowser-plugin-other', version: '1.0.0', keywords: ['xbrowser-plugin'], date: '2024-01-01' } },
+          ],
+        }),
+      });
+
+      const results = await NPMSearcher.search({ query: 'test', site: 'amazon.com' });
+
+      expect(results.map((r) => r.name)).toEqual(['xbrowser-plugin-amazon']);
     });
 
     it('should limit results', async () => {

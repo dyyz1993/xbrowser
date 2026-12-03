@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const mockSearchHandler = vi.fn().mockResolvedValue({ data: { items: [] } });
 
 const { mockOutputEnvelope, mockOutputError, mockInstallerInstall, mockInstallerInstallFromMarketplace, mockInstallerInstallWithMarketplaceFallback, mockInstallerUninstall, mockInstallerList, mockReloadPlugin, mockGetPluginContract, mockGetPluginLoader } = vi.hoisted(() => ({
   mockOutputEnvelope: vi.fn(),
@@ -78,24 +77,6 @@ vi.mock('../../src/utils/proxy-fetch.js', () => ({
 
 import { handlePlugin, handleCreate, handleDaemon } from '../../src/cli/plugin-routes.js';
 
-function createMockSiteWithSearch(_items: Array<Record<string, unknown>> = []) {
-  return {
-    name: 'marketplace',
-    getCommand: (name: string) => {
-      if (name === 'search') {
-        return { handler: mockSearchHandler };
-      }
-      if (name === 'info') {
-        return {
-          handler: vi.fn().mockResolvedValue({ data: { plugin: null } }),
-        };
-      }
-      return null;
-    },
-    getAllCommands: () => [{ name: 'search' }, { name: 'info' }],
-  };
-}
-
 function setupMockLoaderWithSites(sites: Record<string, unknown>[] = []) {
   mockGetPluginLoader.mockResolvedValue({
     getCore: () => ({
@@ -116,7 +97,6 @@ describe('plugin-routes', () => {
     });
     setupMockLoaderWithSites([]);
     mockGetPluginContract.mockReturnValue(undefined);
-    mockSearchHandler.mockResolvedValue({ data: { items: [] } });
   });
 
   describe('handlePlugin - install', () => {
@@ -314,32 +294,166 @@ describe('plugin-routes', () => {
   });
 
   describe('handlePlugin - search', () => {
-    it('should search plugins via installed plugin and output JSON', async () => {
-      mockSearchHandler.mockResolvedValueOnce({
-        data: {
-          items: [
-            { name: 'found-plugin', description: 'A plugin', version: '1.0.0', slug: 'fp', source: 'marketplace' },
-          ],
-        },
-      });
-      setupMockLoaderWithSites([createMockSiteWithSearch()]);
+    // Search is one implementation (src/plugin/discovery.ts) shared with the MCP
+    // plugin_search tool. These cases pin the defects it replaced:
+    //   - a locally installed plugin hid its marketplace / npm listing
+    //   - npm answered every query with loosely related packages
+    //   - ~10s of a 14s search went into probing login state that was never printed
+    //   - a failing source was swallowed
+    const mockFetch = vi.fn();
+    const json = (body: unknown) => ({ ok: true, json: () => Promise.resolve(body) });
+    const noNetwork = () => Promise.reject(new Error('connect ECONNREFUSED'));
 
-      delete process.env.XBROWSER_MARKETPLACE_URL;
+    async function captureStdout(run: () => Promise<void>): Promise<string> {
+      const captured: string[] = [];
+      const origWrite = process.stdout.write;
+      process.stdout.write = ((chunk: unknown) => { captured.push(String(chunk)); return true; }) as typeof process.stdout.write;
       try {
-        await handlePlugin(['search', 'test'], { registry: 'http://127.0.0.1:1' }, 'json');
+        await run();
       } finally {
-        delete process.env.XBROWSER_MARKETPLACE_URL;
+        process.stdout.write = origWrite;
       }
+      return captured.join('');
+    }
 
-      expect(mockOutputEnvelope).toHaveBeenCalled();
-      const callArgs = mockOutputEnvelope.mock.calls[0][0] as Record<string, unknown>;
-      const resultData = callArgs.data as Record<string, unknown> | undefined;
-      expect(resultData).toBeDefined();
-      const results = resultData!.results as Array<Record<string, unknown>> | undefined;
-      expect(results?.length).toBe(1);
-      expect(results![0].name).toBe('found-plugin');
+    function results(): Array<Record<string, unknown>> {
+      const callArgs = mockOutputEnvelope.mock.calls[0][0] as { data: { results: Array<Record<string, unknown>> } };
+      return callArgs.data.results;
+    }
+
+    function sourceErrors(): string[] {
+      const callArgs = mockOutputEnvelope.mock.calls[0][0] as { data: { errors: Array<{ source: string }> } };
+      return callArgs.data.errors.map((e) => e.source);
+    }
+
+    /** doubao installed at 3.3.0 locally and listed at 3.4.0 on the marketplace */
+    function installedBehindMarketplace(): void {
+      mockInstallerList.mockResolvedValue([
+        {
+          id: 'doubao', name: 'doubao', path: '/plugins/doubao', source: 'marketplace',
+          metadata: { name: 'doubao', version: '3.3.0', description: 'Local build', commands: ['chat'] },
+        },
+      ] as never);
+      mockFetch.mockImplementation((url: string) => {
+        if (url.startsWith('https://mp.example.com/api/plugins?')) {
+          return Promise.resolve(json({
+            success: true,
+            data: { items: [{ slug: 'doubao', name: 'Doubao', version: '3.4.0', downloadCount: 4, status: 'approved', commands: ['chat', 'image'] }] },
+          }));
+        }
+        return noNetwork();
+      });
+    }
+
+    beforeEach(() => {
+      mockFetch.mockReset();
+      vi.stubGlobal('fetch', mockFetch);
+      process.env.XBROWSER_MARKETPLACE_URL = 'https://mp.example.com';
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      delete process.env.XBROWSER_MARKETPLACE_URL;
+      mockInstallerList.mockReset();
+    });
+
+    it('keeps the marketplace listing next to the installed copy and flags the update', async () => {
+      installedBehindMarketplace();
+      const { NPMSearcher } = await import('../../src/plugin/npm-search.js');
+      vi.mocked(NPMSearcher.search).mockResolvedValueOnce([]);
+
+      await handlePlugin(['search', 'doubao'], {}, 'json');
+
+      const [entry] = results();
+      expect(entry).toMatchObject({
+        key: 'doubao', installed: true, latest: '3.4.0', updateAvailable: true,
+        source: 'local', version: '3.3.0', downloads: 4, commands: ['chat', 'image'],
+      });
+      expect(entry.sources).toEqual([
+        { source: 'local', version: '3.3.0' },
+        expect.objectContaining({ source: 'marketplace', version: '3.4.0', status: 'approved' }),
+      ]);
+    });
+
+    it('prints every source and the update hint in text mode', async () => {
+      installedBehindMarketplace();
+      const { NPMSearcher } = await import('../../src/plugin/npm-search.js');
+      vi.mocked(NPMSearcher.search).mockResolvedValueOnce([]);
+
+      const output = await captureStdout(() => handlePlugin(['search', 'doubao'], {}, 'text'));
+
+      expect(output).toContain('[installed v3.3.0 · marketplace v3.4.0]');
+      expect(output).toContain('update available: v3.3.0 → v3.4.0');
+      expect(output).toContain('Install: xbrowser plugin install doubao --from-marketplace');
+    });
+
+    it('drops npm results that have nothing to do with the query', async () => {
+      const { NPMSearcher } = await import('../../src/plugin/npm-search.js');
+      vi.mocked(NPMSearcher.search).mockResolvedValueOnce([
+        { name: '@xbrowser/douyin', description: 'Douyin data', version: '2.1.0', keywords: ['xbrowser-plugin'], date: '2026-01-01' },
+        { name: '@xbrowser/zhihu', description: 'Zhihu Q&A', version: '2.2.3', keywords: ['xbrowser-plugin'], date: '2026-01-01' },
+        { name: 'xbrowser-plugin-devto', description: 'Dev.to', version: '3.0.0', keywords: ['xbrowser-plugin'], date: '2026-01-01' },
+      ]);
+      mockFetch.mockImplementation(noNetwork);
+
+      await handlePlugin(['search', 'zhihu'], {}, 'json');
+
+      expect(results().map((r) => r.name)).toEqual(['@xbrowser/zhihu']);
+      expect(results()[0]).toMatchObject({ source: 'npm', packageName: '@xbrowser/zhihu' });
+    });
+
+    it('reports an unreachable marketplace instead of silently answering from npm alone', async () => {
+      const { NPMSearcher } = await import('../../src/plugin/npm-search.js');
+      vi.mocked(NPMSearcher.search).mockResolvedValueOnce([]);
+      mockFetch.mockImplementation(noNetwork);
+
+      const output = await captureStdout(() => handlePlugin(['search', 'nonexistent'], {}, 'text'));
+
+      expect(output).toContain('No plugins found');
+      expect(output).toContain('Warning: marketplace: marketplace unreachable');
+    });
+
+    it('carries the marketplace failure in the JSON envelope', async () => {
+      const { NPMSearcher } = await import('../../src/plugin/npm-search.js');
+      vi.mocked(NPMSearcher.search).mockResolvedValueOnce([
+        { name: '@xbrowser/whatever', description: 'Whatever', version: '1.0.0', date: '2026-01-01' },
+      ]);
+      mockFetch.mockImplementation(noNetwork);
+
+      await handlePlugin(['search', 'whatever'], {}, 'json');
+
+      expect(results()).toHaveLength(1);
+      expect(sourceErrors()).toEqual(['marketplace']);
+    });
+
+    it('does not load plugins or probe login state while searching', async () => {
+      const { NPMSearcher } = await import('../../src/plugin/npm-search.js');
+      vi.mocked(NPMSearcher.search).mockResolvedValueOnce([]);
+      mockFetch.mockImplementation(noNetwork);
+
+      await handlePlugin(['search', 'anything'], {}, 'json');
+
+      expect(mockGetPluginLoader).not.toHaveBeenCalled();
+    });
+
+    it('passes --limit to every source', async () => {
+      mockFetch.mockImplementation((url: string) =>
+        url.startsWith('https://mp.example.com/api/plugins?')
+          ? Promise.resolve(json({ success: true, data: { items: [] } }))
+          : noNetwork(),
+      );
+      const { NPMSearcher } = await import('../../src/plugin/npm-search.js');
+      vi.mocked(NPMSearcher.search).mockResolvedValueOnce([]);
+
+      await handlePlugin(['search', 'mp-only'], { limit: 5 }, 'json');
+
+      expect(mockFetch.mock.calls.map((c: unknown[]) => String(c[0])))
+        .toContainEqual(expect.stringMatching(/^https:\/\/mp\.example\.com\/api\/plugins\?search=mp-only&limit=5&_=[0-9]+$/));
+      // npm over-fetches before filtering by relevance
+      expect(NPMSearcher.search).toHaveBeenCalledWith(expect.objectContaining({ query: 'mp-only', limit: 20 }));
     });
   });
+
 
   describe('handlePlugin - default', () => {
     it('should show help for unknown subcommand', async () => {
@@ -407,86 +521,12 @@ describe('plugin-routes', () => {
     });
   });
 
-  describe('handlePlugin - search text mode', () => {
-    it('should output text format search results from plugin', async () => {
-      mockSearchHandler.mockResolvedValueOnce({
-        data: {
-          items: [
-            { name: 'text-plugin', description: 'A text plugin', version: '1.0.0', slug: 'tp', source: 'marketplace' },
-          ],
-        },
-      });
-      setupMockLoaderWithSites([createMockSiteWithSearch()]);
-
-      const captured: string[] = [];
-      const origWrite = process.stdout.write;
-      process.stdout.write = ((chunk: unknown) => { captured.push(String(chunk)); return true; }) as typeof process.stdout.write;
-
-      await handlePlugin(['search', 'test'], {}, 'text');
-
-      process.stdout.write = origWrite;
-      const output = captured.join('');
-      expect(output.includes('text-plugin')).toBe(true);
-      expect(output.includes('Total:')).toBe(true);
-    });
-
-    it('should show "No plugins found" when search returns empty', async () => {
-      const { NPMSearcher } = await import('../../src/plugin/npm-search.js');
-      vi.mocked(NPMSearcher.search).mockResolvedValueOnce([]);
-
-      const captured: string[] = [];
-      const origWrite = process.stdout.write;
-      process.stdout.write = ((chunk: unknown) => { captured.push(String(chunk)); return true; }) as typeof process.stdout.write;
-
-      // 死 registry 隔离真实 marketplace 网络——链路上任何线上模糊匹配都会让"空"场景不确定
-      delete process.env.XBROWSER_MARKETPLACE_URL;
-      try {
-        await handlePlugin(['search', 'nonexistent'], { registry: 'http://127.0.0.1:1' }, 'text');
-      } finally {
-        delete process.env.XBROWSER_MARKETPLACE_URL;
-      }
-
-      process.stdout.write = origWrite;
-      const output = captured.join('');
-      expect(output.includes('No plugins found')).toBe(true);
-    });
-
-    it('should fallback to npm when plugin search returns empty', async () => {
-      const { NPMSearcher } = await import('../../src/plugin/npm-search.js');
-      vi.mocked(NPMSearcher.search).mockResolvedValueOnce([
-        { name: 'npm-plugin', description: 'From npm', version: '2.0.0', date: '2026-01-01' },
-      ]);
-
-      delete process.env.XBROWSER_MARKETPLACE_URL;
-      try {
-        await handlePlugin(['search', 'test'], { registry: 'http://127.0.0.1:1' }, 'json');
-      } finally {
-        delete process.env.XBROWSER_MARKETPLACE_URL;
-      }
-
-      expect(NPMSearcher.search).toHaveBeenCalled();
-      expect(mockOutputEnvelope).toHaveBeenCalledWith(
-        expect.objectContaining({ success: true, data: expect.objectContaining({ total: 1 }) }),
-        { command: 'plugin search' },
-        'json'
-      );
-    });
-
-    it('should pass search options to plugin search handler', async () => {
-      mockSearchHandler.mockResolvedValueOnce({ data: { items: [] } });
-      setupMockLoaderWithSites([createMockSiteWithSearch()]);
-
-      await handlePlugin(['search', 'test'], { limit: 5 }, 'json');
-
-      expect(mockSearchHandler).toHaveBeenCalledWith(
-        expect.objectContaining({ limit: 5 }),
-        expect.anything(),
-      );
-    });
-  });
-
   describe('handlePlugin - marketplace REST API fallback (#436)', () => {
+    // The marketplace is queried over REST directly; it no longer depends on a
+    // `search` / `info` command that the marketplace plugin never registered.
     const mockFetch = vi.fn();
+    const json = (body: unknown) => ({ ok: true, json: () => Promise.resolve(body) });
+    const notFound = () => Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) });
 
     beforeEach(() => {
       mockFetch.mockReset();
@@ -497,99 +537,68 @@ describe('plugin-routes', () => {
     afterEach(() => {
       vi.unstubAllGlobals();
       delete process.env.XBROWSER_MARKETPLACE_URL;
+      mockInstallerList.mockReset();
     });
 
-    function envelopeData(callIndex: number): Record<string, unknown> {
-      const callArgs = mockOutputEnvelope.mock.calls[callIndex][0] as Record<string, unknown>;
-      return (callArgs.data ?? {}) as Record<string, unknown>;
+    async function npmReturns(items: unknown[]): Promise<void> {
+      const { NPMSearcher } = await import('../../src/plugin/npm-search.js');
+      vi.mocked(NPMSearcher.search).mockResolvedValueOnce(items as never[]);
     }
 
-    it('should fall back to marketplace REST API on search when the marketplace plugin is not loaded', async () => {
+    it('lists a marketplace plugin that is not installed', async () => {
       mockFetch.mockImplementation((url: string) => {
         if (url.startsWith('https://mp.example.com/api/plugins?')) {
-          return Promise.resolve({
-            ok: true,
-            json: () => Promise.resolve({
-              success: true,
-              data: {
-                items: [{
-                  name: 'MP Only',
-                  slug: 'mp-only',
-                  description: 'Only on marketplace',
-                  version: '1.2.3',
-                  downloadCount: 42,
-                  tags: ['ai'],
-                  siteUrls: ['https://x.example'],
-                  commands: ['do'],
-                }],
-              },
-            }),
-          });
+          return Promise.resolve(json({
+            success: true,
+            data: {
+              items: [{
+                name: 'MP Only', slug: 'mp-only', description: 'Only on marketplace', version: '1.2.3',
+                downloadCount: 42, tags: ['ai'], siteUrls: ['https://x.example'], commands: ['do'],
+              }],
+            },
+          }));
         }
         return Promise.reject(new Error('unexpected fetch: ' + url));
       });
+      await npmReturns([]);
 
       await handlePlugin(['search', 'mp-only'], {}, 'json');
 
-      const searchUrl = mockFetch.mock.calls
-        .map((c: unknown[]) => String(c[0]))
-        .find((u: string) => u.startsWith('https://mp.example.com/api/plugins?'));
-      expect(searchUrl).toBe('https://mp.example.com/api/plugins?search=mp-only&limit=20');
-
-      const data = envelopeData(0) as { results: Array<Record<string, unknown>>; total: number };
-      expect(data.total).toBe(1);
-      expect(data.results[0]).toMatchObject({
-        name: 'mp-only',
-        slug: 'mp-only',
-        description: 'Only on marketplace',
-        version: '1.2.3',
-        downloads: 42,
-        tags: ['ai'],
-        sites: ['https://x.example'],
-        commands: ['do'],
-        source: 'marketplace',
+      expect(mockFetch.mock.calls.map((c: unknown[]) => String(c[0])))
+        .toContainEqual(expect.stringMatching(/^https:\/\/mp\.example\.com\/api\/plugins\?search=mp-only&limit=20&_=[0-9]+$/));
+      const callArgs = mockOutputEnvelope.mock.calls[0][0] as { data: { total: number; results: Array<Record<string, unknown>> } };
+      expect(callArgs.data.total).toBe(1);
+      expect(callArgs.data.results[0]).toMatchObject({
+        key: 'mp-only', name: 'MP Only', slug: 'mp-only', description: 'Only on marketplace', version: '1.2.3',
+        downloads: 42, tags: ['ai'], sites: ['https://x.example'], commands: ['do'],
+        installed: false, source: 'marketplace', latest: '1.2.3',
       });
     });
 
-    it('should fall through to npm on search when the marketplace REST API is unreachable', async () => {
-      mockFetch.mockImplementation((url: string) => {
-        if (url.startsWith('https://mp.example.com/')) {
-          return Promise.reject(new Error('connect ECONNREFUSED 127.0.0.1:443'));
-        }
-        return Promise.reject(new Error('unexpected fetch: ' + url));
-      });
-      const { NPMSearcher } = await import('../../src/plugin/npm-search.js');
-      vi.mocked(NPMSearcher.search).mockResolvedValueOnce([
-        { name: 'npm-fallback', description: 'From npm', version: '2.0.0', date: '2026-01-01' },
-      ]);
+    it('still answers from npm when the marketplace REST API is unreachable', async () => {
+      mockFetch.mockImplementation(() => Promise.reject(new Error('connect ECONNREFUSED 127.0.0.1:443')));
+      await npmReturns([{ name: '@xbrowser/whatever', description: 'From npm', version: '2.0.0', date: '2026-01-01' }]);
 
       await handlePlugin(['search', 'whatever'], {}, 'json');
 
-      const data = envelopeData(0) as { results: Array<Record<string, unknown>>; total: number };
-      expect(data.total).toBe(1);
-      expect(data.results[0]).toMatchObject({ name: 'npm-fallback', source: 'npm' });
+      const callArgs = mockOutputEnvelope.mock.calls[0][0] as {
+        data: { total: number; results: Array<Record<string, unknown>>; errors: Array<{ source: string }> };
+      };
+      expect(callArgs.data.total).toBe(1);
+      expect(callArgs.data.results[0]).toMatchObject({ key: 'whatever', name: '@xbrowser/whatever', source: 'npm' });
+      expect(callArgs.data.errors.map((e) => e.source)).toEqual(['marketplace']);
     });
 
-    it('should fall back to marketplace REST API for info when the marketplace plugin is unavailable', async () => {
+    it('answers plugin info from the marketplace REST API', async () => {
       mockFetch.mockImplementation((url: string) => {
         if (url === 'https://mp.example.com/api/plugins/mp-only') {
-          return Promise.resolve({
-            ok: true,
-            json: () => Promise.resolve({
-              success: true,
-              data: {
-                name: 'MP Only',
-                slug: 'mp-only',
-                description: 'Detailed desc',
-                version: '2.0.0',
-                authorName: 'alice',
-                downloadCount: 7,
-                tags: ['t1'],
-                siteUrls: ['https://s.example'],
-                commands: ['do'],
-              },
-            }),
-          });
+          return Promise.resolve(json({
+            success: true,
+            data: {
+              name: 'MP Only', slug: 'mp-only', description: 'Detailed desc', version: '2.0.0', authorName: 'alice',
+              downloadCount: 7, tags: ['t1'], siteUrls: ['https://s.example'], commands: ['do'],
+            },
+          }));
         }
         return Promise.reject(new Error('unexpected fetch: ' + url));
       });
@@ -597,55 +606,45 @@ describe('plugin-routes', () => {
       await handlePlugin(['info', 'mp-only'], {}, 'json');
 
       expect(mockFetch.mock.calls.some((c: unknown[]) => String(c[0]) === 'https://mp.example.com/api/plugins/mp-only')).toBe(true);
-      expect(mockOutputEnvelope).toHaveBeenCalledWith(
-        {
-          success: true,
-          data: {
-            source: 'marketplace',
-            name: 'MP Only',
-            slug: 'mp-only',
-            description: 'Detailed desc',
-            version: '2.0.0',
-            author: 'alice',
-            downloads: 7,
-            tags: ['t1'],
-            sites: ['https://s.example'],
-            commands: ['do'],
-          },
-        },
-        { command: 'plugin info' },
-        'json',
-      );
+      const callArgs = mockOutputEnvelope.mock.calls[0][0] as { data: Record<string, unknown> };
+      expect(callArgs.data).toMatchObject({
+        source: 'marketplace', name: 'MP Only', slug: 'mp-only', description: 'Detailed desc', version: '2.0.0',
+        author: 'alice', downloads: 7, tags: ['t1'], sites: ['https://s.example'], commands: ['do'],
+        installed: false, latest: '2.0.0',
+      });
+      expect(callArgs.data.sources).toEqual([
+        expect.objectContaining({ source: 'marketplace', version: '2.0.0', downloads: 7 }),
+      ]);
     });
 
-    it('should fall back to npm for info when the marketplace REST API reports not found', async () => {
+    it('falls back to npm for plugin info when the marketplace reports not found', async () => {
       mockFetch.mockImplementation((url: string) => {
-        if (url.startsWith('https://mp.example.com/')) {
-          return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) });
-        }
+        if (url.startsWith('https://mp.example.com/')) return notFound();
         if (url.includes('registry.npmjs.org')) {
-          return Promise.resolve({
-            ok: true,
-            json: () => Promise.resolve({
-              'dist-tags': { latest: '3.1.0' },
-              versions: {
-                '3.1.0': { name: 'mp-only', description: 'npm desc', author: 'bob', keywords: ['k'], license: 'MIT' },
-              },
-            }),
-          });
+          return Promise.resolve(json({
+            'dist-tags': { latest: '3.1.0' },
+            versions: {
+              '3.1.0': { name: 'mp-only', description: 'npm desc', author: 'bob', keywords: ['k'], license: 'MIT' },
+            },
+          }));
         }
         return Promise.reject(new Error('unexpected fetch: ' + url));
       });
 
       await handlePlugin(['info', 'mp-only'], {}, 'json');
 
-      expect(mockOutputEnvelope).toHaveBeenCalledWith(
-        { success: true, data: { source: 'npm', name: 'mp-only', version: '3.1.0', description: 'npm desc' } },
-        { command: 'plugin info' },
-        'json',
-      );
+      const callArgs = mockOutputEnvelope.mock.calls[0][0] as { data: Record<string, unknown> };
+      expect(callArgs.data).toMatchObject({ source: 'npm', name: 'mp-only', version: '3.1.0', description: 'npm desc' });
+      expect(callArgs.data.sources).toEqual([expect.objectContaining({ source: 'npm', version: '3.1.0' })]);
+    });
+
+    it('reports not found, with the source errors, when nothing knows the plugin', async () => {
+      mockFetch.mockImplementation(notFound);
+
+      await expect(handlePlugin(['info', 'nope'], {}, 'json')).rejects.toThrow("Plugin 'nope' not found");
     });
   });
+
 
   describe('handlePlugin - publish/register/login/whoami/logout', () => {
     // Marketplace publisher was removed in 216f151; these subcommands must

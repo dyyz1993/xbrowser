@@ -8,14 +8,18 @@
  *   xbrowser mcp                      # 前台运行（stdio）
  *   claude mcp add xbrowser -- xbrowser mcp
  *
- * 工具集（9 个）：
+ * 工具集（12 个）：
  *   browser_navigate / browser_act / browser_read / browser_snapshot /
  *   browser_screenshot / browser_network / browser_replay +
- *   heal_kb_read / heal_kb_write（M2：自愈知识库读写，供 healer agent 使用）
+ *   heal_kb_read / heal_kb_write（M2：自愈知识库读写，供 healer agent 使用）+
+ *   plugin_search / plugin_info / plugin_list（插件发现，只读；与 `xbrowser plugin
+ *   search|info|list` 共用 src/plugin/discovery.ts）
  */
 import { executeChain } from '../executor.js';
 import { executeCommand } from '../executor.js';
 import { readHeals, lookupHeal, writeHeal, forgetHeal, listHealDomains } from '../lib/heal-kb.js';
+import { describePlugin, discoverPlugins, listInstalledPlugins, DISCOVERY_SOURCES, type DiscoverySource } from '../plugin/discovery.js';
+import { version as xbrowserVersion } from '../version.js';
 
 // ── 工具定义 ──────────────────────────────────────────────
 
@@ -25,7 +29,8 @@ interface McpTool {
   inputSchema: Record<string, unknown>;
 }
 
-const TOOLS: McpTool[] = [
+/** Tool table (exported for tests: the stdio loop and runTool both read it) */
+export const TOOLS: McpTool[] = [
   {
     name: 'browser_navigate',
     description:
@@ -165,6 +170,46 @@ const TOOLS: McpTool[] = [
       required: ['domain', 'selector'],
     },
   },
+  {
+    name: 'plugin_search',
+    description:
+      'Search xbrowser plugins across the marketplace, npm and the local install. ' +
+      'Returns one entry per plugin listing every source and version (installed / marketplace / npm), ' +
+      '`updateAvailable` when the installed copy is behind, and per-source `errors`. ' +
+      'Call before hand-rolling site automation — a maintained plugin may already do it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Plugin name or site, e.g. "juejin" or "douyin"' },
+        tag: { type: 'string', description: 'Filter by plugin tag' },
+        site: { type: 'string', description: 'Filter by target site, e.g. github.com' },
+        limit: { type: 'number', description: 'Max entries (default: 20)' },
+        sources: {
+          type: 'array',
+          items: { type: 'string', enum: DISCOVERY_SOURCES },
+          description: 'Sources to query (default: local, marketplace, npm)',
+        },
+      },
+    },
+  },
+  {
+    name: 'plugin_info',
+    description:
+      'Everything known about one plugin: installed version, marketplace version/downloads/status, ' +
+      'npm version, the commands it registers and the sites it touches.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        key: { type: 'string', description: 'Plugin name or marketplace slug, e.g. "juejin"' },
+      },
+      required: ['key'],
+    },
+  },
+  {
+    name: 'plugin_list',
+    description: 'Installed plugins with versions, commands and sites. Local only — no network access.',
+    inputSchema: { type: 'object', properties: {} },
+  },
 ];
 
 // ── 工具实现（复用 executor，薄壳） ─────────────────────────
@@ -244,6 +289,26 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
       });
       return text({ domain, selector, written: entry });
     }
+    case 'plugin_search': {
+      const sources = Array.isArray(args.sources)
+        ? (args.sources as string[]).filter((s): s is DiscoverySource => (DISCOVERY_SOURCES as string[]).includes(s))
+        : undefined;
+      const report = await discoverPlugins({
+        query: typeof args.query === 'string' ? args.query : undefined,
+        tag: typeof args.tag === 'string' ? args.tag : undefined,
+        site: typeof args.site === 'string' ? args.site : undefined,
+        limit: typeof args.limit === 'number' ? args.limit : undefined,
+        ...(sources ? { sources } : {}),
+      });
+      return text({ total: report.entries.length, plugins: report.entries, errors: report.errors });
+    }
+    case 'plugin_info': {
+      const { entry, errors } = await describePlugin(String(args.key ?? ''));
+      return text({ found: !!entry, plugin: entry, errors });
+    }
+    case 'plugin_list': {
+      return text({ plugins: await listInstalledPlugins() });
+    }
     default:
       throw new Error(`unknown tool: ${name}`);
   }
@@ -273,7 +338,7 @@ async function handleRequest(req: JsonRpcRequest): Promise<void> {
       reply(req.id, {
         protocolVersion: '2024-11-05',
         capabilities: { tools: {} },
-        serverInfo: { name: 'xbrowser', version: process.env.npm_package_version || '1.23.0' },
+        serverInfo: { name: 'xbrowser', version: process.env.npm_package_version || xbrowserVersion },
       });
       break;
     case 'notifications/initialized':
