@@ -8,18 +8,37 @@
  *   xbrowser mcp                      # 前台运行（stdio）
  *   claude mcp add xbrowser -- xbrowser mcp
  *
- * 工具集（12 个）：
+ * 工具集（14 个）：
  *   browser_navigate / browser_act / browser_read / browser_snapshot /
  *   browser_screenshot / browser_network / browser_replay +
  *   heal_kb_read / heal_kb_write（M2：自愈知识库读写，供 healer agent 使用）+
  *   plugin_search / plugin_info / plugin_list（插件发现，只读；与 `xbrowser plugin
- *   search|info|list` 共用 src/plugin/discovery.ts）
+ *   search|info|list` 共用 src/plugin/discovery.ts）+
+ *   plugin_inspect / plugin_validate（插件的访问面报告与发布前检查；静态分析，不执行任何代码）
  */
 import { executeChain } from '../executor.js';
 import { executeCommand } from '../executor.js';
 import { readHeals, lookupHeal, writeHeal, forgetHeal, listHealDomains } from '../lib/heal-kb.js';
 import { describePlugin, discoverPlugins, listInstalledPlugins, DISCOVERY_SOURCES, type DiscoverySource } from '../plugin/discovery.js';
+import { analyzePlugin } from '../plugin/access-report.js';
+import { validatePluginDir } from '../plugin/validate.js';
+import { PluginInstaller } from '../plugin/installer.js';
+import { existsSync } from 'fs';
+import { resolve } from 'path';
 import { version as xbrowserVersion } from '../version.js';
+
+function pluginInstallDir(): string {
+  return new PluginInstaller().getPluginsDir();
+}
+
+/** A plugin directory, or an installed plugin's directory by name; null when neither exists */
+function resolvePluginTarget(target: string): string | null {
+  if (!target.trim()) return null;
+  const asPath = resolve(target);
+  if (existsSync(asPath)) return asPath;
+  const installed = resolve(pluginInstallDir(), target);
+  return existsSync(installed) ? installed : null;
+}
 
 // ── 工具定义 ──────────────────────────────────────────────
 
@@ -210,6 +229,38 @@ export const TOOLS: McpTool[] = [
     description: 'Installed plugins with versions, commands and sites. Local only — no network access.',
     inputSchema: { type: 'object', properties: {} },
   },
+  {
+    name: 'plugin_inspect',
+    description:
+      'What a plugin can do once installed: the sites it talks to, whether it uses your logged-in browser ' +
+      'sessions, and the Node capabilities its code reaches for (shell, file writes, credential reads, network, ' +
+      'cookies…), each with file:line evidence, plus an overall `risk`. ' +
+      'Static reading only — nothing is executed. Run it on a plugin directory before installing third-party code; ' +
+      '`risk` other than "low" means the install will ask for confirmation (pass --yes to the CLI to accept).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        target: {
+          type: 'string',
+          description: 'A plugin directory, or the name of an installed plugin',
+        },
+      },
+      required: ['target'],
+    },
+  },
+  {
+    name: 'plugin_validate',
+    description:
+      'Check a plugin directory before it is installed or published: package.json and entry file, marketplace ' +
+      'metadata, and the access report with any capability the author did not declare. Static only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        directory: { type: 'string', description: 'Path to the plugin directory' },
+      },
+      required: ['directory'],
+    },
+  },
 ];
 
 // ── 工具实现（复用 executor，薄壳） ─────────────────────────
@@ -308,6 +359,20 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
     }
     case 'plugin_list': {
       return text({ plugins: await listInstalledPlugins() });
+    }
+    case 'plugin_inspect': {
+      const target = String(args.target ?? '');
+      const dir = resolvePluginTarget(target);
+      if (!dir) {
+        return text({
+          found: false,
+          error: `"${target}" is neither a directory nor an installed plugin (looked in ${pluginInstallDir()})`,
+        });
+      }
+      return text({ found: true, access: analyzePlugin(dir) });
+    }
+    case 'plugin_validate': {
+      return text(validatePluginDir(String(args.directory ?? '')));
     }
     default:
       throw new Error(`unknown tool: ${name}`);
