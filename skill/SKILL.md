@@ -247,6 +247,12 @@ xbrowser preview --session s1  # Preview specific session
 
 ---
 
+### 第三方插件：先看访问面再装
+
+`xbrowser plugin inspect <目录|插件名>` 给出插件的访问面报告：访问哪些站点、是否用你的登录态、代码用到哪些 Node 能力（shell、写文件、读凭证、联网、读 cookie……每项带 `文件:行` 证据）以及风险等级。风险不是 `low` 的远程插件，安装时终端会询问；agent 和脚本没有终端，必须加 `--yes` 才装得上——所以先 `inspect`、读报告、再决定。发布前用 `xbrowser plugin validate <目录>` 自检。MCP 侧对应 `plugin_inspect` / `plugin_validate`。
+
+---
+
 ## Built-in Commands (52 total)
 
 | Category | Commands |

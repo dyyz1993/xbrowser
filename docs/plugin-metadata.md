@@ -322,6 +322,37 @@ $ xbrowser plugin list --json
 
 ---
 
+## 安装前的访问面报告（第三方插件）
+
+插件在 xbrowser 进程里运行，权限等于当前用户，并且能经 chrome-bridge 使用浏览器里已登录的会话。安装别人写的插件之前先看它的访问面：
+
+```bash
+xbrowser plugin inspect <目录|已装插件名> [--json]
+xbrowser plugin validate <目录> [--json]      # 发布前自检，不能用时退出码为 1
+```
+
+报告列出：它访问的站点、是否使用你的登录态、代码里用到的 Node 能力（每项带 `文件:行` 证据）以及总评 `risk`（`low` / `medium` / `high`）。
+
+安装时：`low` 直接装；`high` 需要有人确认——终端里会打印报告并询问，脚本和 agent 没有终端，必须加 `--yes`；`medium` 只在来源未审核时询问。
+
+作者可以在 `package.json` 里声明插件用到的能力，`validate` 会把「用了但没声明」的逐条列出：
+
+```json
+{
+  "xbrowser": {
+    "slug": "my-plugin",
+    "commands": ["search"],
+    "permissions": ["network", "filesystem-write"]
+  }
+}
+```
+
+可选值：`shell`、`dynamic-code`、`env-secrets`、`filesystem-write`、`filesystem-read`、`network`、`cookies`、`clipboard`、`process-control`。
+
+这份报告是对源码的静态阅读，不执行任何代码，也不阻止插件做这些事——它是告知，不是沙箱。
+
+---
+
 ## 发布插件
 
 ### 1. 准备 package.json

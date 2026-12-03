@@ -27,17 +27,23 @@ function handlePluginHelp(): string {
     'Usage: xbrowser plugin <command> [options]',
     '',
     'Commands:',
-    '  search <query> [options]                      Search for plugins on npm and marketplace',
-    '  info <slug>                                   Show plugin details',
-    '  install <source> [--name <name>] [--force]    Install a plugin',
+    '  search <query> [options]                      Search installed plugins, the marketplace and npm',
+    '  info <slug>                                   Show plugin details with every source and version',
+    '  inspect <directory|name> [--json]             Show what a plugin can access (sites, login state, Node capabilities)',
+    '  validate <directory> [--json]                 Check a plugin directory before install or publish',
+    '  install <source> [--name <name>] [--force] [--yes]  Install a plugin',
     '  install <slug> --from-marketplace             Install from marketplace',
     '  uninstall <name>                              Uninstall a plugin',
     '  list [--json]                                 List installed plugins',
     '  schema <name> [command] [--json]              Show plugin contract and command forms',
     '  reload <name>                                 Reload a plugin',
     '',
+    'A plugin whose access risk is not low is not installed until you have seen',
+    'its report and agreed: a terminal asks, anything else needs --yes.',
+    '',
     'Examples:',
     '  xbrowser plugin search scraper',
+    '  xbrowser plugin inspect ./my-plugin',
     '  xbrowser plugin install xbrowser-plugin-scraper',
     '  xbrowser plugin install ./my-plugin',
     '  xbrowser plugin uninstall my-plugin',
@@ -51,11 +57,12 @@ export const pluginInstallBuiltin: BuiltinCommand = {
   name: 'plugin install',
   description: 'Install a plugin',
   help: {
-    usage: 'xbrowser plugin install <source> [--name <name>] [--force] [--from-marketplace] [--source marketplace|npm]',
+    usage: 'xbrowser plugin install <source> [--name <name>] [--force] [--yes] [--from-marketplace] [--source marketplace|npm]',
     description: 'Install a plugin from local path, npm, git, URL, or marketplace (defaults to marketplace-first)',
     options: [
       { name: '--name <name>', description: 'Custom plugin name' },
       { name: '--force', description: 'Overwrite existing plugin' },
+      { name: '--yes', description: 'Accept the access report without asking (for scripts and agents)' },
       { name: '--from-marketplace', description: 'Install from marketplace by slug' },
       { name: '--source <type>', description: 'Force source: marketplace or npm' },
     ],
@@ -64,12 +71,13 @@ export const pluginInstallBuiltin: BuiltinCommand = {
       { cmd: 'xbrowser plugin install ./my-plugin', description: 'Install from local path' },
       { cmd: 'xbrowser plugin install my-plugin --from-marketplace', description: 'Install from marketplace' },
       { cmd: 'xbrowser plugin install my-plugin --source npm', description: 'Force install from npm' },
+      { cmd: 'xbrowser plugin inspect my-plugin', description: 'See what a plugin can access before trusting it' },
     ],
   },
   execute: async (args, options) => {
     const source = args[0];
     if (!source) {
-        console.error('Usage: xbrowser plugin install <source> [--name <name>] [--from-marketplace] [--source marketplace|npm]');
+        console.error('Usage: xbrowser plugin install <source> [--name <name>] [--force] [--yes] [--from-marketplace] [--source marketplace|npm]');
         process.exit(1);
     }
     try {
@@ -77,6 +85,7 @@ export const pluginInstallBuiltin: BuiltinCommand = {
       const installOpts = {
         name: options['name'] as string | undefined,
         force: !!options['force'],
+        yes: options['yes'] === true || options['y'] === true,
       };
 
       let result;

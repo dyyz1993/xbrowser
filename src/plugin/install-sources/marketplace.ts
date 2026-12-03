@@ -19,6 +19,7 @@ import {
 } from '@dyyz1993/xcli-core';
 import { getMarketplaceUrl } from '../../config.js';
 import { ensureProxyFetch } from '../../utils/proxy-fetch.js';
+import { gateOnPluginAccess } from '../access-gate.js';
 
 export async function installFromMarketplace(
   pluginsDir: string,
@@ -81,6 +82,20 @@ export async function installFromMarketplace(
     throw new Error(
       `Invalid marketplace plugin: ${verify.error} ("${name}") — nothing was installed; the published package is broken, not this install.`,
     );
+  }
+
+  // The install only counts once the access report has been accepted. A declined
+  // or unanswered report leaves nothing behind.
+  try {
+    await gateOnPluginAccess({
+      dir: targetDir,
+      source: 'marketplace',
+      reviewed: plugin.status === 'approved',
+      yes: options?.yes,
+    });
+  } catch (err) {
+    safeCleanup(targetDir);
+    throw err;
   }
 
   const trackUrl = `${baseUrl}/api/plugins/${realSlug}/install`;

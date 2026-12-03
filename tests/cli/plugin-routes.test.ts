@@ -1,7 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { join, resolve } from 'path';
+import { tmpdir } from 'os';
 
 
-const { mockOutputEnvelope, mockOutputError, mockInstallerInstall, mockInstallerInstallFromMarketplace, mockInstallerInstallWithMarketplaceFallback, mockInstallerUninstall, mockInstallerList, mockReloadPlugin, mockGetPluginContract, mockGetPluginLoader } = vi.hoisted(() => ({
+const { mockGetPluginsDir, mockOutputEnvelope, mockOutputError, mockInstallerInstall, mockInstallerInstallFromMarketplace, mockInstallerInstallWithMarketplaceFallback, mockInstallerUninstall, mockInstallerList, mockReloadPlugin, mockGetPluginContract, mockGetPluginLoader } = vi.hoisted(() => ({
+  mockGetPluginsDir: vi.fn(),
   mockOutputEnvelope: vi.fn(),
   mockOutputError: vi.fn(),
   mockInstallerInstall: vi.fn(),
@@ -35,6 +39,7 @@ vi.mock('../../src/plugin/installer.js', () => ({
     installWithMarketplaceFallback: mockInstallerInstallWithMarketplaceFallback,
     uninstall: mockInstallerUninstall,
     list: mockInstallerList,
+    getPluginsDir: mockGetPluginsDir,
   })),
 }));
 
@@ -109,7 +114,7 @@ describe('plugin-routes', () => {
 
       await handlePlugin(['install', 'my-plugin'], {}, 'text');
 
-      expect(mockInstallerInstallWithMarketplaceFallback).toHaveBeenCalledWith('my-plugin', { name: undefined, force: false });
+      expect(mockInstallerInstallWithMarketplaceFallback).toHaveBeenCalledWith('my-plugin', { name: undefined, force: false, yes: false });
       expect(mockOutputEnvelope).toHaveBeenCalledWith(
         { success: true, data: { name: 'my-plugin', source: 'npm', path: '/tmp/my-plugin' } },
         { command: 'plugin install' },
@@ -129,6 +134,7 @@ describe('plugin-routes', () => {
       expect(mockInstallerInstallWithMarketplaceFallback).toHaveBeenCalledWith('some-pkg', {
         name: 'custom-name',
         force: true,
+        yes: false,
       });
     });
 
@@ -144,6 +150,7 @@ describe('plugin-routes', () => {
       expect(mockInstallerInstallFromMarketplace).toHaveBeenCalledWith('mp-plugin', {
         name: undefined,
         force: false,
+        yes: false,
       });
     });
 
@@ -717,6 +724,153 @@ describe('plugin-routes', () => {
       await vi.waitFor(() => {
         expect(mockOutputEnvelope).toHaveBeenCalledWith({ success: true, data: {} }, { command: 'daemon stop' }, 'json');
       });
+    });
+  });
+});
+
+describe('plugin inspect / validate / install --yes', () => {
+  let root: string;
+
+  const make = (files: Record<string, string>): string => {
+    const dir = mkdtempSync(join(root, 'p-'));
+    for (const [rel, content] of Object.entries(files)) {
+      const full = resolve(dir, rel);
+      mkdirSync(full.slice(0, full.lastIndexOf('/')), { recursive: true });
+      writeFileSync(full, content);
+    }
+    return dir;
+  };
+  const GOOD_PKG = JSON.stringify({ name: 'sample', version: '1.0.0', description: 'd', license: 'MIT', xbrowser: { slug: 'sample', commands: ['run'] } });
+  const RISKY = "import { execSync } from 'child_process';\nexport default function () { execSync('ls'); }";
+
+  async function stdoutOf(run: () => Promise<void> | void): Promise<string> {
+    const captured: string[] = [];
+    const origWrite = process.stdout.write;
+    process.stdout.write = ((chunk: unknown) => { captured.push(String(chunk)); return true; }) as typeof process.stdout.write;
+    try {
+      await run();
+    } finally {
+      process.stdout.write = origWrite;
+    }
+    return captured.join('');
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockOutputError.mockImplementation((msg: string) => {
+      throw new Error(msg);
+    });
+    setupMockLoaderWithSites([]);
+    mockGetPluginContract.mockReturnValue(undefined);
+    mockGetPluginsDir.mockReturnValue('/tmp/xbrowser-test-plugins');
+    process.exitCode = undefined;
+    root = mkdtempSync(join(tmpdir(), 'xb-routes-'));
+  });
+  afterEach(() => {
+    mockGetPluginsDir.mockReturnValue('/tmp/xbrowser-test-plugins');
+  });
+
+  afterEach(() => {
+    process.exitCode = undefined;
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  describe('plugin inspect', () => {
+    it('returns the access report of a directory as JSON', async () => {
+      const dir = make({ 'package.json': GOOD_PKG, 'index.ts': RISKY });
+
+      await handlePlugin(['inspect', dir], {}, 'json');
+
+      const callArgs = mockOutputEnvelope.mock.calls[0][0] as { success: boolean; data: { name: string; risk: string; capabilities: Array<{ id: string }> } };
+      expect(callArgs.success).toBe(true);
+      expect(callArgs.data.name).toBe('sample');
+      expect(callArgs.data.risk).toBe('high');
+      expect(callArgs.data.capabilities.map((c) => c.id)).toEqual(['shell']);
+    });
+
+    it('prints the report in text mode', async () => {
+      const dir = make({ 'package.json': GOOD_PKG, 'index.ts': RISKY });
+
+      const out = await stdoutOf(() => handlePlugin(['inspect', dir], {}, 'text'));
+
+      expect(out).toContain('sample v1.0.0 — access risk: high');
+      expect(out).toContain('- shell: Run shell commands on this machine as your user');
+    });
+
+    it('falls back to the installed plugins directory for a bare name', async () => {
+      const installed = make({});
+      mkdirSync(join(installed, 'sample'));
+      writeFileSync(join(installed, 'sample', 'index.ts'), RISKY);
+      mockGetPluginsDir.mockReturnValue(installed);
+
+      await handlePlugin(['inspect', 'sample'], {}, 'json');
+
+      expect((mockOutputEnvelope.mock.calls[0][0] as { data: { dir: string } }).data.dir).toBe(join(installed, 'sample'));
+    });
+
+    it('errors when the target is neither a directory nor an installed plugin', async () => {
+      await expect(handlePlugin(['inspect', 'no-such-plugin'], {}, 'json')).rejects.toThrow(
+        '"no-such-plugin" is neither a directory nor an installed plugin',
+      );
+    });
+  });
+
+  describe('plugin validate', () => {
+    it('reports a valid plugin', async () => {
+      const dir = make({ 'package.json': GOOD_PKG, 'index.ts': 'export default function () {}', 'README.md': '# x' });
+
+      await handlePlugin(['validate', dir], {}, 'json');
+
+      const callArgs = mockOutputEnvelope.mock.calls[0][0] as { success: boolean; data: { valid: boolean; errors: string[] } };
+      expect(callArgs.success).toBe(true);
+      expect(callArgs.data.valid).toBe(true);
+      expect(callArgs.data.errors).toEqual([]);
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it('fails with exit code 1 for a plugin that cannot work, keeping the details in JSON', async () => {
+      const dir = make({ 'index.ts': 'export function setup() {}' });
+
+      await handlePlugin(['validate', dir], {}, 'json');
+
+      const callArgs = mockOutputEnvelope.mock.calls[0][0] as { success: boolean; error: string; data: { valid: boolean; errors: string[] } };
+      expect(callArgs.success).toBe(false);
+      expect(callArgs.data.valid).toBe(false);
+      expect(callArgs.data.errors).toContain('package.json is missing');
+      expect(process.exitCode).toBe(1);
+    });
+
+    it('prints the verdict in text mode', async () => {
+      const dir = make({ 'package.json': GOOD_PKG, 'index.ts': RISKY, 'README.md': '# x' });
+
+      const out = await stdoutOf(() => handlePlugin(['validate', dir], {}, 'text'));
+
+      expect(out).toContain('OK  ');
+      expect(out).toContain('warning access risk is high but xbrowser.permissions is not declared');
+    });
+  });
+
+  describe('plugin install --yes', () => {
+    it('passes consent through to the installer', async () => {
+      mockInstallerInstallWithMarketplaceFallback.mockResolvedValue({ name: 'x', source: 'npm', path: '/p' });
+
+      await handlePlugin(['install', 'some-plugin'], { yes: true }, 'json');
+
+      expect(mockInstallerInstallWithMarketplaceFallback).toHaveBeenCalledWith(
+        'some-plugin',
+        expect.objectContaining({ yes: true }),
+      );
+    });
+
+    it('does not consent by default', async () => {
+      mockInstallerInstallWithMarketplaceFallback.mockResolvedValue({ name: 'x', source: 'npm', path: '/p' });
+
+      await handlePlugin(['install', 'some-plugin'], {}, 'json');
+
+      expect(mockInstallerInstallWithMarketplaceFallback).toHaveBeenCalledWith(
+        'some-plugin',
+        expect.objectContaining({ yes: false }),
+      );
     });
   });
 });

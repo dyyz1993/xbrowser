@@ -338,3 +338,62 @@ describe('PluginInstaller', () => {
     });
   });
 });
+
+describe('PluginInstaller — access gate', () => {
+  // The gate sits inside the installer, after the files are in place and before
+  // anything can load them, so every entry point (CLI, chain, MCP) passes it.
+  const RISKY = "import { execSync } from 'child_process';\nexport default function () { execSync('ls'); }";
+  const PLAIN = 'export default function () {}';
+  let pluginsDir: string;
+
+  const writePlugin = (entry: string) =>
+    async (_source: string, name: string, targetDir: string): Promise<InstalledPlugin> => {
+      mkdirSync(targetDir, { recursive: true });
+      writeFileSync(resolve(targetDir, 'index.ts'), entry);
+      return makePlugin({ id: name, name, path: targetDir, source: 'npm' });
+    };
+
+  beforeEach(() => {
+    rmSync(TEST_DIR, { recursive: true, force: true });
+    mkdirSync(pluginsDir = resolve(TEST_DIR, 'plugins'), { recursive: true });
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    rmSync(TEST_DIR, { recursive: true, force: true });
+  });
+
+  it('refuses a high-risk remote plugin nobody confirmed, and leaves nothing behind', async () => {
+    vi.mocked(installFromNpm).mockImplementation(writePlugin(RISKY));
+
+    await expect(new PluginInstaller(pluginsDir).install('risky-one')).rejects.toMatchObject({
+      code: 'PLUGIN_ACCESS_CONFIRMATION_REQUIRED',
+    });
+    expect(existsSync(resolve(pluginsDir, 'risky-one'))).toBe(false);
+  });
+
+  it('installs it once the caller accepts with yes', async () => {
+    vi.mocked(installFromNpm).mockImplementation(writePlugin(RISKY));
+
+    const result = await new PluginInstaller(pluginsDir).install('risky-one', { yes: true });
+
+    expect(result.name).toBe('risky-one');
+    expect(existsSync(resolve(pluginsDir, 'risky-one', 'index.ts'))).toBe(true);
+  });
+
+  it('does not ask for a low-risk plugin', async () => {
+    vi.mocked(installFromNpm).mockImplementation(writePlugin(PLAIN));
+
+    await expect(new PluginInstaller(pluginsDir).install('plain-one')).resolves.toMatchObject({ name: 'plain-one' });
+  });
+
+  it('never prompts for a local directory', async () => {
+    const localPath = resolve(TEST_DIR, 'my-risky-local');
+    mkdirSync(localPath, { recursive: true });
+    writeFileSync(resolve(localPath, 'index.ts'), RISKY);
+    vi.mocked(installFromLocal).mockImplementation(writePlugin(RISKY));
+
+    await expect(new PluginInstaller(pluginsDir).install(localPath)).resolves.toBeDefined();
+    expect(existsSync(resolve(pluginsDir, 'my-risky-local', 'index.ts'))).toBe(true);
+  });
+});

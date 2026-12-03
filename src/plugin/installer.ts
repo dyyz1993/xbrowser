@@ -23,6 +23,7 @@ import { ensureProxyFetch } from '../utils/proxy-fetch.js';
 import { getMarketplaceUrl, resolveNpmPackageWithFallback } from '../config.js';
 import { ensurePluginDependencies } from './ensure-deps.js';
 import { safeCleanup } from '@dyyz1993/xcli-core';
+import { gateOnPluginAccess } from './access-gate.js';
 
 export type { InstalledPlugin, InstallOptions } from './installer-types.js';
 
@@ -69,6 +70,9 @@ export class PluginInstaller {
     const withCleanup = async (fn: () => Promise<InstalledPlugin>): Promise<InstalledPlugin> => {
       try {
         const r = await fn();
+        // Nothing may load the plugin before its access report has been accepted;
+        // a declined or unanswered gate falls through to the cleanup below.
+        await gateOnPluginAccess({ dir: targetDir, source: type, yes: options?.yes });
         await this.fixSharedDeps(targetDir);
         ensurePluginDependencies(this.pluginsDir);
         if (!existsSync(resolve(targetDir, 'index.ts')) && !existsSync(resolve(targetDir, 'index.js'))) {

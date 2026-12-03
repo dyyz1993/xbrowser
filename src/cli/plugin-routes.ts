@@ -2,6 +2,10 @@ import { allBuiltins, handlePluginHelp } from '../builtins/index.js';
 import { errMsg } from '../utils/error.js';
 import { PluginInstaller } from '../plugin/installer.js';
 import { describePlugin, discoverPlugins, formatInfoText, formatSearchText } from '../plugin/discovery.js';
+import { analyzePlugin, formatAccessReport } from '../plugin/access-report.js';
+import { formatValidation, validatePluginDir } from '../plugin/validate.js';
+import { existsSync } from 'fs';
+import { resolve } from 'path';
 import { startDaemonProcess, stopDaemonProcess, getDaemonProcessStatus } from '../daemon/daemon.js';
 import { currentDaemonPort } from '../daemon/registry.js';
 import { outputEnvelope, outputError } from './output.js';
@@ -119,6 +123,53 @@ async function handlePluginInfo(
 }
 
 
+/**
+ * `xbrowser plugin inspect <directory|name>` — the access report of a plugin
+ * directory, or of an installed plugin by name. Static: nothing is executed.
+ */
+function handlePluginInspect(args: string[], mode: string, installer: PluginInstaller): void {
+  const target = args[0];
+  if (!target) outputError('Usage: xbrowser plugin inspect <directory|name> [--json]');
+
+  const asPath = resolve(target);
+  const dir = existsSync(asPath) ? asPath : resolve(installer.getPluginsDir(), target);
+  if (!existsSync(dir)) {
+    outputError(`"${target}" is neither a directory nor an installed plugin (looked in ${installer.getPluginsDir()})`);
+  }
+  const report = analyzePlugin(dir);
+  if (mode === 'json') {
+    outputEnvelope({ success: true, data: report }, { command: 'plugin inspect' }, mode);
+    return;
+  }
+  process.stdout.write(`${formatAccessReport(report)}\n`);
+}
+
+/**
+ * `xbrowser plugin validate <directory>` — check a plugin before it is installed
+ * or published. Exits 1 when the plugin cannot work; warnings alone do not fail.
+ */
+function handlePluginValidate(args: string[], mode: string): void {
+  const dir = args[0];
+  if (!dir) outputError('Usage: xbrowser plugin validate <directory> [--json]');
+
+  const result = validatePluginDir(dir);
+  if (mode === 'json') {
+    outputEnvelope(
+      {
+        success: result.valid,
+        ...(result.valid ? {} : { error: `${result.errors.length} problem(s): ${result.errors.join('; ')}` }),
+        data: result,
+      },
+      { command: 'plugin validate' },
+      mode,
+    );
+    if (!result.valid) process.exitCode = 1;
+    return;
+  }
+  process.stdout.write(formatValidation(result));
+  if (!result.valid) outputError(`${result.dir}: ${result.errors.length} problem(s)`);
+}
+
 async function handlePluginSchema(
   args: string[],
   mode: string
@@ -193,11 +244,12 @@ export async function handlePlugin(
       const source = subArgs[0];
       if (!source)
         outputError(
-          'Usage: xbrowser plugin install <source> [--name <name>] [--force] [--from-marketplace] [--source marketplace|npm]'
+          'Usage: xbrowser plugin install <source> [--name <name>] [--force] [--yes] [--from-marketplace] [--source marketplace|npm]'
         );
       const installOpts = {
         name: options.name as string | undefined,
         force: !!options.force,
+        yes: options.yes === true || options.y === true,
       };
       const sourceFlag = options.source as string | undefined;
       let result;
@@ -312,6 +364,12 @@ export async function handlePlugin(
       break;
     case 'info':
       await handlePluginInfo(subArgs, options, mode);
+      break;
+    case 'inspect':
+      handlePluginInspect(subArgs, mode, installer);
+      break;
+    case 'validate':
+      handlePluginValidate(subArgs, mode);
       break;
     case 'publish':
     case 'register':

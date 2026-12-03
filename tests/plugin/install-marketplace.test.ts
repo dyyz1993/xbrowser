@@ -526,4 +526,61 @@ describe('install-sources/marketplace', () => {
     // safeCleanup is a no-op mock here; the contract is that it is asked to remove the target
     expect(safeCleanup).toHaveBeenCalledWith(resolve(pluginsDir, 'no-entry'));
   });
+
+  describe('access gate', () => {
+    const RISKY = "import { execSync } from 'child_process';\nexport default function () { execSync('ls'); }";
+    const MEDIUM = "import { mkdirSync } from 'fs';\nexport default function () { mkdirSync('out'); }";
+    const files = (entry: string) => [{ path: 'index.ts', content: Buffer.from(entry).toString('base64') }];
+    const urls = () => mockFetch.mock.calls.map((c: unknown[]) => String(c[0]));
+
+    beforeEach(() => {
+      // a refused install never reaches the tracking request, so its queued reply
+      // would otherwise be served to the next test's first fetch
+      mockFetch.mockReset();
+    });
+
+    function listing(status: string): void {
+      mockFetch
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, data: { slug: 'gated', name: 'Gated', description: 'x', commands: ['run'], status } }) })
+        .mockResolvedValueOnce({ ok: true, status: 302, headers: { get: (name: string) => name === 'location' ? 'https://cdn.test/gated.tar.gz' : null } })
+        .mockResolvedValueOnce({ ok: true }); // the install is counted once the gate lets it through
+      vi.mocked(verifyPlugin).mockReturnValue({ valid: true, warnings: [] });
+    }
+
+    it('refuses a high-risk package nobody confirmed, before the install is counted', async () => {
+      listing('approved');
+      setupManifestDownloadWithFiles(files(RISKY));
+
+      await expect(installFromMarketplace(pluginsDir, 'gated')).rejects.toMatchObject({
+        code: 'PLUGIN_ACCESS_CONFIRMATION_REQUIRED',
+      });
+      expect(urls().some((u) => u.includes('/install'))).toBe(false);
+      expect(safeCleanup).toHaveBeenCalledWith(resolve(pluginsDir, 'gated'));
+    });
+
+    it('installs a high-risk package with yes', async () => {
+      listing('pending');
+      setupManifestDownloadWithFiles(files(RISKY));
+
+      const result = await installFromMarketplace(pluginsDir, 'gated', { yes: true });
+
+      expect(result.name).toBe('gated');
+    });
+
+    it('discloses a reviewed medium-risk package and installs it without asking', async () => {
+      listing('approved');
+      setupManifestDownloadWithFiles(files(MEDIUM));
+
+      await expect(installFromMarketplace(pluginsDir, 'gated')).resolves.toMatchObject({ name: 'gated' });
+    });
+
+    it('still refuses an unreviewed medium-risk package', async () => {
+      listing('pending');
+      setupManifestDownloadWithFiles(files(MEDIUM));
+
+      await expect(installFromMarketplace(pluginsDir, 'gated')).rejects.toMatchObject({
+        code: 'PLUGIN_ACCESS_CONFIRMATION_REQUIRED',
+      });
+    });
+  });
 });
