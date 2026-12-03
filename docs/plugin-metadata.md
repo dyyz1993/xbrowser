@@ -124,49 +124,44 @@ xbrowser 插件可以在其 `package.json` 中声明 `xbrowser` 元数据，以�
 
 ## 搜索和发现
 
+`xbrowser plugin search` 同时查三个来源——本机已安装的插件、marketplace、npm——并把同一个插件合并成一条结果，列出每个来源的版本。MCP 的 `plugin_search` / `plugin_info` / `plugin_list` 工具与之共用同一份实现（`src/plugin/discovery.ts`），所以 agent 和终端得到的是同一个答案。
+
 ### 命令行搜索
 
-使用 `xbrowser plugin search` 命令搜索 npm registry 中的插件：
-
 ```bash
-# 搜索所有 xbrowser 插件
-xbrowser plugin search
-
-# 按关键词搜索
-xbrowser plugin search scraper
-
-# 按标签过滤
-xbrowser plugin search --tag ecommerce
-
-# 按站点过滤
-xbrowser plugin search --site amazon.com
-
-# 组合过滤
-xbrowser plugin search scraper --tag data-extraction --limit 10
+xbrowser plugin search juejin                      # 按名字搜（已安装 + marketplace + npm）
+xbrowser plugin search scraper --tag ecommerce     # 按标签过滤
+xbrowser plugin search --site amazon.com --limit 10
+xbrowser plugin search juejin --json               # 结构化输出，供脚本 / agent 使用
+xbrowser plugin info juejin --json                 # 单个插件：各来源版本、命令、站点
 ```
 
 ### 搜索选项
 
 | 选项 | 说明 | 示例 |
 |------|------|------|
-| `<query>` | 搜索关键词 | `scraper` |
+| `<query>` | 搜索关键词；是插件名时会直接按名字查 marketplace | `juejin` |
 | `--tag <tag>` | 按标签过滤 | `--tag ecommerce` |
 | `--site <site>` | 按站点过滤 | `--site amazon.com` |
-| `--limit <n>` | 限制结果数量 | `--limit 10` |
+| `--limit <n>` | 限制结果数量（默认 20） | `--limit 10` |
+| `--json` | 输出 JSON（`results[]` 与 `errors[]`） | |
 
 ### 搜索结果显示
 
-搜索结果包含以下信息：
+```
+Found 1 plugin(s) for "juejin":
 
+  1. juejin [installed v4.0.2 · marketplace v4.0.2 · npm v2.0.0]
+     掘金 SEO 外链 - 中文技术社区 (DA 70+, 百度收录好)
+     Author: dyyz-dev · Downloads: 2 · Tags: juejin, developer
+     Commands: login, publish, draft, update-profile, fetch-articles
+     Install: xbrowser plugin install juejin --from-marketplace
 ```
-1. xbrowser-plugin-scraper
-   A powerful web scraper plugin for xbrowser
-   Version: 1.0.0
-   Author: Your Name
-   Tags: scraper, data-extraction, ecommerce
-   Homepage: https://github.com/yourname/xbrowser-plugin-scraper
-   NPM: https://www.npmjs.com/package/xbrowser-plugin-scraper
-```
+
+- 方括号里是每个来源上的版本；已安装的副本落后于远端时多一行 `update available: vX → vY`。
+- 某个来源不可达时，结果末尾出现 `Warning: <来源>: …`（`--json` 里是 `errors[]`），其余来源照常返回。
+- npm 的搜索接口相关度很松（搜「zhihu」会答 douyin、steam），所以只保留名字 / 关键词（其次描述）里含查询词的包。
+- 已安装的插件不会遮住它在 marketplace / npm 上的条目。
 
 ---
 

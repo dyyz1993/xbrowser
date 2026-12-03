@@ -2,6 +2,22 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；由 `npm run lint:changelog` 约束（版本条目齐全、格式、去重、降序）。
 
+## [1.40.0] - 2026-12-03
+
+### Added
+- **MCP 插件发现工具**：`plugin_search` / `plugin_info` / `plugin_list` 三个只读工具，与 `xbrowser plugin search|info|list` 共用同一份实现（`src/plugin/discovery.ts`），agent 不必离开 MCP 就能找到并了解插件。MCP `initialize` 返回的版本改为读 package.json（此前回退到写死的 1.23.0）。
+- **`plugin search` / `plugin info` 按来源合并**：一个插件一条结果，`sources[]` 列出本地已装版本、市场版本、npm 版本，`installed` / `latest` / `updateAvailable` 直接可比；某个来源不可达时写进 `errors[]`，不再静默消失。
+
+### Fixed
+- **已安装的插件不再遮住它的市场 / npm 条目**：此前按名字去重且本地优先，装了 doubao 的机器上 `plugin search doubao` 看不到市场条目，也无从知道远端有新版本。
+- **搜索不再返回无关的 npm 包**：npm 对「zhihu」会答 douyin、steam、pexels；现在按查询词过滤包名 / 关键词（其次描述）。
+- **搜索快了一个量级**：此前 14 秒里约 10 秒在给本地结果探测 44 个站点的登录状态，而结果并不显示；现在只读 package.json，不加载插件代码、不探测登录。
+- **命令链 / MCP 里的 `plugin search` 也能搜到市场**：内置命令表那份实现依赖 marketplace 插件从未注册的 `search` 命令，市场分支恒为空；两份实现合并为一份。
+- **npm 搜索对 6 个字母以上的查询词必然失败**：npm 要求 `text` 不超过 64 字符，查询串开头的 `scope:@xbrowser` 占掉 16 个，`doubao`、`juejin` 都答 HTTP 400（`ERR_TEXT_LENGTH`）并被静默吞掉；去掉该项，超长时先舍弃 keywords。
+- **npm 的 `--tag` / `--site` 过滤从未生效**：它们作为额外的 `keywords:` 项把查询串推过 64 字符，同样 400；改为取回结果后按 keywords 在客户端过滤。
+- **搜索不再被 marketplace 的缓存串台误导**：marketplace 的 API 缓存键不含 `search`，`search=zhihu` 会被答以 60 秒内别人的查询结果（上游 bug，见 xbrowser-marketplace `api-cache.ts`）；查询词是插件名时客户端直接按 slug 查详情接口，搜索结果只保留与查询词匹配的条目。上游修复仍需在市场后端完成。
+- **安装市场包不再生成假插件**：包里没有入口文件时，此前会写一个每个命令都返回「executed」的占位插件；现在直接报错并清理，不留下调不通的幽灵插件。
+
 ## [1.39.0] - 2026-12-01
 
 ### Added
