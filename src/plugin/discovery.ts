@@ -14,12 +14,14 @@
  *  - A failing source is reported in `errors`, never swallowed.
  */
 import { PluginInstaller } from './installer.js';
+import { listBuiltinPacks } from './builtin-packs.js';
 import { NPMSearcher } from './npm-search.js';
 import type { NPMPluginSearchResult, SearchOptions } from './types.js';
 import { NPM_REGISTRY_URL, getMarketplaceUrl, resolveNpmPackageWithFallback } from '../config.js';
 import { ensureProxyFetch } from '../utils/proxy-fetch.js';
 
-export type DiscoverySource = 'local' | 'marketplace' | 'npm';
+/** `builtin` = a pack that ships inside the package (dist/plugin-packs); it counts as available, like `local` */
+export type DiscoverySource = 'local' | 'builtin' | 'marketplace' | 'npm';
 
 export const DISCOVERY_SOURCES: DiscoverySource[] = ['local', 'marketplace', 'npm'];
 
@@ -206,9 +208,9 @@ async function listLocal(): Promise<Listing[]> {
     const name = str(p?.name);
     if (!name) continue;
     const m = p.metadata;
-    out.push({
+    const listing: Listing = {
       key: pluginKey(name),
-      source: 'local',
+      source: p.source === 'builtin' ? 'builtin' : 'local',
       name,
       version: str(m?.version),
       description: str(m?.description),
@@ -217,7 +219,21 @@ async function listLocal(): Promise<Listing[]> {
       sites: strList(m?.sites),
       tags: strList(m?.tags),
       license: str(m?.license),
-    });
+    };
+    out.push(listing);
+    if (p.source === 'builtin') {
+      // a pack registers several sites; each is what people search for (`maven`)
+      const packSites = listBuiltinPacks().find((pack) => pack.name === name)?.sites ?? [];
+      for (const site of packSites) {
+        out.push({
+          ...listing,
+          key: pluginKey(site.name),
+          name: site.name,
+          description: site.description || listing.description,
+          commands: site.commands.length ? site.commands : listing.commands,
+        });
+      }
+    }
   }
   return out;
 }
@@ -417,13 +433,14 @@ async function npmDetail(slug: string): Promise<Listing | null> {
 
 /** Merge listings into one entry per plugin. `listings` must be ordered local → marketplace → npm. */
 function mergeListings(listings: Listing[]): DiscoveryEntry {
-  const local = listings.find((l) => l.source === 'local');
+  // a built-in pack is available like an installed plugin
+  const local = listings.find((l) => l.source === 'local' || l.source === 'builtin');
   const market = listings.find((l) => l.source === 'marketplace');
   const npm = listings.find((l) => l.source === 'npm');
 
   let latest: string | undefined;
   for (const l of listings) {
-    if (l.source === 'local' || !l.version) continue;
+    if (l.source === 'local' || l.source === 'builtin' || !l.version) continue;
     if (!latest || (compareVersions(l.version, latest) ?? 0) > 0) latest = l.version;
   }
   const updateAvailable = !!local?.version && !!latest && (compareVersions(latest, local.version) ?? 0) > 0;

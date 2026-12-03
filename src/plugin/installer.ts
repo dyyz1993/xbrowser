@@ -24,6 +24,7 @@ import { getMarketplaceUrl, resolveNpmPackageWithFallback } from '../config.js';
 import { ensurePluginDependencies } from './ensure-deps.js';
 import { safeCleanup } from '@dyyz1993/xcli-core';
 import { gateOnPluginAccess } from './access-gate.js';
+import { isBuiltinPack, listBuiltinPacks } from './builtin-packs.js';
 
 export type { InstalledPlugin, InstallOptions } from './installer-types.js';
 
@@ -272,6 +273,9 @@ export class PluginInstaller {
    * @throws If the plugin is not installed.
    */
   async uninstall(name: string): Promise<void> {
+    if (isBuiltinPack(name)) {
+      throw new Error(`"${name}" is a built-in plugin pack: it ships with xbrowser and cannot be uninstalled.`);
+    }
     const targetDir = resolve(this.pluginsDir, name);
     if (!existsSync(targetDir)) {
       throw new Error(`Plugin "${name}" not found`);
@@ -285,7 +289,7 @@ export class PluginInstaller {
    * @returns Array of installed plugin information.
    */
   async list(_options?: PluginListOptions): Promise<InstalledPlugin[]> {
-    if (!existsSync(this.pluginsDir)) return [];
+    if (!existsSync(this.pluginsDir)) return this.listBuiltin();
 
     const entries = readdirSync(this.pluginsDir, { withFileTypes: true });
     const plugins: InstalledPlugin[] = [];
@@ -316,7 +320,27 @@ export class PluginInstaller {
       });
     }
 
-    return plugins;
+    // Built-in packs are plugins too: `plugin list` and discovery should see them.
+    return [...plugins, ...this.listBuiltin()];
+  }
+
+  private listBuiltin(): InstalledPlugin[] {
+    return listBuiltinPacks().map((pack) => ({
+      id: pack.name,
+      name: pack.name,
+      path: pack.path,
+      source: 'builtin' as const,
+      installedAt: '',
+      metadata: {
+        id: pack.name,
+        name: pack.name,
+        description: pack.description,
+        version: pack.version,
+        author: '',
+        commands: [...new Set(pack.sites.flatMap((site) => site.commands))],
+        sites: pack.sites.map((site) => site.name),
+      },
+    }));
   }
 
   private detectSourceType(source: string): 'local' | 'npm' | 'git' | 'url' {

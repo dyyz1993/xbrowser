@@ -1,0 +1,89 @@
+{
+ "query": "typescript generic type",
+ "limit": 5,
+ "params": {
+  "query": "typescript generic type",
+  "limit": 5
+ },
+ "site": "stackoverflow",
+ "command": "search",
+ "recorded": [
+  {
+   "url": "https://api.stackexchange.com/2.3/search?order=desc&sort=relevance&intitle=typescript%20generic%20type&site=stackoverflow&pagesize=5",
+   "headers": {},
+   "status": 200,
+   "body": "{\"items\":[{\"tags\":[\"typescript\"],\"owner\":{\"account_id\":177747,\"reputation\":19578,\"user_id\":409275,\"user_type\":\"registered\",\"accept_rate\":89,\"profile_image\":\"https://i.sstatic.net/c8QD2.jpg?s=256\",\"display_name\":\"Bill\",\"link\":\"https://stackoverflow.com/users/409275/bill\"},\"is_answered\":true,\"view_count\":18647,\"accepted_answer_id\":56843806,\"answer_count\":1,\"score\":85,\"last_activity_date\":1617908624,\"creation_date\":1562025764,\"last_edit_date\":1562026176,\"question_id\":56843790,\"content_license\":\"CC BY-SA 4.0\",\"link\":\"https://stackoverflow.com/questions/56843790/typescript-generic-type-with-equal-operator-means\",\"title\":\"typescript generic type with equal operator means?\"},{\"tags\":[\"typescript\",\"generic-type-parameters\"],\"owner\":{\"account_id\":163868,\"reputation\":17915,\"user_id\":386287,\"user_type\":\"registered\",\"accept_rate\":88,\"profile_image\":\"https://www.gravatar.com/avatar/edcc4d39a62674afc24dbc14cd60538c?s=256&d=identicon&r=PG\",\"display_name\":\"kimsagro\",\"link\":\"https://stackoverflow.com/users/386287/kimsagro\"},\"is_answered\":true,\"view_count\":74338,\"accepted_answer_id\":61648483,\"answer_count\":3,\"score\":47,\"last_activity_date\":1639657043,\"creation_date\":1588814133,\"last_edit_date\":1619302160,\"question_id\":61648189,\"content_license\":\"CC BY-SA 4.0\",\"link\":\"https://stackoverflow.com/questions/61648189/typescript-generic-type-parameters-t-vs-t-extends\",\"title\":\"Typescript generic type parameters: T vs T extends {}\"},{\"tags\":[\"typescript\"],\"owner\":{\"account_id\":16520623,\"reputation\":355,\"user_id\":11936920,\"user_type\":\"registered\",\"profile_image\":\"https://www.gravatar.com/avatar/6301c8372bd9f124501a87b5b2df18a0?s=256&d=identicon&r=PG&f=y&so-version=2\",\"display_name\":\"nottheoilrig\",\"link\":\"https://stackoverflow.com/users/11936920/nottheoilrig\"},\"is_answered\":true,\"view_count\":9691,\"accepted_answer_id\":58081019,\"answer_count\":2,\"score\":12,\"last_activity_date\":1569368753,\"creation_date\":1567382487,\"last_edit_date\":1569368753,\"question_id\":57750277,\"content_license\":\"CC BY-SA 4.0\",\"link\":\"https://stackoverflow.com/questions/57750277/typescript-generic-type-predicate\",\"title\":\"TypeScript generic type predicate\"},{\"tags\":[\"typescript\",\"types\"],\"owner\":{\"account_id\":2894313,\"reputation\":6685,\"user_id\":2482439,\"user_type\":\"registered\",\"accept_rate\":50,\"profile_image\":\"https://i.sstatic.net/Tfso8.jpg?s=256\",\"display_name\":\"Norcino\",\"link\":\"https://stackoverflow.com/users/2482439/norcino\"},\"is_answered\":true,\"view_count\":29407,\"accepted_answer_id\":53513428,\"answer_count\":3,\"score\":19,\"last_activity_date\":1633073221,\"creation_date\":1510677683,\"last_edit_date\":1510830885,\"question_id\":47290949,\"content_license\":\"CC BY-SA 3.0\",\"link\":\"https://stackoverflow.com/questions/47290949/typescript-generic-type-t-tostring\",\"title\":\"Typescript generic type T toString\"},{\"tags\":[\"typescript\",\"types\"],\"owner\":{\"account_id\":3825289,\"reputation\":444,\"user_id\":3172240,\"user_type\":\"registered\",\"profile_image\":\"https://www.gravatar.com/avatar/b960bda191f0632c79068b847531398b?s=256&d=identicon&r=PG&f=y&so-version=2\",\"display_name\":\"aryan singh\",\"link\":\"https://stackoverflow.com/users/3172240/aryan-singh\"},\"is_answered\":true,\"view_count\":374,\"answer_count\":1,\"score\":1,\"last_activity_date\":1633530596,\"creation_date\":1633529613,\"question_id\":69467402,\"content_license\":\"CC BY-SA 4.0\",\"link\":\"https://stackoverflow.com/questions/69467402/typescript-generic-type\",\"title\":\"Typescript generic type\"}],\"has_more\":true,\"quota_max\":300,\"quota_remaining\":298}"
+  }
+ ],
+ "output": {
+  "success": true,
+  "data": [
+   {
+    "rank": 1,
+    "title": "typescript generic type with equal operator means?",
+    "score": 85,
+    "answerCount": 1,
+    "viewCount": 18647,
+    "tags": "typescript",
+    "owner": "Bill",
+    "isAnswered": true,
+    "acceptedAnswerId": 56843806,
+    "created": "2019-07-02",
+    "url": "https://stackoverflow.com/questions/56843790/typescript-generic-type-with-equal-operator-means"
+   },
+   {
+    "rank": 2,
+    "title": "Typescript generic type parameters: T vs T extends {}",
+    "score": 47,
+    "answerCount": 3,
+    "viewCount": 74338,
+    "tags": "typescript, generic-type-parameters",
+    "owner": "kimsagro",
+    "isAnswered": true,
+    "acceptedAnswerId": 61648483,
+    "created": "2020-05-07",
+    "url": "https://stackoverflow.com/questions/61648189/typescript-generic-type-parameters-t-vs-t-extends"
+   },
+   {
+    "rank": 3,
+    "title": "TypeScript generic type predicate",
+    "score": 12,
+    "answerCount": 2,
+    "viewCount": 9691,
+    "tags": "typescript",
+    "owner": "nottheoilrig",
+    "isAnswered": true,
+    "acceptedAnswerId": 58081019,
+    "created": "2019-09-02",
+    "url": "https://stackoverflow.com/questions/57750277/typescript-generic-type-predicate"
+   },
+   {
+    "rank": 4,
+    "title": "Typescript generic type T toString",
+    "score": 19,
+    "answerCount": 3,
+    "viewCount": 29407,
+    "tags": "typescript, types",
+    "owner": "Norcino",
+    "isAnswered": true,
+    "acceptedAnswerId": 53513428,
+    "created": "2017-11-14",
+    "url": "https://stackoverflow.com/questions/47290949/typescript-generic-type-t-tostring"
+   },
+   {
+    "rank": 5,
+    "title": "Typescript generic type",
+    "score": 1,
+    "answerCount": 1,
+    "viewCount": 374,
+    "tags": "typescript, types",
+    "owner": "aryan singh",
+    "isAnswered": true,
+    "acceptedAnswerId": null,
+    "created": "2021-10-06",
+    "url": "https://stackoverflow.com/questions/69467402/typescript-generic-type"
+   }
+  ],
+  "tips": []
+ }
+}

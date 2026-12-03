@@ -1,3 +1,4 @@
+import { builtinPluginPacksDir } from './builtin-packs.js';
 import {
   Core,
   PluginLoader,
@@ -148,6 +149,10 @@ export class XBrowserPluginLoader {
       this.options.userDir || resolve(homedir(), '.xcli/plugins'),
       globalDir,
     ];
+    // Built-in packs ship inside the package; last, so anything the user
+    // installed under the same name wins.
+    const builtinDir = builtinPluginPacksDir();
+    if (builtinDir) dirs.push(builtinDir);
 
     const loaded: PluginInstance[] = [];
     const seen = new Set<string>();

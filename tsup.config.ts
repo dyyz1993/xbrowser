@@ -1,3 +1,4 @@
+import { copyFileSync } from 'fs';
 import { defineConfig } from 'tsup';
 
 /**
@@ -52,5 +53,21 @@ export default defineConfig([
     clean: false,
     external: ['undici'],
     define: buildDefine,
+  },
+  {
+    // Built-in plugin pack: a plain ESM plugin (index.js + package.json) under
+    // dist/plugin-packs/<name>, read by the plugin loader as its lowest-priority
+    // root (src/plugin/builtin-packs.ts). zod and xcli-core stay external — they
+    // are the package's own dependencies and resolve from the install.
+    entry: { 'api-search/index': 'src/plugin-packs/api-search/index.ts' },
+    outDir: 'dist/plugin-packs',
+    format: ['esm'],
+    dts: false,
+    clean: false,
+    external: ['undici', 'zod', '@dyyz1993/xcli-core'],
+    define: buildDefine,
+    onSuccess: async () => {
+      copyFileSync('src/plugin-packs/api-search/pack.json', 'dist/plugin-packs/api-search/package.json');
+    },
   },
 ]);
