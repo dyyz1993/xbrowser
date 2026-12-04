@@ -21,7 +21,9 @@ import {
   killChrome,
   launchChrome,
   resolveAppBundle,
+  terminateUnreachableLaunch,
 } from '../../src/cdp-driver/launcher.js';
+import { DEFAULT_LAUNCH_TIMEOUT_MS, launchTimeoutFromEnv, withLaunchTimeout } from '../../src/utils/launch-timeout.js';
 import { XBBrowserImpl } from '../../src/cdp-driver/browser.js';
 import { XBContextImpl } from '../../src/cdp-driver/context.js';
 import { XBPageImpl } from '../../src/cdp-driver/page.js';
@@ -286,6 +288,132 @@ describe('launchChrome — hidden launch', () => {
     const profilePrefix = join(tmpdir(), `xbrowser-chrome-${process.pid}-`);
     const leftovers = (await import('node:fs')).readdirSync(tmpdir()).filter((name) => name.startsWith(profilePrefix));
     expect(leftovers).toEqual([]);
+  });
+
+  describe('a start that never opens the DevTools port', () => {
+    const HELPER = '/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/1/Helpers/Google Chrome Helper';
+    /** process table: the stuck browser of this launch, one of its helpers, and the user's own instance */
+    function psTable(stuckPid: number): string {
+      const openArgs = spawnMock.mock.calls[0][1] as string[];
+      const port = openArgs.find((a) => a.startsWith('--remote-debugging-port='));
+      const profile = openArgs.find((a) => a.startsWith('--user-data-dir='));
+      return [
+        `  ${stuckPid} ${CHROME} ${port} ${profile} --no-first-run about:blank`,
+        `  ${stuckPid + 1} ${HELPER} --type=renderer ${profile}`,
+        `  ${stuckPid + 2} ${CHROME} --remote-debugging-port=9222 --user-data-dir=/Users/me/Library/Application Support/Google/Chrome`,
+      ].join('\n');
+    }
+
+    it('terminates that browser by PID — and nothing else — then removes the profile', async () => {
+      const STUCK = 501;
+      spawnMock.mockImplementation((cmd: string) => {
+        if (cmd === '/usr/bin/open') return fakeChild((child) => child.emit('exit', 0));
+        if (cmd === 'ps') return fakeChild((child) => { child.stdout.emit('data', Buffer.from(psTable(STUCK))); child.emit('exit', 0); });
+        throw new Error(`unexpected spawn: ${cmd}`);
+      });
+      globalThis.fetch = vi.fn(async () => { throw new Error('nothing listening'); }) as unknown as typeof fetch;
+      const dead = new Set<number>();
+      const signals: Array<[number, string | number]> = [];
+      vi.spyOn(process, 'kill').mockImplementation(((pid: number, sig?: string | number) => {
+        signals.push([pid, sig ?? 0]);
+        if (sig && sig !== 0) dead.add(pid);
+        if (dead.has(pid)) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+        return true;
+      }) as typeof process.kill);
+
+      const rejection = await launchChrome({
+        executablePath: CHROME,
+        headless: false,
+        hidden: true,
+        timeout: 250,
+      }).catch((err: Error) => err);
+
+      // SIGTERM to the stuck browser only: its helper and the user's own instance are not signalled
+      expect(signals.filter(([, sig]) => sig !== 0)).toEqual([[STUCK, 'SIGTERM']]);
+      expect((rejection as Error).message).toMatch(/hidden launch of .*; browser process 501 was terminated, profile removed/);
+      const profilePrefix = join(tmpdir(), `xbrowser-chrome-${process.pid}-`);
+      const leftovers = (await import('node:fs')).readdirSync(tmpdir()).filter((name) => name.startsWith(profilePrefix));
+      expect(leftovers).toEqual([]);
+    });
+
+    it('escalates to SIGKILL when the browser ignores SIGTERM', async () => {
+      const alive = new Set<number>([777]);
+      const signals: Array<[number, string | number]> = [];
+      vi.spyOn(process, 'kill').mockImplementation(((pid: number, sig?: string | number) => {
+        signals.push([pid, sig ?? 0]);
+        if (sig === 'SIGKILL') alive.delete(pid);
+        if (!alive.has(pid)) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+        return true;
+      }) as typeof process.kill);
+      spawnMock.mockImplementation((cmd: string) => {
+        if (cmd === 'ps') return fakeChild((child) => { child.stdout.emit('data', Buffer.from(`  777 ${CHROME} --user-data-dir=/tmp/xb-probe about:blank`)); child.emit('exit', 0); });
+        throw new Error(`unexpected spawn: ${cmd}`);
+      });
+
+      const pid = await terminateUnreachableLaunch(
+        { executablePath: CHROME, userDataDir: '/tmp/xb-probe', port: 1 },
+        { graceMs: 120 },
+      );
+
+      expect(pid).toBe(777);
+      expect(signals.filter(([, sig]) => sig !== 0)).toEqual([[777, 'SIGTERM'], [777, 'SIGKILL']]);
+    });
+
+    it('signals nothing when no process of that launch exists', async () => {
+      const killSpy = vi.spyOn(process, 'kill');
+      spawnMock.mockImplementation((cmd: string) => {
+        if (cmd === 'ps') return fakeChild((child) => { child.stdout.emit('data', Buffer.from(`  999 ${CHROME} --user-data-dir=/somewhere/else`)); child.emit('exit', 0); });
+        throw new Error(`unexpected spawn: ${cmd}`);
+      });
+
+      expect(await terminateUnreachableLaunch({ executablePath: CHROME, userDataDir: '/tmp/xb-none', port: 1 })).toBeUndefined();
+      expect(killSpy).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('launchTimeoutFromEnv', () => {
+  const saved = process.env.XBROWSER_LAUNCH_TIMEOUT;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.XBROWSER_LAUNCH_TIMEOUT;
+    else process.env.XBROWSER_LAUNCH_TIMEOUT = saved;
+  });
+
+  it('is 30s unless XBROWSER_LAUNCH_TIMEOUT says otherwise, and ignores values that are not a duration', () => {
+    delete process.env.XBROWSER_LAUNCH_TIMEOUT;
+    expect(launchTimeoutFromEnv()).toBe(DEFAULT_LAUNCH_TIMEOUT_MS);
+    expect(launchTimeoutFromEnv(1000)).toBe(1000);
+    process.env.XBROWSER_LAUNCH_TIMEOUT = '240000';
+    expect(launchTimeoutFromEnv()).toBe(240000);
+    process.env.XBROWSER_LAUNCH_TIMEOUT = 'soon';
+    expect(launchTimeoutFromEnv()).toBe(DEFAULT_LAUNCH_TIMEOUT_MS);
+    process.env.XBROWSER_LAUNCH_TIMEOUT = '-5';
+    expect(launchTimeoutFromEnv()).toBe(DEFAULT_LAUNCH_TIMEOUT_MS);
+  });
+
+  it('a caller that waits for a command never gives up before a launch it allows', () => {
+    delete process.env.XBROWSER_LAUNCH_TIMEOUT;
+    expect(withLaunchTimeout(120_000)).toBe(120_000);
+    expect(withLaunchTimeout(20 * 60_000)).toBe(20 * 60_000); // a long-running command keeps its own deadline
+    expect(withLaunchTimeout(5000)).toBe(DEFAULT_LAUNCH_TIMEOUT_MS + 60_000); // a short one is raised to the floor
+    process.env.XBROWSER_LAUNCH_TIMEOUT = '300000';
+    expect(withLaunchTimeout(120_000)).toBe(360_000);
+    expect(withLaunchTimeout(5000)).toBe(360_000);
+  });
+
+  it('the launch itself waits as long as the environment asks', async () => {
+    process.env.XBROWSER_LAUNCH_TIMEOUT = '200';
+    spawnMock.mockImplementation((cmd: string) => {
+      if (cmd === '/usr/bin/open') return fakeChild((child) => child.emit('exit', 0));
+      throw new Error(`unexpected spawn: ${cmd}`);
+    });
+    globalThis.fetch = vi.fn(async () => { throw new Error('nothing listening'); }) as unknown as typeof fetch;
+
+    const started = Date.now();
+    await expect(launchChrome({ executablePath: CHROME, headless: false, hidden: true })).rejects.toThrow(/CDP not ready after 200ms/);
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(200);
+    expect(elapsed).toBeLessThan(DEFAULT_LAUNCH_TIMEOUT_MS);
   });
 });
 
