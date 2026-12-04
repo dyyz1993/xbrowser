@@ -1726,6 +1726,25 @@ npx xbrowser <site> <command> --cdp http://localhost:9221 --json
 echo "EXIT=$?"
 ```
 
+### 真浏览器 e2e 跑在极云浏览器上（2026-12-05）
+
+`tests/e2e` 里要起浏览器的文件不再各自判断「本机有没有 Chrome」，统一走 `tests/e2e/helpers/cloud-or-chrome.ts`：
+`XBROWSER_CLOUD=1` 时，文件建的每一个会话（`createSession` / `launch` / CLI 拉起的 daemon）都是极云浏览器会话，
+本机一个进程都不起；没设时用本机的 Chrome。库调用与 CLI 读的是同一个变量。
+
+```bash
+npm run build        # chain-plugin-session 跑的是 dist/cli.js
+XBROWSER_CLOUD_MANAGER=<manager 地址> \
+  bash tests/e2e/helpers/run-on-cloud.sh tests/e2e/browser.test.ts tests/e2e/real-world.test.ts
+```
+
+- **一次一个文件**：`run-on-cloud.sh` 串行跑给它的文件——并发会撞默认会话，也占着账号与别的工具共用的名额。manager 回 HTTP 429（并发满）就等 60 秒重跑一次。
+- **夹具页要能被云端浏览器访问到**：测试进程起的夹具服务监听 `0.0.0.0`，URL 用 `XBROWSER_TEST_HOST` 拼出来（`tests/e2e/helpers/fixture-server.ts`；默认 `127.0.0.1`，脚本默认取本机局域网地址，macOS 为 `ipconfig getifaddr en0`）。云端浏览器有自己的 loopback——`127.0.0.1` 的 URL 在它那里指向云主机自己，页面永远加载不出来。只有 markup 的页面（selector-resolution / agent-loop / m5）走 `data:` URL，不需要夹具服务。
+- **隔离**：脚本把 `HOME` 换成 `output/e2e-cloud/home`（那里没有 `cloud.login`，不会读任何登录态），daemon 用独立端口和会话登记文件，`XBROWSER_BRIDGE_HTTP` 指向死端口；凭证只经 `XBROWSER_CLOUD_KEY_FILE` / `XBROWSER_CLOUD_API_KEY` 传，仓库和日志里都不出现。
+- **收尾**：文件自己的会话由 `closeSessionByName` 当场释放；脚本结束时停掉自己的 daemon（daemon 退出时会释放自己建的会话），并跑**一次** `xbrowser cloud gc`。每个会话每分钟 1 额度。脚本中途被杀（job 超时）时 daemon 会留着继续计费：用它开头打印的端口停掉——`HOME=$PWD/output/e2e-cloud/home XBROWSER_DAEMON_PORT=<端口> node dist/cli.js session kill`。
+- **哪些文件能上云**：browser / real-world / selector-resolution / chain-plugin-session / ladder/m5-human-gate（2026-12-05 实测全绿）。`frame-oopif-cli-smoke`（要给 Chromium 传 session API 给不了的启动参数）、`viewer-workspace` / `viewer-image-regions`（loopback viewer、`file://` 夹具）只能用本机 Chrome——helper 的 `localChromeOnlyDescribe()` 在 `XBROWSER_CLOUD=1` 时一律跳过，哪怕本机装着 Chrome。`agent-loop`、`site-memory` 是 `XBROWSER_RUN_REAL_E2E=1` / `XBROWSER_SITE_MEMORY_E2E=1` 才跑的 opt-in 文件（前者最后一步压在一个已知缺陷上：`getByRole` 的 `name` 只过滤显式 `role` 分支，会点中页面上第一个同类元素）。
+- **CI**：`.github/workflows/e2e.yml` 的 `e2e-cloud` job 只在手动 `workflow_dispatch` 且勾选 `e2e_cloud` 时跑，需要 `[self-hosted, nas]` runner 和 `XBROWSER_CLOUD_*` 变量 / 密钥；地址与密钥不进仓库。
+
 ---
 
 ## 17. Worktree / 分支管理
@@ -2073,7 +2092,7 @@ git checkout -b release/v<X.Y.Z> origin/master
 - lock 文件版本号必须和 package.json 一致，否则 `npm ci` 在 CI 中失败
 - `overrides` 不能用于直接依赖（npm EOVERRIDE），直接改版本号
 - CI 覆盖率阈值（64% lines）可能导致 test job 失败，但 3414 个测试全过即可合并
-- E2E 的 `selector-resolution.e2e.test.ts` 需要 Chrome，CI 无 Chrome 时自动 skip
+- E2E 的真浏览器文件（browser / real-world / selector-resolution / chain-plugin-session / m5）在有 Chrome 的机器上都会跑，托管 runner 上也有 Chrome——`XBROWSER_CLOUD=1` 则改去极云浏览器（§16「真浏览器 e2e 跑在极云浏览器上」）
 
 ### 22.7 已知的 xcli-core 底层问题
 

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createServer } from 'node:http';
@@ -15,9 +15,12 @@ vi.mock('../../src/daemon/daemon.js', () => ({
   getDaemonProcessStatus: vi.fn(),
 }));
 
-const chromiumExecutablePath = '/Applications/Chromium.app/Contents/MacOS/Chromium';
-const e2eAvailable = process.env.XBROWSER_RUN_REAL_E2E === '1' && fs.existsSync(chromiumExecutablePath);
-const describeE2E = e2eAvailable ? describe : describe.skip;
+import { localChromePath, optInLocalChromeOnlyDescribe } from './helpers/cloud-or-chrome.js';
+
+// Opt-in (XBROWSER_RUN_REAL_E2E=1) and local Chrome only: the viewer page runs in a second context
+// of the session's own browser and talks to this process over ws://127.0.0.1 — unreachable from
+// a browser on 极云浏览器.
+const describeE2E = optInLocalChromeOnlyDescribe();
 
 import {
   closeSessionByName,
@@ -279,7 +282,7 @@ describeE2E('E2E: viewer browser workspace toolbar, tabs and handoff', () => {
     fs.writeFileSync(path.join(outputDir, 'beta.html'), BETA_HTML);
 
     session = await createSession(sessionName, `${baseUrl}/alpha.html`, {
-      executablePath: chromiumExecutablePath,
+      executablePath: localChromePath(),
       headless: true,
     });
 

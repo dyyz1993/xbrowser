@@ -1,5 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import * as fs from 'fs';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/client/daemon-client.js', () => ({
   isDaemonRunning: vi.fn().mockResolvedValue(false),
@@ -12,11 +11,6 @@ vi.mock('../../src/daemon/daemon.js', () => ({
   getDaemonProcessStatus: vi.fn(),
 }));
 
-const playwrightChromiumPath = '/Users/xuyingzhou/Library/Caches/ms-playwright/chromium_headless_shell-1217';
-const playwrightExecutablePath = `${playwrightChromiumPath}/chrome-headless-shell-mac-arm64/chrome-headless-shell`;
-const e2eAvailable = process.env.XBROWSER_RUN_REAL_E2E === '1' && fs.existsSync(playwrightExecutablePath);
-const describeE2E = e2eAvailable ? describe : describe.skip;
-
 import {
   closeSessionByName,
   createSession,
@@ -25,6 +19,12 @@ import {
   resetForTesting,
 } from '../../src/index.js';
 import type { AgentObservation, AgentTarget } from '../../src/runtime/types.js';
+import { optInRealBrowserDescribe } from './helpers/cloud-or-chrome.js';
+import { htmlDataUrl } from './helpers/fixture-server.js';
+
+// Opt-in (XBROWSER_RUN_REAL_E2E=1); then on a Chrome on this machine, or on 极云浏览器 with
+// XBROWSER_CLOUD=1 (helpers/cloud-or-chrome.ts).
+const describeE2E = optInRealBrowserDescribe();
 
 const TEST_HTML = `<!doctype html>
 <html>
@@ -63,11 +63,9 @@ function targetBy(observation: AgentObservation, predicate: (target: AgentTarget
 describeE2E('E2E: default-session agent loop', () => {
   beforeAll(async () => {
     await closeSessionByName('default').catch(() => false);
-    const session = await createSession('default', undefined, {
-      executablePath: playwrightExecutablePath,
-      headless: true,
-    });
-    await (session.page as unknown as { setContent(h: string, o?: unknown): Promise<unknown> }).setContent(TEST_HTML, { waitUntil: 'domcontentloaded' });
+    const session = await createSession('default', undefined, { headless: true });
+    // The driver's Page has no setContent(): the markup is loaded from a data: URL
+    await session.page.goto(htmlDataUrl(TEST_HTML), { waitUntil: 'domcontentloaded' });
   }, 30000);
 
   afterAll(async () => {
@@ -108,6 +106,9 @@ describeE2E('E2E: default-session agent loop', () => {
     });
     expect(wait.success).toBe(true);
 
+    // Known to press the wrong button (measured 2026-12-05): the driver's getByRole() builds the
+    // selector `button,[role="button"][aria-label*="Reset"]`, so the name only filters the explicit
+    // role branch and the first plain <button> — Submit — is matched and clicked.
     const find = await executeCommand('find', {
       strategy: 'role',
       value: 'button',

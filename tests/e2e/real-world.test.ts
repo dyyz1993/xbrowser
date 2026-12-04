@@ -1,5 +1,18 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import * as fs from 'fs';
+/**
+ * Real-world flows through the library, with the daemon mocked out — every command runs in this
+ * process.
+ *
+ * The pages come from tests/fixtures/e2e, served by this process (helpers/fixture-server.ts): a
+ * home page, the page it links to, and a form that is filled and never submitted. They used to be
+ * example.com, iana.org and httpbin.org, and these tests rotted as those pages changed upstream.
+ *
+ * Where the browser runs is decided by helpers/cloud-or-chrome.ts: a Chrome on this machine, or
+ * 极云浏览器 when XBROWSER_CLOUD=1.
+ */
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 // Mock daemon to avoid 17s timeouts on every page-scope command
 vi.mock('../../src/client/daemon-client.js', () => ({
@@ -13,11 +26,6 @@ vi.mock('../../src/daemon/daemon.js', () => ({
   getDaemonProcessStatus: vi.fn(),
 }));
 
-const playwrightChromiumPath = '/Users/xuyingzhou/Library/Caches/ms-playwright/chromium_headless_shell-1217';
-const e2eAvailable = fs.existsSync(playwrightChromiumPath);
-
-const describeE2E = e2eAvailable ? describe : describe.skip;
-
 import {
   executeCommand,
   executeChain,
@@ -26,6 +34,10 @@ import {
   destroyBrowser,
   resetForTesting,
 } from '../../src/index.js';
+import { realBrowserDescribe } from './helpers/cloud-or-chrome.js';
+import { startE2eFixture, testHost, type FixtureServer } from './helpers/fixture-server.js';
+
+const describeE2E = realBrowserDescribe();
 
 function unwrap(result: { data: unknown }): unknown {
   const d = result.data as { data?: unknown; success?: boolean };
@@ -35,67 +47,95 @@ function unwrap(result: { data: unknown }): unknown {
   return d;
 }
 
-describeE2E('Real-world: example.com automation', () => {
-  const sessionName = `rw-example-${Date.now()}`;
+/** The 8 bytes every PNG file starts with */
+const PNG_SIGNATURE = '89504e470d0a1a0a';
+
+type Target = { tag: string; role: string; name: string; checked?: boolean };
+
+let fixture: FixtureServer;
+let screenshotDir: string;
+
+beforeAll(async () => {
+  fixture = await startE2eFixture();
+  screenshotDir = mkdtempSync(join(tmpdir(), 'xbrowser-e2e-'));
+});
+
+afterAll(async () => {
+  await destroyBrowser();
+  resetForTesting();
+  await fixture?.close();
+  if (screenshotDir) rmSync(screenshotDir, { recursive: true, force: true });
+});
+
+describeE2E('Real-world: home page automation', () => {
+  const sessionName = `rw-home-${Date.now()}`;
 
   beforeAll(async () => {
-    await createSession(sessionName, 'https://example.com');
+    await createSession(sessionName, fixture.url('/'));
   });
 
   afterAll(async () => {
     await closeSessionByName(sessionName);
   });
 
-  it('should navigate to example.com and get title', async () => {
+  it('should navigate to the home page and get title', async () => {
     const result = await executeCommand('title', {}, sessionName);
     expect(result.success).toBe(true);
     const data = unwrap(result) as { title: string };
-    expect(data.title).toContain('Example');
+    expect(data.title).toBe('Fixture Home');
   });
 
   it('should extract h1 text content', async () => {
     const result = await executeCommand('text', { selector: 'h1' }, sessionName);
     expect(result.success).toBe(true);
     const data = unwrap(result) as { text: string };
-    expect(data.text).toBe('Example Domain');
+    expect(data.text).toBe('Fixture Home');
   });
 
   it('should extract paragraph HTML', async () => {
     const result = await executeCommand('html', { selector: 'p' }, sessionName);
     expect(result.success).toBe(true);
     const data = unwrap(result) as { html: string };
-    expect(data.html).toContain('domain');
+    expect(data.html).toContain('fixture');
   });
 
   it('should get page HTML without selector', async () => {
     const result = await executeCommand('html', {}, sessionName);
     expect(result.success).toBe(true);
     const data = unwrap(result) as { html: string };
-    expect(data.html).toContain('<title>Example Domain</title>');
+    expect(data.html).toContain('<title>Fixture Home</title>');
   });
 
   it('should evaluate document.title via eval', async () => {
     const result = await executeCommand('eval', { expression: 'document.title' }, sessionName);
     expect(result.success).toBe(true);
     const data = unwrap(result) as { result: string };
-    expect(data.result).toBe('Example Domain');
+    expect(data.result).toBe('Fixture Home');
   });
 
-  it('should take a screenshot (base64 png)', async () => {
-    const result = await executeCommand('screenshot', { fullPage: false }, sessionName);
+  it('should take a screenshot (a png written to a file)', async () => {
+    const output = join(screenshotDir, 'home-view.png');
+    const result = await executeCommand('screenshot', { fullPage: false, output }, sessionName);
+    expect(result.success).toBe(true);
+    const data = unwrap(result) as { output: string; format: string; size: number };
+    expect(data.output).toBe(output);
+    expect(data.format).toBe('png');
+    expect(data.size).toBeGreaterThan(0);
+    const png = readFileSync(output);
+    expect(png.length).toBe(data.size);
+    expect(png.subarray(0, 8).toString('hex')).toBe(PNG_SIGNATURE);
+  });
+
+  it('should take a full-page screenshot (base64 png)', async () => {
+    const result = await executeCommand('screenshot', { fullPage: true, base64: true }, sessionName);
     expect(result.success).toBe(true);
     const data = unwrap(result) as { data: string; format: string; size: number };
     expect(data.format).toBe('png');
     expect(data.data).toBeTruthy();
     expect(data.size).toBeGreaterThan(0);
-  });
-
-  it('should take a full-page screenshot', async () => {
-    const result = await executeCommand('screenshot', { fullPage: true }, sessionName);
-    expect(result.success).toBe(true);
-    const data = unwrap(result) as { data: string; format: string; size: number };
-    expect(data.format).toBe('png');
-    expect(data.size).toBeGreaterThan(0);
+    const png = Buffer.from(data.data, 'base64');
+    expect(png.length).toBe(data.size);
+    expect(png.subarray(0, 8).toString('hex')).toBe(PNG_SIGNATURE);
   });
 
   it('should extract DOM structure', async () => {
@@ -109,10 +149,11 @@ describeE2E('Real-world: example.com automation', () => {
   it('should get interactive snapshot', async () => {
     const result = await executeCommand('snapshot', { interactiveOnly: true }, sessionName);
     expect(result.success).toBe(true);
-    const data = unwrap(result) as { elements: Array<{ tag: string; ref: string }> };
-    expect(data.elements.length).toBeGreaterThan(0);
-    const links = data.elements.filter((e) => e.tag === 'a');
+    const data = unwrap(result) as { targets: Target[] };
+    const links = data.targets.filter((t) => t.tag === 'a');
     expect(links.length).toBeGreaterThan(0);
+    expect(links[0].role).toBe('link');
+    expect(links[0].name).toContain('More information');
   });
 
   it('should manage localStorage', async () => {
@@ -136,7 +177,7 @@ describeE2E('Real-world: example.com automation', () => {
   it('should manage cookies', async () => {
     const set = await executeCommand(
       'set-cookie',
-      { name: 'test-cookie', value: 'hello', domain: 'example.com', path: '/' },
+      { name: 'test-cookie', value: 'hello', domain: testHost(), path: '/' },
       sessionName
     );
     expect(set.success).toBe(true);
@@ -174,22 +215,23 @@ describeE2E('Real-world: example.com automation', () => {
     expect(result.success).toBe(true);
   });
 
-  it('should get element property', async () => {
+  it('should read an element property through eval', async () => {
+    // The link's resolved href, as the page sees it (this used to go through a command that no longer exists)
     const result = await executeCommand(
-      'getProperty',
-      { selector: 'a', property: 'href' },
+      'eval',
+      { expression: 'document.querySelector("#more").href' },
       sessionName
     );
     expect(result.success).toBe(true);
-    const data = unwrap(result) as { value: string };
-    expect(data.value).toContain('iana');
+    const data = unwrap(result) as { result: string };
+    expect(data.result).toBe(fixture.url('/next.html'));
   });
 
   it('should refresh the page', async () => {
     const result = await executeCommand('refresh', {}, sessionName);
     expect(result.success).toBe(true);
     const data = unwrap(result) as { url: string };
-    expect(data.url).toContain('example.com');
+    expect(data.url).toBe(fixture.url('/'));
   });
 });
 
@@ -197,46 +239,52 @@ describeE2E('Real-world: navigation (click/back/forward)', () => {
   const sessionName = `rw-nav-${Date.now()}`;
 
   beforeAll(async () => {
-    await createSession(sessionName, 'https://example.com');
+    await createSession(sessionName, fixture.url('/'));
   });
 
   afterAll(async () => {
     await closeSessionByName(sessionName);
   });
 
-  it('should click "More information" link and land on iana.org', async () => {
-    const result = await executeCommand('click', { selector: 'a' }, sessionName);
+  it('should click the "More information" link and land on the next page', async () => {
+    const result = await executeCommand('click', { selector: '#more' }, sessionName);
     expect(result.success).toBe(true);
     const urlResult = await executeCommand('url', {}, sessionName);
     const urlData = unwrap(urlResult) as { url: string };
-    expect(urlData.url).toContain('iana');
+    expect(urlData.url).toBe(fixture.url('/next.html'));
   });
 
   it('should go back in history', async () => {
     const backResult = await executeCommand('back', {}, sessionName);
     expect(backResult.success).toBe(true);
     const urlData = unwrap(backResult) as { url: string };
-    expect(urlData.url).toContain('example.com');
+    expect(urlData.url).toBe(fixture.url('/'));
   });
 
   it('should go forward in history', async () => {
     const fwdResult = await executeCommand('forward', {}, sessionName);
     expect(fwdResult.success).toBe(true);
     const urlData = unwrap(fwdResult) as { url: string };
-    expect(urlData.url).toContain('iana');
+    expect(urlData.url).toBe(fixture.url('/next.html'));
   });
 });
 
-describeE2E('Real-world: httpbin.org form automation', () => {
-  const sessionName = `rw-httpbin-${Date.now()}`;
+describeE2E('Real-world: form automation (filled, never submitted)', () => {
+  const sessionName = `rw-form-${Date.now()}`;
 
   beforeAll(async () => {
-    await createSession(sessionName, 'https://httpbin.org/forms/post');
+    await createSession(sessionName, fixture.url('/form.html'));
   });
 
   afterAll(async () => {
     await closeSessionByName(sessionName);
   });
+
+  async function fieldState(expression: string): Promise<unknown> {
+    const result = await executeCommand('eval', { expression }, sessionName);
+    expect(result.success).toBe(true);
+    return (unwrap(result) as { result: unknown }).result;
+  }
 
   it('should fill form fields', async () => {
     const fillResult = await executeCommand(
@@ -245,6 +293,7 @@ describeE2E('Real-world: httpbin.org form automation', () => {
       sessionName
     );
     expect(fillResult.success).toBe(true);
+    expect(await fieldState('document.querySelector(\'input[name="custname"]\').value')).toBe('Test User');
   });
 
   it('should type text into input', async () => {
@@ -254,6 +303,7 @@ describeE2E('Real-world: httpbin.org form automation', () => {
       sessionName
     );
     expect(typeResult.success).toBe(true);
+    expect(await fieldState('document.querySelector(\'input[name="custtel"]\').value')).toBe('1234567890');
   });
 
   it('should check a radio button', async () => {
@@ -263,6 +313,12 @@ describeE2E('Real-world: httpbin.org form automation', () => {
       sessionName
     );
     expect(result.success).toBe(true);
+    // The page's own interactive snapshot: medium is the one checked, the others are not
+    const snapshot = await executeCommand('snapshot', { interactiveOnly: true }, sessionName);
+    expect(snapshot.success).toBe(true);
+    const radios = (unwrap(snapshot) as { targets: Target[] }).targets.filter((t) => t.role === 'radio');
+    expect(radios.map((r) => r.name).sort()).toEqual(['large', 'medium', 'small']);
+    expect(Object.fromEntries(radios.map((r) => [r.name, r.checked]))).toEqual({ small: false, medium: true, large: false });
   });
 
   it('should extract form structure', async () => {
@@ -273,26 +329,24 @@ describeE2E('Real-world: httpbin.org form automation', () => {
     expect(data.structure.children.length).toBeGreaterThan(0);
   });
 
-  it('should get interactive elements on form', async () => {
-    const result = await executeCommand(
-      'snapshot',
-      { selector: 'form', interactiveOnly: true },
-      sessionName
-    );
+  it('should get interactive targets on the form page', async () => {
+    // The interactive snapshot observes the whole page, which here is the form
+    const result = await executeCommand('snapshot', { interactiveOnly: true }, sessionName);
     expect(result.success).toBe(true);
-    const data = unwrap(result) as { elements: Array<{ tag: string }> };
-    const inputs = data.elements.filter(
-      (e) => e.tag === 'input' || e.tag === 'button' || e.tag === 'select'
+    const data = unwrap(result) as { targets: Target[] };
+    const controls = data.targets.filter(
+      (t) => t.tag === 'input' || t.tag === 'button' || t.tag === 'select'
     );
-    expect(inputs.length).toBeGreaterThan(0);
+    expect(controls.length).toBeGreaterThan(0);
+    expect(controls.map((t) => t.role)).toEqual(expect.arrayContaining(['textbox', 'radio', 'checkbox', 'combobox', 'button']));
   });
 });
 
-describeE2E('Real-world: chain execution on example.com', () => {
+describeE2E('Real-world: chain execution', () => {
   const sessionName = `rw-chain-${Date.now()}`;
 
   beforeAll(async () => {
-    await createSession(sessionName, 'https://example.com');
+    await createSession(sessionName, fixture.url('/'));
   });
 
   afterAll(async () => {
@@ -300,7 +354,7 @@ describeE2E('Real-world: chain execution on example.com', () => {
   });
 
   it('should execute goto && title chain', async () => {
-    const result = await executeChain('goto https://example.com && title', {
+    const result = await executeChain(`goto ${fixture.url('/home.html')} && title`, {
       sessionName,
     });
     expect(result.success).toBe(true);
@@ -311,11 +365,11 @@ describeE2E('Real-world: chain execution on example.com', () => {
     const title =
       (titleData?.data as { title?: string })?.title ??
       (titleData as unknown as { title?: string })?.title;
-    expect(title).toContain('Example');
+    expect(title).toBe('Fixture Home');
   });
 
   it('should execute goto && url chain', async () => {
-    const result = await executeChain('goto https://example.com && url', {
+    const result = await executeChain(`goto ${fixture.url('/home.html')} && url`, {
       sessionName,
     });
     expect(result.success).toBe(true);
@@ -325,7 +379,7 @@ describeE2E('Real-world: chain execution on example.com', () => {
 
   it('should execute multi-step chain: goto, text, structure', async () => {
     const result = await executeChain(
-      'goto https://example.com && text && structure',
+      `goto ${fixture.url('/home.html')} && text && structure`,
       { sessionName }
     );
     expect(result.success).toBe(true);
@@ -337,7 +391,7 @@ describeE2E('Real-world: chain execution on example.com', () => {
 
   it('should stop AND chain on failure', async () => {
     const result = await executeChain(
-      "goto https://example.com && click '#nonexistent-xyz-123'",
+      `goto ${fixture.url('/home.html')} && click '#nonexistent-xyz-123'`,
       { sessionName }
     );
     expect(result.success).toBe(false);
@@ -345,11 +399,11 @@ describeE2E('Real-world: chain execution on example.com', () => {
   }, 60000);
 });
 
-describeE2E('Real-world: evaluate-fn command', () => {
-  const sessionName = `rw-evalfn-${Date.now()}`;
+describeE2E('Real-world: eval command', () => {
+  const sessionName = `rw-eval-${Date.now()}`;
 
   beforeAll(async () => {
-    await createSession(sessionName, 'https://example.com');
+    await createSession(sessionName, fixture.url('/'));
   });
 
   afterAll(async () => {
@@ -358,8 +412,8 @@ describeE2E('Real-world: evaluate-fn command', () => {
 
   it('should evaluate a function with arguments', async () => {
     const result = await executeCommand(
-      'evaluate-fn',
-      { fn: 'return args[0] + args[1]', args: [1, 2] },
+      'eval',
+      { expression: '(function (a, b) { return a + b; })(1, 2)' },
       sessionName
     );
     expect(result.success).toBe(true);
@@ -369,17 +423,12 @@ describeE2E('Real-world: evaluate-fn command', () => {
 
   it('should evaluate a function that queries the DOM', async () => {
     const result = await executeCommand(
-      'evaluate-fn',
-      { fn: 'return document.querySelectorAll("p").length' },
+      'eval',
+      { expression: '(function () { return document.querySelectorAll("p").length; })()' },
       sessionName
     );
     expect(result.success).toBe(true);
     const data = unwrap(result) as { result: number };
     expect(data.result).toBeGreaterThan(0);
   });
-});
-
-afterAll(async () => {
-  await destroyBrowser();
-  resetForTesting();
 });

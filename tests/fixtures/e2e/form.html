@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Fixture Form</title>
+</head>
+<body>
+  <main>
+    <h1>Order form</h1>
+    <!--
+      Modelled on the httpbin.org form these tests used to fill. The tests fill fields and stop:
+      the form is only sent by its submit button, which no test presses (/submit is not even served).
+    -->
+    <form id="order" method="post" action="/submit">
+      <label for="custname">Customer name</label>
+      <input id="custname" name="custname" type="text" autocomplete="off">
+
+      <label for="custtel">Telephone</label>
+      <input id="custtel" name="custtel" type="tel">
+
+      <fieldset>
+        <legend>Pizza size</legend>
+        <label><input type="radio" name="size" value="small">Small</label>
+        <label><input type="radio" name="size" value="medium">Medium</label>
+        <label><input type="radio" name="size" value="large">Large</label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Toppings</legend>
+        <label><input type="checkbox" name="topping" value="bacon">Bacon</label>
+        <label><input type="checkbox" name="topping" value="cheese">Extra cheese</label>
+        <label><input type="checkbox" name="topping" value="onion">Onion</label>
+      </fieldset>
+
+      <label for="delivery">Delivery</label>
+      <select id="delivery" name="delivery">
+        <option value="eat-in">Eat in</option>
+        <option value="pickup">Pick up</option>
+        <option value="deliver">Deliver</option>
+      </select>
+
+      <label for="comments">Comments</label>
+      <textarea id="comments" name="comments"></textarea>
+
+      <button type="submit" id="submit-order">Submit order</button>
+    </form>
+  </main>
+</body>
+</html>
