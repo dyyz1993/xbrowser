@@ -31,6 +31,19 @@ vi.mock('../../src/browser/bridge-session.js', async (importOriginal) => ({
 vi.mock('../../src/executor.js', () => ({
   executeCommand: vi.fn().mockResolvedValue({ success: true, data: null, tips: [], duration: 0 }),
   executeChain: vi.fn().mockResolvedValue({ success: true, steps: [], totalDuration: 0 }),
+  getPluginStorage: vi.fn().mockReturnValue({}),
+}));
+
+// 插件加载器 / 登录守卫：plugin:exec 测试需要（其余用例不触达这两个入口）
+const pluginLoaderMocks = vi.hoisted(() => ({
+  getPluginLoader: vi.fn(),
+}));
+vi.mock('../../src/utils/plugin-singleton.js', () => ({
+  getPluginLoader: pluginLoaderMocks.getPluginLoader,
+  resetPluginLoader: vi.fn(),
+}));
+vi.mock('../../src/plugin/login-guard.js', () => ({
+  checkPluginLoginRequired: vi.fn().mockResolvedValue({ ok: true }),
 }));
 
 // Mock xcli-core session store functions used by rpc-handlers
@@ -91,6 +104,8 @@ import { createRPCHandler } from '../../src/daemon/rpc-handlers.js';
 import { networkStore } from '../../src/daemon/network-store.js';
 import { commandLogStore } from '../../src/daemon/network-store.js';
 import { feedbackStore } from '../../src/daemon/feedback-store.js';
+
+const CLOUD = { id: 'cloud-1', wsEndpoint: 'ws://192.0.2.10:8083?sessionId=cloud-1', machinePort: 8083, manager: 'http://192.0.2.10:3011', createdAt: '2026-12-04T04:15:35.000Z' };
 
 describe('createRPCHandler', () => {
   let handler: (method: string, params: Record<string, unknown>) => Promise<unknown>;
@@ -346,6 +361,7 @@ describe('createRPCHandler — hidden (--headed) sessions', () => {
       { id: '2', name: 'hidden', page: { url: () => 'https://a' }, createdAt: 't', appBundle: '/Applications/Chromium.app' },
       { id: '3', name: 'attached', page: { url: () => 'https://a' }, createdAt: 't', isCDP: true },
       { id: '4', name: 'bridged', page: { url: () => 'https://a' }, createdAt: 't', bridge: { taskName: 'bridged', tabId: 7 } },
+      { id: '5', name: 'cloudy', page: { url: () => 'https://a' }, createdAt: 't', cloud: CLOUD },
     ] as never);
 
     const list = (await handler('session:list', {})) as Array<Record<string, unknown>>;
@@ -358,6 +374,9 @@ describe('createRPCHandler — hidden (--headed) sessions', () => {
     });
     expect(list.find((s) => s.name === 'attached')).toMatchObject({ mode: 'cdp' });
     expect(list.find((s) => s.name === 'bridged')).toMatchObject({ mode: 'bridge', kind: 'bridge', taskName: 'bridged' });
+    // a cloud session names the 极云浏览器 session behind it: that is what `xbrowser cloud release` takes
+    expect(list.find((s) => s.name === 'cloudy')).toMatchObject({ mode: 'cloud', cloud: { id: 'cloud-1', machinePort: 8083, manager: 'http://192.0.2.10:3011' } });
+    expect(list.find((s) => s.name === 'plain')).not.toHaveProperty('cloud');
   });
 
   it('exec with --headed starts a browser of our own: no discovery of a browser that already runs', async () => {
@@ -384,5 +403,95 @@ describe('createRPCHandler — hidden (--headed) sessions', () => {
     expect(vi.mocked(resolveCDPEndpoint)).toHaveBeenCalledWith('auto');
     // the daemon states every routing option; "not headed" is the explicit false
     expect(vi.mocked(executeCommand).mock.calls[0][3]).toMatchObject({ headed: false });
+  });
+});
+
+// ── --cloud：远程云浏览器会话 ───────────────────────────────
+describe('createRPCHandler — cloud (--cloud) sessions', () => {
+  let handler: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+
+  /** plugin:exec 用的最小 site：一个 page-scope 命令，handler 直接成功 */
+  function setupPluginSite(): void {
+    const site = {
+      name: 'devto',
+      config: { name: 'devto', url: 'https://dev.to', description: 'mock site' },
+      url: 'https://dev.to',
+      getAllCommands: () => [{ name: 'draft' }],
+      getCommand: (name: string) => name === 'draft'
+        ? {
+            name: 'draft',
+            description: 'mock command',
+            scope: 'page',
+            handler: vi.fn().mockResolvedValue({ success: true, data: { ok: 1 }, duration: 0 }),
+          }
+        : undefined,
+    };
+    pluginLoaderMocks.getPluginLoader.mockResolvedValue({
+      getCore: () => ({ loader: { getSite: (name: string) => (name === 'devto' ? site : undefined) } }),
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    handler = createRPCHandler() as unknown as typeof handler;
+  });
+
+  it('exec with --cloud starts a browser of our own: no discovery of a browser that already runs', async () => {
+    const { executeCommand } = await import('../../src/executor.js');
+    const { resolveCDPEndpoint } = await import('../../src/utils/cdp.js');
+
+    await handler('exec', { command: 'title', params: {}, session: 'work', cloud: true });
+
+    expect(vi.mocked(resolveCDPEndpoint)).not.toHaveBeenCalled();
+    expect(vi.mocked(executeCommand)).toHaveBeenCalledWith(
+      'title',
+      {},
+      'work',
+      expect.objectContaining({ cloud: true, cdpEndpoint: undefined }),
+    );
+  });
+
+  it('exec without --cloud keeps discovering a browser that already runs, and passes no cloud option', async () => {
+    const { executeCommand } = await import('../../src/executor.js');
+    const { resolveCDPEndpoint } = await import('../../src/utils/cdp.js');
+
+    await handler('exec', { command: 'title', params: {}, session: 'work' });
+
+    expect(vi.mocked(resolveCDPEndpoint)).toHaveBeenCalledWith('auto');
+    // the daemon states every routing option; "not cloud" is the explicit false
+    expect(vi.mocked(executeCommand).mock.calls[0][3]).toMatchObject({ cloud: false });
+  });
+
+  it('chain passes the cloud routing through to the chain executor', async () => {
+    const { executeChain } = await import('../../src/executor.js');
+
+    await handler('chain', { chain: 'goto https://example.com && title', session: 'work', cloud: true });
+
+    expect(vi.mocked(executeChain)).toHaveBeenCalledWith(
+      'goto https://example.com && title',
+      expect.objectContaining({ sessionName: 'work', cloud: true }),
+    );
+  });
+
+  it('plugin:exec with --cloud creates the session in the cloud and does not discover a local browser', async () => {
+    setupPluginSite();
+
+    await handler('plugin:exec', { command: 'devto.draft', params: {}, session: 'work', cloud: true });
+
+    const { resolveCDPEndpoint } = await import('../../src/utils/cdp.js');
+    expect(vi.mocked(resolveCDPEndpoint)).not.toHaveBeenCalled();
+    const { createSession } = await import('../../src/browser.js');
+    expect(vi.mocked(createSession)).toHaveBeenCalledWith('work', undefined, { cloud: true });
+  });
+
+  it('plugin:exec without --cloud still discovers a browser and creates a plain session', async () => {
+    setupPluginSite();
+
+    await handler('plugin:exec', { command: 'devto.draft', params: {}, session: 'work' });
+
+    const { resolveCDPEndpoint } = await import('../../src/utils/cdp.js');
+    expect(vi.mocked(resolveCDPEndpoint)).toHaveBeenCalledWith('auto');
+    const { createSession } = await import('../../src/browser.js');
+    expect(vi.mocked(createSession)).toHaveBeenCalledWith('work', undefined, { cdpEndpoint: 'http://localhost:9222' });
   });
 });

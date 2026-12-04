@@ -607,9 +607,11 @@ export async function handleBrowserCommand(
 	  // --bridge（全局 flag 或 env）：本会话路由到 chrome-bridge 通道（--session 统一路由）。
 	  // 无任何 flag 时保持裸调用（与既有断言/调用方形状零漂移）。
 	  const bridgeFlag = options.bridge === true || String(options.bridge) === 'true' || process.env.XBROWSER_BRIDGE === '1';
+	  // --cloud（全局 flag 或 env）：会话的浏览器跑在远程云服务上（优先于 --headed；--cdp/--bridge 仍是连接既有浏览器，优先级更高）
+	  const cloudFlag = !cdpEndpoint && !bridgeFlag && (options.cloud === true || String(options.cloud) === 'true' || process.env.XBROWSER_CLOUD === '1');
 	  // --headed（全局 flag 或 env）：自启一个隐藏的有头浏览器（macOS），同一次调用里的其余选项不变
 	  const headedFlag = !cdpEndpoint && !bridgeFlag && (options.headed === true || String(options.headed) === 'true' || process.env.XBROWSER_HEADED === '1');
-	  const extra = bridgeFlag ? { cdpEndpoint, bridge: true } : (cdpEndpoint ? { cdpEndpoint } : headedFlag ? { headed: true } : undefined);
+	  const extra = bridgeFlag ? { cdpEndpoint, bridge: true } : (cdpEndpoint ? { cdpEndpoint } : cloudFlag ? { cloud: true } : headedFlag ? { headed: true } : undefined);
 	  const result = extra
 	    ? await executeCommand(cmdName, params, sessionName, extra)
 	    : await executeCommand(cmdName, params, sessionName);

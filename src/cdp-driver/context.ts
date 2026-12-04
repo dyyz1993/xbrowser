@@ -6,6 +6,7 @@
  */
 
 import { EventEmitter } from 'node:events';
+import { errMsg } from '../utils/error.js';
 import type { CDPConnection } from './connection.js';
 import type { XBBrowser, XBContext, XBContextOptions, XBPage, XBCookie } from './types.js';
 import type { XBBrowserImpl } from './browser.js';
@@ -104,6 +105,7 @@ export class XBContextImpl implements XBContext {
     // context options 属 newPage 语义（viewport/UA/headers），无论 wrapper 由
     // 哪条路径创建都不能漏——join 路径也照常应用（幂等）。
     await this._applyNewPageOptions(page);
+    if (this.options.pageReady) await this.options.pageReady(page);
     return page;
   }
 
@@ -159,38 +161,49 @@ export class XBContextImpl implements XBContext {
   // ── Cookies ─────────────────────────────────────────────────
 
   /**
+   * Set when a Storage call with this context's id was rejected with "Failed
+   * to find browser context": the id came from `Target.getTargets` on a browser
+   * that reports ids the Storage domain does not know (极云浏览器's relay does).
+   * Cookies there live in the default storage, which is what is used from then on.
+   */
+  private _storageContextUnknown = false;
+
+  /**
    * Real CDP browserContextId (from Target.createBrowserContext), or undefined
    * for the default context (contextId 'default' / '' is not a CDP id — passing
    * it to Storage.* makes CDP reject the whole call).
    */
   private get storageContextId(): string | undefined {
+    if (this._storageContextUnknown) return undefined;
     return this.contextId && this.contextId !== 'default' ? this.contextId : undefined;
+  }
+
+  /** A Storage.* call for this context, without the context id on a browser that does not know it. */
+  private async storageSend<T>(method: string, params: Record<string, unknown>): Promise<T> {
+    const bcId = this.storageContextId;
+    try {
+      return await this.conn.send<T>(method, bcId ? { ...params, browserContextId: bcId } : params);
+    } catch (err) {
+      if (!bcId || !/browser context/i.test(errMsg(err))) throw err;
+      this._storageContextUnknown = true;
+      return await this.conn.send<T>(method, params);
+    }
   }
 
   async cookies(urls?: string | string[]): Promise<XBCookie[]> {
     const urlList = typeof urls === 'string' ? [urls] : urls;
-    const bcId = this.storageContextId;
-    const params = bcId
-      ? { ...(urlList ? { urls: urlList } : {}), browserContextId: bcId }
-      : urlList ? { urls: urlList } : undefined;
+    const params = urlList ? { urls: urlList } : {};
     // Chrome 149+ deprecated Network.getCookies. Try multiple approaches:
-    // 1) Storage.getCookies (Chrome 149+, may not exist yet)
-    // 2) Network.getCookies (Chrome <149)
-    // 3) document.cookie via evaluate (fallback, no httpOnly)
+    // 1) Storage.getCookies (Chrome 149+)
     try {
-      const result = await this.conn.send<{ cookies: Array<{
-        name: string; value: string; domain: string; path: string;
-        expires?: number; httpOnly?: boolean; secure?: boolean;
-        sameSite?: 'Strict' | 'Lax' | 'None';
-      }> }>('Storage.getCookies', params);
+      const result = await this.storageSend<{ cookies: XBCookie[] }>('Storage.getCookies', params);
       return result.cookies;
     } catch {
       try {
-        const result = await this.conn.send<{ cookies: Array<{
-          name: string; value: string; domain: string; path: string;
-          expires?: number; httpOnly?: boolean; secure?: boolean;
-          sameSite?: 'Strict' | 'Lax' | 'None';
-        }> }>('Network.getCookies', params);
+        // 2) Network.getCookies on a page session (the browser connection has no Network domain)
+        const sessionId = (this.pages()[0] as XBPageImpl | undefined)?.sessionId;
+        if (!sessionId) return [];
+        const result = await this.conn.send<{ cookies: XBCookie[] }>('Network.getCookies', params, sessionId);
         return result.cookies;
       } catch {
         // Last resort: read document.cookie (no httpOnly cookies)
@@ -210,23 +223,26 @@ export class XBContextImpl implements XBContext {
       secure: c.secure,
       sameSite: c.sameSite,
     }));
-    // Chrome 149+: Storage.setCookies; older: Network.setCookies
-    // 必须 带 browserContextId：XBContext 是 Target.createBrowserContext 的隔离
-    // context，缺省时 CDP 静默写进 default context——页面永远看不到（不报错）。
-    const bcId = this.storageContextId;
-    const params = bcId ? { cookies: cdpCookies, browserContextId: bcId } : { cookies: cdpCookies };
     try {
-      await this.conn.send('Storage.setCookies', params);
-    } catch {
-      await this.conn.send('Network.setCookies', { cookies: cdpCookies });
+      await this.storageSend('Storage.setCookies', { cookies: cdpCookies });
+      return;
+    } catch (storageErr) {
+      // Older Chrome without Storage.setCookies. Network.setCookies exists on page
+      // sessions only — sent on the browser connection it "wasn't found".
+      const sessionId = (this.pages()[0] as XBPageImpl | undefined)?.sessionId;
+      if (!sessionId) throw storageErr;
+      try {
+        await this.conn.send('Network.setCookies', { cookies: cdpCookies }, sessionId);
+      } catch (networkErr) {
+        throw new Error(`${errMsg(storageErr)}; ${errMsg(networkErr)}`);
+      }
     }
   }
 
   async clearCookies(): Promise<void> {
     // Chrome 149+: Storage.clearCookies; older: Network.clearBrowserCookies
-    const bcId = this.storageContextId;
     try {
-      await this.conn.send('Storage.clearCookies', bcId ? { browserContextId: bcId } : undefined);
+      await this.storageSend('Storage.clearCookies', {});
     } catch {
       await this.conn.send('Network.clearBrowserCookies');
     }

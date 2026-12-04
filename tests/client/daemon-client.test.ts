@@ -10,7 +10,7 @@ vi.mock('../../src/daemon/daemon.js', () => ({
 
 vi.mock('../../src/version.js', () => ({ version: '1.35.0', buildId: 'cli-build' }));
 
-import { checkDaemonHealth, forwardSessionList } from '../../src/client/daemon-client.js';
+import { checkDaemonHealth, explainCloudSettings, forwardSessionList } from '../../src/client/daemon-client.js';
 
 const cli = { version: '1.35.0', buildId: 'cli-build' };
 
@@ -118,5 +118,44 @@ describe('ensureDaemonRunning', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('explainCloudSettings', () => {
+  const noManager = 'Daemon error: No 极云浏览器 manager configured: run `xbrowser config set cloud.manager <url>`';
+
+  it('leaves the message alone when nothing cloud-related is set on the command', () => {
+    expect(explainCloudSettings(noManager, {})).toBe(noManager);
+  });
+
+  it('says why a variable set on the command did not reach the running daemon, and where to put the setting', () => {
+    const explained = explainCloudSettings(noManager, { XBROWSER_CLOUD_MANAGER: 'http://nas.example:3011' });
+
+    expect(explained).toContain(noManager);
+    expect(explained).toMatch(/XBROWSER_CLOUD_MANAGER is set on this command, but the running daemon keeps the environment/);
+    expect(explained).toMatch(/cloud\.manager/);
+  });
+
+  it('names every variable that is set, and ignores blank ones', () => {
+    const noKey = 'Daemon error: No 极云浏览器 API key: set XBROWSER_CLOUD_API_KEY, or point XBROWSER_CLOUD_KEY_FILE at a notes file';
+
+    expect(explainCloudSettings(noKey, { XBROWSER_CLOUD_API_KEY: 'k', XBROWSER_CLOUD_KEY_FILE: '   ' })).toMatch(
+      /XBROWSER_CLOUD_API_KEY is set on this command/,
+    );
+    expect(explainCloudSettings(noKey, { XBROWSER_CLOUD_API_KEY: 'k', XBROWSER_CLOUD_MANAGER: 'http://nas.example:3011' })).toMatch(
+      /XBROWSER_CLOUD_MANAGER, XBROWSER_CLOUD_API_KEY are set on this command/,
+    );
+  });
+
+  it('never repeats the value of a variable', () => {
+    const explained = explainCloudSettings(noManager, { XBROWSER_CLOUD_API_KEY: 'sk-test-secret-0123456789' });
+
+    expect(explained).not.toContain('sk-test-secret-0123456789');
+  });
+
+  it('does not touch other daemon errors', () => {
+    expect(explainCloudSettings('Daemon error: Element not found: #i', { XBROWSER_CLOUD_API_KEY: 'k' })).toBe(
+      'Daemon error: Element not found: #i',
+    );
   });
 });

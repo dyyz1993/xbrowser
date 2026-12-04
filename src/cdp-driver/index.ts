@@ -62,25 +62,35 @@ import type { XBLaunchOptions, XBBrowser } from './types.js';
 import { launchChrome, connectToCDP, killChrome } from './launcher.js';
 import { CDPConnection } from './connection.js';
 import { XBBrowserImpl } from './browser.js';
+import { createCloudSession, releaseCloudSession, resolveCloudConfig } from '../cloud/manager.js';
+import { waitForFingerprintToSettle } from '../cloud/page-ready.js';
+import type { CloudSessionInfo } from '../cloud/types.js';
 
 export interface LaunchResultFull {
   browser: XBBrowser;
   wsEndpoint: string;
+  /** Set when the browser is a 极云浏览器 session: whoever closes it has to release it */
+  cloud?: CloudSessionInfo;
 }
 
 /**
  * Launch a new browser or connect to existing CDP endpoint.
  *
- * If `cdpEndpoint` is provided, connects to that endpoint.
- * Otherwise, launches a new Chrome process.
+ * If `cdpEndpoint` is provided, connects to that endpoint. With `cloud`, the
+ * browser is a 极云浏览器 session created here (and released again if the
+ * connection fails). Otherwise, launches a new Chrome process.
  */
 export async function launch(options: XBLaunchOptions = {}): Promise<LaunchResultFull> {
   let wsEndpoint: string;
   let childProcess: import('./launcher.js').BrowserProcess | undefined;
   let tmpDir: string | undefined;
   let appBundle: string | undefined;
+  let cloud: CloudSessionInfo | undefined;
 
-  if (options.cdpEndpoint) {
+  if (options.cloud) {
+    cloud = await createCloudSession(resolveCloudConfig());
+    wsEndpoint = cloud.wsEndpoint;
+  } else if (options.cdpEndpoint) {
     wsEndpoint = await connectToCDP(options.cdpEndpoint);
   } else {
     const result = await launchChrome({
@@ -106,12 +116,17 @@ export async function launch(options: XBLaunchOptions = {}): Promise<LaunchResul
     // Browser.getVersion 拿 product 版本串（spawn 与 attach 双路径都覆盖）；
     // 用户显式 uaChProfile 优先。S190 一致性探针即此脱同步的检测面。
     let stealthOpts: { stealthConfig: Partial<import('./stealth.js').StealthConfig> } | undefined;
+    // The cloud machine owns its fingerprint (a spoofed user agent that need not
+    // match the binary); a profile derived from the binary version would only
+    // contradict it.
     try {
-      const bv = await conn.send<{ product: string }>('Browser.getVersion');
-      const m = bv.product.match(/(\d+)\.(\d+)\.(\d+)\.(\d+)/);
-      if (m && !options.stealthConfig?.uaChProfile) {
-        const { deriveUaChProfileForBinary } = await import('./stealth.js');
-        stealthOpts = { stealthConfig: { uaChProfile: deriveUaChProfileForBinary(m[0], m[1]) } };
+      if (!cloud) {
+        const bv = await conn.send<{ product: string }>('Browser.getVersion');
+        const m = bv.product.match(/(\d+)\.(\d+)\.(\d+)\.(\d+)/);
+        if (m && !options.stealthConfig?.uaChProfile) {
+          const { deriveUaChProfileForBinary } = await import('./stealth.js');
+          stealthOpts = { stealthConfig: { uaChProfile: deriveUaChProfileForBinary(m[0], m[1]) } };
+        }
       }
     } catch { /* 派生失败回退默认档 */ }
     if (options.stealthConfig) {
@@ -129,9 +144,12 @@ export async function launch(options: XBLaunchOptions = {}): Promise<LaunchResul
     const browser = new XBBrowserImpl(conn, childProcess, tmpDir, httpEndpoint, {
       ...(stealthOpts ?? {}),
       ...(options.hidden ? { hidden: true } : {}),
-    }, appBundle);
+      // A page the cloud browser gets from us starts with the container's own
+      // fingerprint; navigation waits until the machine's injection has landed.
+      ...(cloud ? { pageReady: async (page) => { await waitForFingerprintToSettle(page); } } : {}),
+    }, appBundle, cloud);
 
-    return { browser, wsEndpoint };
+    return cloud ? { browser, wsEndpoint, cloud } : { browser, wsEndpoint };
   } catch (err) {
     if (childProcess) {
       await killChrome(childProcess, tmpDir);
@@ -139,6 +157,8 @@ export async function launch(options: XBLaunchOptions = {}): Promise<LaunchResul
     } else {
       await conn.close();
     }
+    // Nobody else knows about this session: leaving it would bill a credit a minute for it.
+    if (cloud) await releaseCloudSession(resolveCloudConfig(), cloud.id).catch(() => { /* the start sweep retries */ });
     throw err;
   }
 }

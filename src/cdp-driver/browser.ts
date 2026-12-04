@@ -49,9 +49,12 @@ export class XBBrowserImpl implements XBBrowser {
     private launchOpts?: {
       stealthConfig?: Partial<import('./stealth.js').StealthConfig>;
       hidden?: boolean;
+      pageReady?: XBContextOptions['pageReady'];
     },
     /** macOS app bundle the browser was started from (hidden launch) */
     readonly appBundle?: string,
+    /** 极云浏览器 session this browser is, when it is one */
+    readonly cloud?: import('../cloud/types.js').CloudSessionInfo,
   ) {
     this.conn = conn;
     this.childProcess = childProcess ?? null;
@@ -156,6 +159,9 @@ export class XBBrowserImpl implements XBBrowser {
     if (this.launchOpts?.hidden && opts.emulateFocus === undefined) {
       opts = { ...opts, emulateFocus: true };
     }
+    if (this.launchOpts?.pageReady && opts.pageReady === undefined) {
+      opts = { ...opts, pageReady: this.launchOpts.pageReady };
+    }
     if (this._disconnected) {
       throw new Error('Browser is disconnected');
     }
@@ -180,7 +186,8 @@ export class XBBrowserImpl implements XBBrowser {
     // r29: 原生打断源压制（仅本进程 spawn 的浏览器）——权限气泡自动放行、
     // 下载静默落盘不弹对话框。附加到用户浏览器（cdpEndpoint）时不改变
     // 用户环境。contextId='default'（CDP tunnel 不支持隔离上下文）时跳过。
-    if (!this.cdpEndpoint && contextId !== 'default') {
+    // (a cloud browser has no access to this machine's download directory either)
+    if (!this.cdpEndpoint && !this.cloud && contextId !== 'default') {
       const downloadDir = join(tmpdir(), 'xbrowser-downloads');
       try { mkdirSync(downloadDir, { recursive: true }); } catch { /* best-effort */ }
       await this.conn.send('Browser.setDownloadBehavior', {
@@ -396,7 +403,10 @@ export class XBBrowserImpl implements XBBrowser {
     for (const [ctxId, pages] of pagesByContext) {
       if (this._contexts.has(ctxId)) continue;
 
-      const context = new XBContextImpl(this.conn, ctxId, this, this.launchOpts?.hidden ? { emulateFocus: true } : {});
+      const context = new XBContextImpl(this.conn, ctxId, this, {
+        ...(this.launchOpts?.hidden ? { emulateFocus: true } : {}),
+        ...(this.launchOpts?.pageReady ? { pageReady: this.launchOpts.pageReady } : {}),
+      });
 
       for (const p of pages) {
         // 注册表去重：显式 attach 的回显事件 / auto-attach 补附着会并发建

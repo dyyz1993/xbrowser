@@ -15,6 +15,7 @@ import {
   createSession,
   saveSessionDiskMeta,
   closeSessionByName,
+  retireCloudSessionIfGone,
   setActivePage,
   type ManagedSession,
 } from './browser.js';
@@ -86,7 +87,7 @@ export async function executeCommand(
   commandName: string,
   params: Record<string, unknown>,
   sessionName: string = 'default',
-  extraOpts?: { cdpEndpoint?: string; skipCleanup?: boolean; timeout?: number; _recoveryAttempted?: boolean; bridge?: boolean; headed?: boolean }
+  extraOpts?: { cdpEndpoint?: string; skipCleanup?: boolean; timeout?: number; _recoveryAttempted?: boolean; bridge?: boolean; headed?: boolean; cloud?: boolean }
 ): Promise<ExecutionResult> {
   const guardResult = await guardCheck(commandName);
   if (guardResult?.blocked) {
@@ -183,11 +184,14 @@ export async function executeCommand(
     // Long-running agent loops (vision-task: N × VLM round-trips ≈ 5-15s/step)
     // outlive the default 120s exec RPC.
     const longRunning = /^(vision-task|task|crawl|scrape|record|replay)$/.test(commandName);
-    // --headed 是第 7 个参数：只在带它时多传，其余调用的参数形状不变
+    // --headed 是第 7 个参数、--cloud 是第 8 个：只在带各自旗标时多传（--cloud 优先于 --headed），
+    // 其余调用的参数形状不变
     const fwdTimeout = longRunning ? 20 * 60_000 : undefined;
-    const result = extraOpts?.headed
-      ? await forwardExec(commandName, params, sessionName, extraOpts?.cdpEndpoint, fwdTimeout, extraOpts?.bridge, true)
-      : await forwardExec(commandName, params, sessionName, extraOpts?.cdpEndpoint, fwdTimeout, extraOpts?.bridge);
+    const result = extraOpts?.cloud
+      ? await forwardExec(commandName, params, sessionName, extraOpts?.cdpEndpoint, fwdTimeout, extraOpts?.bridge, undefined, true)
+      : extraOpts?.headed
+        ? await forwardExec(commandName, params, sessionName, extraOpts?.cdpEndpoint, fwdTimeout, extraOpts?.bridge, true)
+        : await forwardExec(commandName, params, sessionName, extraOpts?.cdpEndpoint, fwdTimeout, extraOpts?.bridge);
     if (result) return result;
     // forwardExec returned null/undefined (e.g. daemon unreachable) — fall through to local execution
   }
@@ -205,7 +209,8 @@ export async function executeCommand(
     session = bridgeSession;
   } else {
   // Try in-memory first, then disk restore
-  const existing = await findOrRestoreSession(sessionName, extraOpts?.cdpEndpoint);
+  let existing = await findOrRestoreSession(sessionName, extraOpts?.cdpEndpoint);
+  if (existing && await retireCloudSessionIfGone(existing)) existing = undefined;
   if (existing) {
     session = existing;
     if (session.page) {
@@ -223,6 +228,11 @@ export async function executeCommand(
         if (/closed|detached|destroyed|not found|Session closed/i.test(msg)) {
           await closeSessionByName(session.name);
           session = undefined;
+          // A cloud session is replaced right here, so this command still runs
+          // (the machine closes cloud browsers that sat idle; see retireCloudSessionIfGone).
+          if (existing.cloud && command.scope !== 'project') {
+            session = await createSession(sessionName, params.url as string | undefined, { cloud: true });
+          }
         }
         // 超时（busy）：保留 session 与 page 绑定不动
       }
@@ -239,6 +249,8 @@ export async function executeCommand(
     session = await createSession(sessionName, params.url as string | undefined, {
       cdpEndpoint: extraOpts?.cdpEndpoint,
       headed: extraOpts?.headed,
+      // --cloud 优先于 --headed：仅在设置时带上，未设置时调用形状不变
+      ...(extraOpts?.cloud ? { cloud: true } : {}),
     });
   }
   } // ← bridge 路由的 else 收尾

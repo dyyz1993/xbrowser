@@ -1,10 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { z } from 'zod/v4';
 
 // 链执行器把每一步的 token 交给 parseCommandArgs：一位数的 `-5` 会被当成短旗标
 // （还把下一个参数吞成旗标值），`--x -10` 会被当成无值旗标。
 // 全程 mock，不启动任何浏览器。
 
 const mockFindOrRestoreSession = vi.hoisted(() => vi.fn());
+const mockGetPluginLoader = vi.hoisted(() => vi.fn());
+const mockForwardPluginExec = vi.hoisted(() => vi.fn());
 
 vi.mock('../src/browser.js', () => ({
   findOrRestoreSession: mockFindOrRestoreSession,
@@ -12,11 +15,12 @@ vi.mock('../src/browser.js', () => ({
   saveSessionDiskMeta: vi.fn(),
 }));
 
+vi.mock('../src/client/daemon-client.js', () => ({
+  forwardPluginExec: mockForwardPluginExec,
+}));
+
 vi.mock('../src/utils/plugin-singleton.js', () => ({
-  getPluginLoader: vi.fn().mockResolvedValue({
-    resolveSiteName: () => undefined,
-    getCore: () => ({ loader: { getSite: () => undefined } }),
-  }),
+  getPluginLoader: mockGetPluginLoader,
 }));
 
 vi.mock('../src/hooks/loader.js', () => ({
@@ -24,6 +28,14 @@ vi.mock('../src/hooks/loader.js', () => ({
 }));
 
 import { executeChain } from '../src/executor/chain.js';
+
+/** 默认 loader：无插件站点（与既有用例的恒 undefined 行为一致） */
+function resetPluginLoader(): void {
+  mockGetPluginLoader.mockResolvedValue({
+    resolveSiteName: () => undefined,
+    getCore: () => ({ loader: { getSite: () => undefined } }),
+  });
+}
 
 describe('executeChain argument values', () => {
   const executeCommand = vi.fn();
@@ -41,6 +53,7 @@ describe('executeChain argument values', () => {
     vi.clearAllMocks();
     executeCommand.mockResolvedValue({ success: true, data: null });
     mockFindOrRestoreSession.mockResolvedValue({ id: 's1', page: {}, context: {} });
+    resetPluginLoader();
   });
 
   it('passes single-digit negative positionals through', async () => {
@@ -86,37 +99,128 @@ describe('executeChain argument values', () => {
   });
 });
 
-// ── --headed：链级会话拿到隐藏的有头浏览器 ───────────────────────
-describe('executeChain with --headed', () => {
+// ── 链级启动选项（--headed / --cloud）与「会话用到才建」 ─────────────
+// 2026-12-04 实测：命令链执行器曾在跑第一步之前就用默认选项（本机无头）建好会话，
+// 而每一步其实都转发给 daemon 执行——于是每条带引号的链都先在本机起一个用不上的
+// 浏览器，机器一忙就先卡在这里超时；--headed / --cloud 也到不了它。
+describe('executeChain launch options and session creation', () => {
   const executeCommand = vi.fn();
+  const SESSION = { id: 'c1', page: { url: () => 'https://example.com' }, context: { browser: () => ({}), pages: () => [] } };
+  const stepOptions = () => executeCommand.mock.calls.map((call) => call[3]);
+
+  /** a page-scope plugin command whose handler records the context it ran with */
+  function mockSite() {
+    const handler = vi.fn().mockResolvedValue({ success: true, data: { ok: 1 } });
+    const site = {
+      name: 'doubao',
+      config: { name: 'doubao', url: 'https://doubao.com', description: 'mock site' },
+      url: 'https://doubao.com',
+      getAllCommands: () => [{ name: 'run' }],
+      getCommand: (name: string) => (name === 'run'
+        ? { name: 'run', description: 'mock command', scope: 'page', parameters: z.object({ message: z.string().optional() }), handler }
+        : undefined),
+    };
+    mockGetPluginLoader.mockResolvedValue({
+      resolveSiteName: (name: string) => (name === 'doubao' ? 'doubao' : undefined),
+      getCore: () => ({ loader: { getSite: () => site } }),
+    });
+    return handler;
+  }
 
   beforeEach(() => {
     vi.clearAllMocks();
     executeCommand.mockResolvedValue({ success: true, data: null });
     mockFindOrRestoreSession.mockResolvedValue(undefined);
+    mockForwardPluginExec.mockResolvedValue({ success: true, data: { ok: 1 } });
+    resetPluginLoader();
   });
 
-  it("starts the chain's session on a hidden headed browser and routes every step there", async () => {
+  it('creates no session before the first step: steps run where they are executed and create it there', async () => {
     const { createSession } = await import('../src/browser.js');
-    vi.mocked(createSession).mockResolvedValue({ id: 'h1', page: { url: () => 'https://example.com' }, context: {} } as never);
 
+    await executeChain('goto https://example.com && title', { sessionName: 'work' }, executeCommand);
+
+    expect(createSession).not.toHaveBeenCalled();
+    expect(executeCommand.mock.calls.map(([command]) => command)).toEqual(['goto', 'title']);
+  });
+
+  it('routes every step to the cloud with --cloud', async () => {
+    await executeChain('goto https://example.com && title', { sessionName: 'work', cloud: true }, executeCommand);
+
+    for (const options of stepOptions()) expect(options).toMatchObject({ skipCleanup: true, cloud: true });
+  });
+
+  it('routes every step to a hidden headed browser with --headed', async () => {
     await executeChain('goto https://example.com && title', { sessionName: 'work', headed: true }, executeCommand);
 
-    expect(vi.mocked(createSession)).toHaveBeenCalledWith('work', 'https://example.com', {
-      cdpEndpoint: undefined,
-      headed: true,
-    });
-    expect(executeCommand.mock.calls.map(([command]) => command)).toEqual(['goto', 'title']);
-    for (const call of executeCommand.mock.calls) {
-      expect(call[3]).toMatchObject({ skipCleanup: true, headed: true });
+    for (const options of stepOptions()) expect(options).toMatchObject({ skipCleanup: true, headed: true });
+  });
+
+  it('wins over --headed when both are given: no headed option on any step', async () => {
+    await executeChain('goto https://example.com && title', { sessionName: 'work', cloud: true, headed: true }, executeCommand);
+
+    for (const options of stepOptions()) {
+      expect(options).toMatchObject({ skipCleanup: true, cloud: true });
+      expect(options).not.toHaveProperty('headed');
     }
   });
 
-  it('leaves the routing of every step untouched without the option', async () => {
-    mockFindOrRestoreSession.mockResolvedValue({ id: 's1', page: {}, context: {} });
-
+  it('leaves the routing of every step untouched without the options', async () => {
     await executeChain('title', { sessionName: 'work' }, executeCommand);
 
-    expect(executeCommand.mock.calls[0][3]).toEqual({ cdpEndpoint: undefined, skipCleanup: true });
+    expect(stepOptions()).toEqual([{ cdpEndpoint: undefined, skipCleanup: true }]);
+  });
+
+  it('forwards a plugin step with the cloud routing as the 8th argument (only when set)', async () => {
+    mockSite();
+
+    await executeChain('doubao run', { sessionName: 'work', cloud: true }, executeCommand);
+
+    expect(mockForwardPluginExec).toHaveBeenCalledWith('doubao.run', expect.anything(), 'work', undefined, undefined, undefined, undefined, true);
+    expect(executeCommand).not.toHaveBeenCalled();
+
+    // 未设置时回到 5 参数形状（不新增 undefined 尾参）
+    await executeChain('doubao run', { sessionName: 'work' }, executeCommand);
+    expect(mockForwardPluginExec).toHaveBeenLastCalledWith('doubao.run', expect.anything(), 'work', undefined, undefined);
+  });
+
+  describe('a plugin step that has to run in this process (the daemon cannot be reached)', () => {
+    beforeEach(() => {
+      mockForwardPluginExec.mockResolvedValue(null); // the "daemon unreachable" contract
+    });
+
+    it('creates the session on a cloud browser with --cloud, not a local one', async () => {
+      const handler = mockSite();
+      const { createSession, saveSessionDiskMeta } = await import('../src/browser.js');
+      vi.mocked(createSession).mockResolvedValue(SESSION as never);
+
+      await executeChain('doubao run', { sessionName: 'work', cloud: true }, executeCommand);
+
+      expect(createSession).toHaveBeenCalledTimes(1);
+      expect(createSession).toHaveBeenCalledWith('work', undefined, { cdpEndpoint: undefined, cloud: true });
+      expect(saveSessionDiskMeta).toHaveBeenCalledWith('work', expect.objectContaining({ id: 'c1', name: 'work' }));
+      expect(handler).toHaveBeenCalledTimes(1);
+    });
+
+    it('creates it on a hidden headed browser with --headed', async () => {
+      mockSite();
+      const { createSession } = await import('../src/browser.js');
+      vi.mocked(createSession).mockResolvedValue(SESSION as never);
+
+      await executeChain('doubao run', { sessionName: 'work', headed: true }, executeCommand);
+
+      expect(createSession).toHaveBeenCalledWith('work', undefined, { cdpEndpoint: undefined, headed: true });
+    });
+
+    it('reuses the session that already exists for the chain instead of opening a second one', async () => {
+      const handler = mockSite();
+      const { createSession } = await import('../src/browser.js');
+      mockFindOrRestoreSession.mockResolvedValue(SESSION as never); // e.g. created by an earlier step in this process
+
+      await executeChain('title && doubao run', { sessionName: 'work', cloud: true }, executeCommand);
+
+      expect(createSession).not.toHaveBeenCalled();
+      expect(handler).toHaveBeenCalledTimes(1);
+    });
   });
 });

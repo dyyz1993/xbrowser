@@ -24,6 +24,8 @@ export interface ChainOptions {
   handoff?: () => Promise<boolean>;
   /** --headed: the chain's session gets a hidden headed browser */
   headed?: boolean;
+  /** --cloud: the chain's session gets a remote cloud browser (wins over --headed) */
+  cloud?: boolean;
 }
 
 export interface ChainStepResult {

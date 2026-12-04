@@ -87,12 +87,18 @@ xbrowser screenshot --output output/example.png
 xbrowser session show --session work
 xbrowser session hide --session work
 
+# 方式 1b: 浏览器跑在极云浏览器上（jkj playwright-sys，账号 agent-cloud），本机一个进程都不起
+xbrowser --cloud --session work goto https://example.com
+xbrowser session close --session work        # 必须关：云端会话释放前每分钟扣 1 额度
+
 # 方式 2: 连接已经开着的浏览器（推荐用于复用用户登录态）
 xbrowser --cdp 9222 title
 
 # 方式 3: 自动发现
 xbrowser --cdp auto title
 ```
+
+**`--cloud` 的规矩**（2026-12-04 加）：跑测试 / 截图 / 调页面优先用它，尤其是在本机负载高的时候——本机同时是远程桌面和 CI 机，起浏览器会拖垮用户（当天实测卡死重启）。凭证从 `~/.agents/private/playwright-manager/agent-cloud.md` 读（`XBROWSER_CLOUD_API_KEY` / `XBROWSER_CLOUD_KEY_FILE` 可覆盖），不写进仓库和日志；manager 地址在本机 `~/.xbrowser/config.json` 的 `cloud.manager`，**仓库里不写死地址**（内网 IP 不进公开仓库）。`XBROWSER_CLOUD_*` 环境变量是 daemon 进程启动时读的：只在单条命令前加前缀，遇到已经在跑的 daemon 不生效（报错里会提示），本机用配置文件 + 密钥文件即可。计费按连接时间算：`session close` 立即释放；daemon 被杀时 manager 在连接断开的那一刻停止计费，machine 10 分钟后关浏览器；**连接着但 30 分钟没有 CDP 流量，machine 也会关掉浏览器**（xbrowser 自己的空闲回收也是 30 分钟）——下一条命令会自动重建云端会话，但页面上原来的东西没了。xbrowser 建过的会话登记在 `~/.xbrowser/cloud-sessions.json`：daemon 启动时补释放归属进程已死的（立刻腾出 machine 的并发名额），退出时释放自己的；同账号上别的工具建的会话一律不碰。本机的页面极云访问不到（要监听 `0.0.0.0` 并用局域网 IP）；新开的标签页会先等 machine 的反检测注入落地再导航；时区只对 machine 自己的主页面生效。
 
 ### 3.3 Daemon 模式（响应更快，自动启停）
 

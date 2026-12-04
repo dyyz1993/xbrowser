@@ -11,7 +11,7 @@ import type { SessionActivityTracker } from './session-activity.js';
 import { overviewHTML } from './overview-template.js';
 
 export type OverviewSessionState = 'running' | 'idle' | 'needs-human';
-export type OverviewSessionMode = 'hidden' | 'headless' | 'cdp' | 'bridge';
+export type OverviewSessionMode = 'hidden' | 'headless' | 'cdp' | 'bridge' | 'cloud';
 
 export interface OverviewSessionItem {
   id: string;
@@ -27,6 +27,8 @@ export interface OverviewSessionItem {
   createdAt: string;
   pid?: number;
   appBundle?: string;
+  /** 极云浏览器 session id when the browser runs in the cloud */
+  cloudSession?: string;
   canShow: boolean;
   previewUrl: string;
   thumbnailUrl: string;
@@ -95,6 +97,7 @@ function resolveMode(s: ManagedSession): OverviewSessionMode {
   if (s.bridge) return 'bridge';
   if (s.isCDP) return 'cdp';
   if (s.appBundle) return 'hidden';
+  if (s.cloud) return 'cloud';
   return 'headless';
 }
 
@@ -147,6 +150,7 @@ export function buildOverviewPayload(deps: OverviewDeps): OverviewPayload {
       createdAt: s.createdAt,
       ...(s.browserPid !== undefined ? { pid: s.browserPid } : {}),
       ...(s.appBundle ? { appBundle: s.appBundle } : {}),
+      ...(s.cloud ? { cloudSession: s.cloud.id } : {}),
       canShow: mode === 'hidden' && typeof s.browserPid === 'number' && platform === 'darwin',
       previewUrl: `/preview/${encoded}`,
       thumbnailUrl: `/api/sessions/${encoded}/thumbnail`,

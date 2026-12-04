@@ -1222,6 +1222,35 @@ describe('router', () => {
       expect(chainOptions).toMatchObject({ headed: true, sessionName: 'work' });
     });
 
+    // --cloud（远程云浏览器）同样是布尔 flag：紧跟其后的引号命令不是 flag 值
+    it('treats --cloud as a boolean global flag and hands it to the command route', async () => {
+      const { executeChain } = await import('../src/executor.js');
+      const { handleBrowserCommand } = await import('../src/cli/index.js');
+
+      await routeCommand(['--session', 'work', '--cloud', 'goto https://example.com']);
+
+      expect(executeChain).not.toHaveBeenCalled();
+      expect(handleBrowserCommand).toHaveBeenCalledWith(
+        'goto',
+        ['https://example.com'],
+        expect.objectContaining({ cloud: true, session: 'work' }),
+        'work',
+        'text',
+        undefined
+      );
+    });
+
+    it('keeps --cloud out of a quoted chain and passes it to the chain executor as an option', async () => {
+      const { executeChain } = await import('../src/executor.js');
+
+      await routeCommand(['--session', 'work', '--cloud', 'goto https://example.com && title']);
+
+      expect(executeChain).toHaveBeenCalledTimes(1);
+      const [chain, chainOptions] = vi.mocked(executeChain).mock.calls[0] as [string, { cloud?: boolean; sessionName?: string }];
+      expect(chain).not.toContain('--cloud');
+      expect(chainOptions).toMatchObject({ cloud: true, sessionName: 'work' });
+    });
+
     it('keeps plugin steps and their in-chain flags intact when routing with --session', async () => {
       const { executeChain } = await import('../src/executor.js');
       const { handleBrowserCommand } = await import('../src/cli/index.js');

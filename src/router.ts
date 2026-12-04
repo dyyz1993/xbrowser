@@ -114,7 +114,7 @@ export async function routeCommand(
     // apply to the FIRST non-flag argument (xbrowser "goto url" style). A
     // space-containing arg that comes AFTER a command word (fill "#kw" "a b c")
     // is a VALUE — re-splitting it truncated fill values to the first word.
-    const globalFlags = new Set([...GLOBAL_VALUE_FLAGS, '--json', '--yaml', '--help', '-h', '--version', '--bridge', '--headed']);
+    const globalFlags = new Set([...GLOBAL_VALUE_FLAGS, '--json', '--yaml', '--help', '-h', '--version', '--bridge', '--headed', '--cloud']);
     // Only GLOBAL_VALUE_FLAGS take a value: the token right after a boolean flag (--json,
     // --help, …) is the next argument (e.g. the quoted chain), not a flag value.
     let chainArgIdx = -1;
@@ -186,7 +186,7 @@ export async function routeCommand(
 
   // Use xcli-core 0.18.0 booleanFlags to prevent --json/--yaml (and the other
   // value-less global flags) from absorbing the next positional arg as its value.
-  // `--headed goto <url>` otherwise parses as headed="goto" with the URL as the command.
+  // `--headed goto <url>` / `--cloud goto <url>` otherwise parse as headed="goto" / cloud="goto" with the URL as the command.
   const cleanArgv = optionTokens.filter(a => a !== '--json' && a !== '--yaml');
 
   // 负数保护：parseArgs 把 `-10` 当短旗标组（'1','0'）吃掉，位置参数永远
@@ -196,7 +196,7 @@ export async function routeCommand(
   const NEGATIVE_NUMBER = /^-\d+(?:\.\d+)?$/;
   const protectedArgv = cleanArgv.map(a => (NEGATIVE_NUMBER.test(a) ? `\x00${a}` : a));
 
-  const parsed = parseArgs(protectedArgv, { booleanFlags: ['json', 'yaml', 'bridge', 'headless', 'headed'] });
+  const parsed = parseArgs(protectedArgv, { booleanFlags: ['json', 'yaml', 'bridge', 'headless', 'headed', 'cloud'] });
   const { positional, options } = parsed;
   // 还原被保护的负数（positional 与旗标值两条通道都可能承载）
   for (let i = 0; i < positional.length; i++) {

@@ -276,11 +276,11 @@ export function createRPCHandler(): RPCHandler & {
         let endpoint: string | undefined;
         if (cdp) {
           try { endpoint = await resolveCDPEndpoint(cdp); } catch { endpoint = cdp; }
-        } else if (params.headed !== true) {
-          // --headed starts a browser of our own, so there is nothing to discover
+        } else if (params.headed !== true && params.cloud !== true) {
+          // --headed/--cloud start a browser of our own, so there is nothing to discover
           try { endpoint = await resolveCDPEndpoint('auto'); } catch { endpoint = undefined; }
         }
-        session = await createSession(sessionName, undefined, endpoint ? { cdpEndpoint: endpoint } : params.headed === true ? { headed: true } : {});
+        session = await createSession(sessionName, undefined, endpoint ? { cdpEndpoint: endpoint } : params.headed === true ? { headed: true } : params.cloud === true ? { cloud: true } : {});
         console.log(`[PLUGIN] Created session "${sessionName}" for plugin "${pluginName}.${subCommand}"`);
       }
     }
@@ -503,8 +503,10 @@ export function createRPCHandler(): RPCHandler & {
       createdAt: s.createdAt,
       // --session 统一路由：bridge 通道会话标注 kind/taskName
       ...(s.bridge ? { kind: 'bridge' as const, taskName: s.bridge.taskName } : {}),
-      mode: s.bridge ? 'bridge' : s.isCDP ? 'cdp' : s.appBundle ? 'hidden' : 'headless',
+      mode: s.bridge ? 'bridge' : s.isCDP ? 'cdp' : s.appBundle ? 'hidden' : s.cloud ? 'cloud' : 'headless',
       ...(s.appBundle ? { appBundle: s.appBundle, pid: s.browserPid } : {}),
+      // --cloud: which 极云浏览器 session this is (what `xbrowser cloud release` takes)
+      ...(s.cloud ? { cloud: { id: s.cloud.id, machinePort: s.cloud.machinePort, manager: s.cloud.manager } } : {}),
     }));
   }
 
@@ -519,8 +521,8 @@ export function createRPCHandler(): RPCHandler & {
       try { endpoint = await resolveCDPEndpoint(cdp); } catch { endpoint = cdp; }
     } else if (existingSession?.cdpEndpoint) {
       endpoint = existingSession.cdpEndpoint;
-    } else if (params.headed !== true) {
-      // --headed starts a browser of our own, so there is nothing to discover
+    } else if (params.headed !== true && params.cloud !== true) {
+      // --headed/--cloud start a browser of our own, so there is nothing to discover
       try { endpoint = await resolveCDPEndpoint('auto'); } catch { endpoint = undefined; }
     }
     commandLogStore.add(sessionName, {
@@ -570,6 +572,7 @@ export function createRPCHandler(): RPCHandler & {
         cdpEndpoint: endpoint,
         bridge: params.bridge === true,
         headed: params.headed === true,
+        cloud: params.cloud === true,
       });
       registerSessionIfNew(sessionName);
       execNeedsHuman = extractNeedsHumanReason(result);
@@ -664,7 +667,7 @@ export function createRPCHandler(): RPCHandler & {
     const finishActivity = activity.beginCommand(sessionName, 'chain');
     let chainOk = false;
     try {
-      const result = await executeChain(input, { cdpEndpoint: cdp, sessionName, headed: params.headed === true });
+      const result = await executeChain(input, { cdpEndpoint: cdp, sessionName, headed: params.headed === true, cloud: params.cloud === true });
       registerSessionIfNew(sessionName);
       chainOk = result.success === true;
       return result;

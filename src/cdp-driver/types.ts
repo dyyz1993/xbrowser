@@ -15,6 +15,8 @@ export interface XBBrowser {
   readonly appBundle?: string;
   /** PID of the browser process when xbrowser owns it (launched, not attached) */
   readonly processId?: number;
+  /** 极云浏览器 session this browser is (see cloud/types.ts); absent for local and attached browsers */
+  readonly cloud?: import('../cloud/types.js').CloudSessionInfo;
 
   close(): Promise<void>;
   /**
@@ -38,6 +40,12 @@ export interface XBBrowser {
 
 export interface XBContextOptions {
   viewport?: { width: number; height: number };
+  /**
+   * Awaited after a page is created through `newPage()`, before it is handed
+   * back. A remote browser applies its fingerprint a moment after a page exists;
+   * a hook can wait for that, so no navigation starts against the raw values.
+   */
+  pageReady?: (page: XBPage) => Promise<void>;
   userAgent?: string;
   extraHTTPHeaders?: Record<string, string>;
   ignoreHTTPSErrors?: boolean;
@@ -461,6 +469,8 @@ export interface XBLaunchOptions {
   headless?: boolean;
   /** Headed, but started hidden and never activated (macOS only; see launcher.ts) */
   hidden?: boolean;
+  /** The browser is a 极云浏览器 session on the NAS: created over REST, driven over CDP; nothing is launched locally */
+  cloud?: boolean;
   /** S194: stealth 配置（UA-CH 档案等）——launch 级注入，所有 context/page 继承 */
   stealthConfig?: Partial<import('./stealth.js').StealthConfig>;
   executablePath?: string;
