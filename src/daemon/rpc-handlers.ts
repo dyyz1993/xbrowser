@@ -506,7 +506,15 @@ export function createRPCHandler(): RPCHandler & {
       mode: s.bridge ? 'bridge' : s.isCDP ? 'cdp' : s.appBundle ? 'hidden' : s.cloud ? 'cloud' : 'headless',
       ...(s.appBundle ? { appBundle: s.appBundle, pid: s.browserPid } : {}),
       // --cloud: which 极云浏览器 session this is (what `xbrowser cloud release` takes)
-      ...(s.cloud ? { cloud: { id: s.cloud.id, machinePort: s.cloud.machinePort, manager: s.cloud.manager } } : {}),
+      ...(s.cloud ? {
+        cloud: {
+          id: s.cloud.id,
+          machinePort: s.cloud.machinePort,
+          manager: s.cloud.manager,
+          // what became of the logins named in `cloud.login` (counts and reasons)
+          ...(s.cloudLogins && s.cloudLogins.length > 0 ? { logins: s.cloudLogins } : {}),
+        },
+      } : {}),
     }));
   }
 

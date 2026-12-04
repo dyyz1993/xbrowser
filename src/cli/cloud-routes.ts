@@ -8,6 +8,7 @@ import {
   type CloudConfig,
 } from '../cloud/manager.js';
 import type { CloudSessionRecord } from '../cloud/types.js';
+import { fetchSiteCookies, loadLoginState, resolveCloudLoginDomains, resolveCloudProxy } from '../cloud/login-sync.js';
 import { releaseOrphanedCloudSessions } from '../cloud/lifecycle.js';
 import { readCloudRegistry } from '../cloud/registry.js';
 
@@ -19,6 +20,10 @@ const USAGE = [
   '  sessions [--all]    Live sessions on the account (with --all: recent ones too)',
   '  release <id>        Release one session by its id',
   '  gc                  Release the sessions xbrowser registered whose owner process is gone',
+  '  login               For each site in cloud.login: can Chrome be read for it now, is a copy kept, which proxy',
+  '',
+  'Logins: `xbrowser config set cloud.login github.com,juejin.cn` carries those sites\' logins from your Chrome',
+  '        into every cloud session (read through the chrome-bridge channel; nothing is configured = nothing is read).',
   '',
   'Credentials: XBROWSER_CLOUD_API_KEY, or the notes file (XBROWSER_CLOUD_KEY_FILE / cloud.keyFile).',
   'Manager: XBROWSER_CLOUD_MANAGER, or cloud.manager in ~/.xbrowser/config.json.',
@@ -55,9 +60,46 @@ export async function handleCloud(
     process.exitCode = 1;
   };
 
-  if (sub !== 'status' && sub !== 'sessions' && sub !== 'release' && sub !== 'gc') {
+  if (sub !== 'status' && sub !== 'sessions' && sub !== 'release' && sub !== 'gc' && sub !== 'login') {
     process.stdout.write(USAGE + '\n');
     process.exitCode = 1;
+    return;
+  }
+
+  if (sub === 'login') {
+    // Nothing here needs the manager: the sites and the route come from the config, Chrome from the bridge
+    try {
+      const proxy = resolveCloudProxy() ?? null;
+      const sites = [];
+      for (const domain of resolveCloudLoginDomains()) {
+        let chrome: { cookies: number } | { error: string };
+        try {
+          chrome = { cookies: (await fetchSiteCookies(domain, { attempts: 2, timeoutMs: 3000 })).length };
+        } catch (err) {
+          chrome = { error: errorText(err) };
+        }
+        const copy = loadLoginState(domain, { ttlMs: Number.POSITIVE_INFINITY });
+        sites.push({
+          domain,
+          chrome,
+          keptCopy: copy ? { cookies: copy.cookies.length, savedAt: copy.savedAt, ageSec: Math.max(0, Math.round(copy.ageMs / 1000)) } : null,
+        });
+      }
+      outputEnvelope(
+        {
+          success: true,
+          data: {
+            /** The route cloud browsers take; a carried login only survives where the site sees the same exit as the Chrome */
+          proxy,
+          sites,
+          },
+        },
+        { command },
+        mode,
+      );
+    } catch (err) {
+      fail(errorText(err));
+    }
     return;
   }
 
@@ -124,6 +166,10 @@ export async function handleCloud(
           liveSessions: live.length,
           /** Sessions this machine's xbrowser has registered (what `cloud gc` looks after) */
           registeredHere: readCloudRegistry().length,
+          /** The sites whose logins every cloud session is given (`cloud.login`) */
+          logins: resolveCloudLoginDomains(),
+          /** The route every cloud browser takes (`cloud.proxy`); null = direct */
+          proxy: resolveCloudProxy() ?? null,
           sessions: live.map(brief),
         },
       },

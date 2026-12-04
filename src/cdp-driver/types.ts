@@ -471,6 +471,8 @@ export interface XBLaunchOptions {
   hidden?: boolean;
   /** The browser is a 极云浏览器 session on the NAS: created over REST, driven over CDP; nothing is launched locally */
   cloud?: boolean;
+  /** What the 极云浏览器 manager is asked for on behalf of a `cloud` launch (proxy, viewport…) */
+  cloudOptions?: import('../cloud/types.js').CloudCreateOptions;
   /** S194: stealth 配置（UA-CH 档案等）——launch 级注入，所有 context/page 继承 */
   stealthConfig?: Partial<import('./stealth.js').StealthConfig>;
   executablePath?: string;

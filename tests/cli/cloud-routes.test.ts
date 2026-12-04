@@ -12,6 +12,10 @@ const {
   mockReleaseCloudSession,
   mockReleaseOrphanedCloudSessions,
   mockReadCloudRegistry,
+  mockResolveCloudLoginDomains,
+  mockResolveCloudProxy,
+  mockFetchSiteCookies,
+  mockLoadLoginState,
 } = vi.hoisted(() => ({
   mockOutputEnvelope: vi.fn(),
   mockResolveCloudConfig: vi.fn(),
@@ -20,6 +24,10 @@ const {
   mockReleaseCloudSession: vi.fn(),
   mockReleaseOrphanedCloudSessions: vi.fn(),
   mockReadCloudRegistry: vi.fn(),
+  mockResolveCloudLoginDomains: vi.fn((): string[] => []),
+  mockResolveCloudProxy: vi.fn((): string | undefined => undefined),
+  mockFetchSiteCookies: vi.fn(),
+  mockLoadLoginState: vi.fn(),
 }));
 
 vi.mock('../../src/cli/output.js', () => ({ outputEnvelope: mockOutputEnvelope }));
@@ -32,6 +40,12 @@ vi.mock('../../src/cloud/manager.js', () => ({
 }));
 vi.mock('../../src/cloud/lifecycle.js', () => ({ releaseOrphanedCloudSessions: mockReleaseOrphanedCloudSessions }));
 vi.mock('../../src/cloud/registry.js', () => ({ readCloudRegistry: mockReadCloudRegistry }));
+vi.mock('../../src/cloud/login-sync.js', () => ({
+  resolveCloudLoginDomains: mockResolveCloudLoginDomains,
+  resolveCloudProxy: mockResolveCloudProxy,
+  fetchSiteCookies: mockFetchSiteCookies,
+  loadLoginState: mockLoadLoginState,
+}));
 
 import { handleCloud } from '../../src/cli/cloud-routes.js';
 
@@ -48,6 +62,9 @@ describe('xbrowser cloud', () => {
     mockCloudAccountInfo.mockResolvedValue({ id: 103, username: 'agent-cloud', credits: 9999964 });
     mockListCloudSessions.mockResolvedValue([LIVE, OLD]);
     mockReadCloudRegistry.mockReturnValue([]);
+    mockResolveCloudLoginDomains.mockReturnValue([]);
+    mockResolveCloudProxy.mockReturnValue(undefined);
+    mockLoadLoginState.mockReturnValue(undefined);
   });
 
   const lastEnvelope = () => mockOutputEnvelope.mock.calls.at(-1) as unknown as [{ success: boolean; data: unknown; message?: string }, { command: string }, string];
@@ -64,9 +81,37 @@ describe('xbrowser cloud', () => {
         account: { id: 103, username: 'agent-cloud', credits: 9999964 },
         liveSessions: 1,
         registeredHere: 0,
+        logins: [],
+        proxy: null,
         sessions: [{ id: 'live-1', status: 'connected', machine: 'machine-2', startedAt: '2026-12-04T04:05:04.000Z', durationSec: 784, credits: 14 }],
       });
       expect(JSON.stringify(mockOutputEnvelope.mock.calls)).not.toContain(KEY);
+    });
+
+    it('names the sites whose logins every cloud session is given', async () => {
+      mockResolveCloudLoginDomains.mockReturnValue(['github.com', 'juejin.cn']);
+
+      await handleCloud(['status'], {}, 'json');
+
+      expect((lastEnvelope()[0].data as { logins: string[] }).logins).toEqual(['github.com', 'juejin.cn']);
+    });
+
+    it('names the route cloud browsers take', async () => {
+      mockResolveCloudProxy.mockReturnValue('http://192.0.2.4:7890');
+
+      await handleCloud(['status'], {}, 'json');
+
+      expect((lastEnvelope()[0].data as { proxy: string | null }).proxy).toBe('http://192.0.2.4:7890');
+    });
+
+    it('refuses a proxy that is not a URL instead of quietly going direct', async () => {
+      mockResolveCloudProxy.mockImplementation(() => { throw new Error('cloud.proxy is not a URL: 192.0.2.4:7890'); });
+
+      await handleCloud(['status'], {}, 'json');
+
+      expect(lastEnvelope()[0].success).toBe(false);
+      expect(lastEnvelope()[0].message).toContain('cloud.proxy is not a URL');
+      expect(process.exitCode).toBe(1);
     });
 
     it('fails with the manager message when it cannot be reached', async () => {
@@ -87,6 +132,42 @@ describe('xbrowser cloud', () => {
 
       expect(lastEnvelope()[0]).toMatchObject({ success: false, message: expect.stringContaining('XBROWSER_CLOUD_API_KEY') });
       expect(mockCloudAccountInfo).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('login', () => {
+    it('says for each site whether Chrome can be read now and whether a copy is kept — counts only', async () => {
+      mockResolveCloudLoginDomains.mockReturnValue(['github.com', 'juejin.cn']);
+      mockResolveCloudProxy.mockReturnValue('http://192.0.2.4:7890');
+      mockFetchSiteCookies.mockImplementation(async (domain: string) => {
+        if (domain === 'juejin.cn') throw new Error('no extension connected');
+        return [{ domain: '.github.com', name: 'user_session', value: 's3cret' }];
+      });
+      mockLoadLoginState.mockImplementation((domain: string) => (domain === 'juejin.cn'
+        ? { cookies: [{ domain: '.juejin.cn', name: 'sid', value: 'x' }], savedAt: '2026-12-04T06:00:00.000Z', ageMs: 2 * 60 * 60 * 1000 }
+        : undefined));
+
+      await handleCloud(['login'], {}, 'json');
+
+      const [result, meta] = lastEnvelope();
+      expect(meta).toEqual({ command: 'cloud login' });
+      expect(result.data).toEqual({
+        proxy: 'http://192.0.2.4:7890',
+        sites: [
+          { domain: 'github.com', chrome: { cookies: 1 }, keptCopy: null },
+          { domain: 'juejin.cn', chrome: { error: 'no extension connected' }, keptCopy: { cookies: 1, savedAt: '2026-12-04T06:00:00.000Z', ageSec: 7200 } },
+        ],
+      });
+      expect(JSON.stringify(mockOutputEnvelope.mock.calls)).not.toContain('s3cret');
+    });
+
+    it('needs no manager: an account that cannot be reached does not stop it', async () => {
+      mockResolveCloudConfig.mockImplementation(() => { throw new Error('No 极云浏览器 manager configured'); });
+      mockResolveCloudLoginDomains.mockReturnValue([]);
+
+      await handleCloud(['login'], {}, 'json');
+
+      expect(lastEnvelope()[0]).toMatchObject({ success: true, data: { proxy: null, sites: [] } });
     });
   });
 
