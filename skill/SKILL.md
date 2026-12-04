@@ -183,8 +183,11 @@ xbrowser chrome-bridge revive   # ③ 服务在但 clients=0 → 唤醒扩展 SW
 xbrowser chrome-bridge task open --name <task> --url <url>  # 新建受控 tab（后台采集/发布任务首选，可 finish 清理）
 xbrowser chrome-bridge attach --task "描述"                  # 接管用户当前 tab（需要用户看得见的操作）
 xbrowser chrome-bridge exec --cmd evaluate --args '{...}' --tab-id <id>  # 在被接管 tab 上执行
+xbrowser chrome-bridge exec --cmd click --args '{"selector":"#btn","tabId":<id>}'   # 受信任点击（server 编排：定位 + 检查 → trustedClick）
 xbrowser chrome-bridge finish                               # 收尾：自建 tab 关闭，用户 tab 脱组保留
 ```
+
+`exec --cmd click` 是真实鼠标点击（isTrusted=true，#445 第 1 条）：server 先用一条不含 click 的 evaluate 定位并检查目标（找不到 / 在 iframe 里 / 不可见 / 被遮挡 → 报原因，不点），再 `trustedClick {x, y}`；disabled 控件不点（回 `skipped: 'disabled'`）。`exec --cmd evaluate` 里手写的 `el.click()` 仍只有「拒绝 + 替代指引」。
 
 任务分组的标题是 `任务名 · 状态`，用户在浏览器标签栏一眼能看到 agent 此刻在做什么：
 
@@ -223,7 +226,7 @@ xbrowser chrome-bridge exec --cmd setFiles --args '{"tabId":123,"selector":"inpu
 - 上传前先探站点规则（可选）：对uploader组件用假 File 调 `uploader.$props.beforeUpload(f)`——例如京东云上传口只收 JPG，PNG 被**静默移除、不发请求**，先探规则省得白传。
 - 上传入口常要真实点击触发按钮打开弹窗——那一步仍受「页面可见」约束（见上），`setFiles` 本身不受。
 
-守卫与改写的边界：bridge 通道对危险命令**只有「拒绝 + 替代指引」，没有改写**（HTTP→扩展→chrome.debugger 之间没有 CDP 流代理）；把 `insertText` 展开成带节奏键盘事件流等 transform 能力需要 `XBROWSER_HUMANIZE_CDP=on`（主通道选装，bridge 不受它影响）。
+守卫与改写的边界：bridge 通道对危险命令**只有「拒绝 + 替代指引」，没有 CDP 流级的改写**（HTTP→扩展→chrome.debugger 之间没有 CDP 流代理）；把 `insertText` 展开成带节奏键盘事件流等 transform 能力需要 `XBROWSER_HUMANIZE_CDP=on`（主通道选装，bridge 不受它影响）。唯一例外是受信任点击改造：`--session <name> --bridge` 会话里 `page.evaluate` 的整段代码恰好一次 click 时，客户端不发明文，直接「一条不含 click 的 evaluate 定位 + 检查 → `trustedClick`」（与主通道同一份形状提取，见下「CDP Pitfalls」）。
 
 ### Environment Variables
 
@@ -237,6 +240,7 @@ xbrowser chrome-bridge exec --cmd setFiles --args '{"tabId":123,"selector":"inpu
 | `XBROWSER_CLOUD_KEY_FILE` | Notes file holding `X-API-Key` for the cloud browser (default `~/.agents/private/playwright-manager/agent-cloud.md`) | |
 | `XBROWSER_CLOUD_MANAGER` | Cloud browser manager base URL; otherwise `cloud.manager` in `~/.xbrowser/config.json` (`xbrowser config set cloud.manager <url>`). No built-in default | |
 | `XBROWSER_CDP` | Default CDP endpoint (overridden by `--cdp`) | `export XBROWSER_CDP=http://localhost:9221` |
+| `XBROWSER_TRUSTED_CLICK_CONVERSION` | `off` stops turning a lone `el.click()` in `page.evaluate` / `eval` into a real mouse click (the guard then simply rejects it again). Default on | `export XBROWSER_TRUSTED_CLICK_CONVERSION=off` |
 
 ### Command Chains
 
@@ -309,7 +313,7 @@ See [references/command-reference.md](references/command-reference.md) for full 
 | Closing browser | `browser.close()` | Handler auto-disconnects |
 | Selectors | `:has-text("xxx")` | class / id / data-testid |
 | File upload (CDP mode) | `el.click()` / click file input | `page.mouse.click(trigger)` + `page.setInputFiles`；bridge 通道用 `setFiles`（`DOM.setFileInputFiles`） |
-| Synthetic events (CDP Firewall) | `el.click()` in `page.evaluate` | `page.mouse.click(x, y)` (`isTrusted=true`)；React/Vue 页面直接用 `smart-click` / `smart-type` |
+| Synthetic events (CDP Firewall) | several clicks / other code around a click / `dispatchEvent(new InputEvent(...))` in `page.evaluate` | rejected with the alternative (`page.mouse.click(x, y)`, `smart-click` / `smart-type`). A **lone** `el.click()` / `el?.click()` / `dispatchEvent(new MouseEvent('click'))` — the whole code, nothing else — is auto-converted into a real mouse click and reported as an info tip (`trusted click on button#ok at (431, 218)`); `XBROWSER_TRUSTED_CLICK_CONVERSION=off` restores the block |
 | Framework page click/type 无反应 | 手搓 fiber 上溯 / `__reactProps$` / 合成事件 | `smart-click` / `smart-type`（先探测框架再走策略阶梯，每次降级带原因） |
 
 ### Smart Interaction（框架页面点击/输入）

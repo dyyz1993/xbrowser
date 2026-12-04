@@ -21,6 +21,7 @@ import {
   saveSessionDiskMeta,
 } from '../browser.js';
 import { executeCommand, executeChain } from '../executor.js';
+import { takeTrustedClickNotes } from '../cdp-interceptor/trusted-click.js';
 import { version as daemonVersion, buildId as daemonBuildId } from '../version.js';
 
 /** daemon 进程启动时刻（模块加载即 daemon 生命周期起点，供 ping/诊断上报） */
@@ -72,6 +73,20 @@ const replayResumeResolvers = new Map<string, () => void>();
  * right click holds one right click instead of a `contextmenu` plus a
  * button-less `cdp-click` that would replay as a left click.
  */
+/**
+ * Notes the page recorded while a plugin handler ran — a lone synthetic click that the guard
+ * turned into a real mouse click — become info tips on the handler's result. Plugin handlers
+ * in the daemon are invoked directly (not through executeCommand), so the executor's own
+ * flushing would miss them; this is the same drain, at the one other place results are produced.
+ */
+function appendTrustedClickTips(result: unknown, page: unknown): void {
+  const notes = takeTrustedClickNotes(page);
+  if (notes.length === 0 || !result || typeof result !== 'object') return;
+  const record = result as { tips?: unknown };
+  const existing = Array.isArray(record.tips) ? (record.tips as Array<string | Tip>) : [];
+  record.tips = normalizeTips([...existing, ...notes.map((note) => tip.info(note))]);
+}
+
 export function describeCliCommandForRecording(command: string, params: Record<string, unknown>): { type: string; selector?: string; value?: string } | undefined {
   const COMMAND_ACTION_MAP: Record<string, string> = {
     goto: 'goto',
@@ -335,6 +350,7 @@ export function createRPCHandler(): RPCHandler & {
     let finishedOk = false;
     try {
       const result = await cmdEntry.handler(cmdParams, ctx as unknown as CommandContext);
+      appendTrustedClickTips(result, session?.page);
       if (humanWaitRequested) {
         const reason = humanWaitReason || '需要人工协助';
         finishedNeedsHuman = reason;
@@ -386,6 +402,7 @@ export function createRPCHandler(): RPCHandler & {
       if (recovery.recovered) {
         try {
           const retryResult = await cmdEntry.handler(cmdParams, ctx as unknown as CommandContext);
+          appendTrustedClickTips(retryResult, session?.page);
           finishedNeedsHuman = extractNeedsHumanReason(retryResult);
           finishedOk = !finishedNeedsHuman && (retryResult as { success?: boolean } | null)?.success !== false;
           return retryResult;

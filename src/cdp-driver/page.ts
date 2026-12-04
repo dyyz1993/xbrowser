@@ -78,6 +78,8 @@ export class XBPageImpl implements XBPage {
   private readonly domQueryService: DomQueryService;
   private readonly runtimeEvaluationService: RuntimeEvaluationService;
   private readonly frameInputService: FrameInputService;
+  /** notes left by trusted-click conversions; the executor drains them after each command */
+  private readonly _trustedClickNotes: string[] = [];
 
   // Network tracking for waitForLoadState('networkidle')
   private inflightRequests = new Set<string>();
@@ -98,7 +100,9 @@ export class XBPageImpl implements XBPage {
     this._contextImpl = context;
     this._browserImpl = browser;
 
-    this.mouse = new XBMouseImpl(conn, sessionId);
+    // the concrete mouse: trusted-click conversions read where the pointer landed (x / y)
+    const mouse = new XBMouseImpl(conn, sessionId);
+    this.mouse = mouse;
     this.keyboard = new XBKeyboardImpl(conn, sessionId);
     this.mediaService = new MediaService({
       conn,
@@ -143,6 +147,8 @@ export class XBPageImpl implements XBPage {
       sessionId,
       isClosed: () => this._closed,
       url: () => this.url(),
+      mouse,
+      onTrustedClickNote: (note) => { this._trustedClickNotes.push(note); },
     });
     this.frameInputService = new FrameInputService({
       conn,
@@ -987,6 +993,11 @@ export class XBPageImpl implements XBPage {
   /** Send a CDP command scoped to this page's session */
   async _cdpSend<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> {
     return this.conn.send<T>(method, params, this.sessionId);
+  }
+
+  /** Notes left by trusted-click conversions since the last call (drained by the executor). */
+  takeTrustedClickNotes(): string[] {
+    return this._trustedClickNotes.splice(0);
   }
 
   setBeforeUnloadBehavior(mode: 'accept' | 'dismiss'): void {

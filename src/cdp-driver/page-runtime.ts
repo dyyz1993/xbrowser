@@ -1,4 +1,15 @@
-import type { CDPConnection } from './connection.js';
+import { CDPGuardError, type CDPConnection } from './connection.js';
+import type { XBMouse } from './types.js';
+import {
+  extractLoneClick,
+  parseTrustedClickPrepare,
+  trustedClickConversionEnabled,
+  trustedClickNote,
+  trustedClickPrepareDeclaration,
+  trustedClickRefusal,
+  trustedClickSkippedNote,
+  type LoneClick,
+} from '../cdp-interceptor/trusted-click.js';
 
 /** Page.getFrameTree 节点（递归） */
 export interface FrameNode {
@@ -10,12 +21,37 @@ export interface XBElementHandleLike {
   asElement(): { boundingBox(): Promise<{ x: number; y: number; width: number; height: number } | null> } | null;
 }
 
+interface RemoteObject {
+  type: string;
+  subtype?: string;
+  value?: unknown;
+  objectId?: string;
+}
+
+interface EvaluateReply {
+  result?: RemoteObject;
+  exceptionDetails?: {
+    text: string;
+    exception?: { description?: string; value?: string };
+  };
+}
+
+function exceptionText(details: NonNullable<EvaluateReply['exceptionDetails']>): string {
+  return details.exception?.description ?? details.exception?.value ?? details.text;
+}
+
 export class RuntimeEvaluationService {
   constructor(private readonly options: {
     conn: CDPConnection;
     sessionId: string;
     isClosed(): boolean;
     url(): string;
+    /** the page's mouse — a converted click is dispatched exactly like XBLocatorImpl.click does;
+     *  x / y are where the pointer ended up (the stealth landing offset is inside the element).
+     *  Without a mouse there is nothing to convert with: the guard's error is rethrown as is. */
+    mouse?: { click: XBMouse['click']; readonly x: number; readonly y: number };
+    /** called with a short note whenever a synthetic click ran as a trusted one */
+    onTrustedClickNote?: (note: string) => void;
   }) {}
 
   async title(): Promise<string> {
@@ -57,26 +93,100 @@ export class RuntimeEvaluationService {
       expression = `(()=>{const __fn=(${fn.toString()});return __fn(${argStr});})()`;
     }
 
-    const result = await this.options.conn.send<{
-      result?: { type: string; value?: unknown; description?: string; subtype?: string };
-      exceptionDetails?: {
-        text: string;
-        exception?: { description?: string; value?: string };
-      };
-    }>('Runtime.evaluate', {
-      expression,
-      returnByValue: true,
-      awaitPromise: true,
-    }, this.options.sessionId);
+    let result: EvaluateReply;
+    try {
+      result = await this.options.conn.send<EvaluateReply>('Runtime.evaluate', {
+        expression,
+        returnByValue: true,
+        awaitPromise: true,
+      }, this.options.sessionId);
+    } catch (err) {
+      // The CDP Guard blocked it. When the whole code is exactly one synthetic click, it has a
+      // trusted equivalent — run that instead (default on; XBROWSER_TRUSTED_CLICK_CONVERSION=off
+      // restores the plain block). Every other blocked shape is rethrown untouched.
+      if (err instanceof CDPGuardError && err.ruleId === 'event-simulation' && trustedClickConversionEnabled()) {
+        const lone = extractLoneClick(expression);
+        if (lone) return (await this.trustedClick(lone, err)) as R;
+      }
+      throw err;
+    }
 
     if (result.exceptionDetails) {
-      const detail = result.exceptionDetails.exception?.description
-        ?? result.exceptionDetails.exception?.value
-        ?? result.exceptionDetails.text;
-      throw new Error(`${detail}`);
+      throw new Error(exceptionText(result.exceptionDetails));
     }
 
     return result.result?.value as R;
+  }
+
+  /**
+   * Trusted-click conversion (see src/cdp-interceptor/trusted-click.ts). The guard has already
+   * refused the synthetic click (`guard`); this finds the same target in the same wrapper,
+   * checks that a real mouse click can land on it, and dispatches it with the page mouse.
+   *
+   *   ① Runtime.evaluate (returnByValue:false) — the code with the click call replaced by its
+   *      target: same function wrapper, same arguments, so closures and args still work
+   *   ② Runtime.callFunctionOn — in the page: not an Element / another document (iframe) /
+   *      no box / covered → refuse; otherwise scroll to centre and report the centre
+   *   ③ page.mouse.click — the same stealth mouse click XBLocatorImpl.click uses
+   *
+   * Returns what `.click()` returns (undefined). A refusal throws the guard's own text plus
+   * the specific reason, so the caller gets an actionable failure instead of a wrong click.
+   */
+  private async trustedClick(lone: LoneClick, guard: CDPGuardError): Promise<unknown> {
+    const { conn, sessionId } = this.options;
+    const mouse = this.options.mouse;
+    if (!mouse) throw guard;
+    const note = (text: string): void => { this.options.onTrustedClickNote?.(text); };
+
+    // ① the target, as a remote object handle
+    const handle = await conn.send<EvaluateReply>('Runtime.evaluate', {
+      expression: lone.receiverExpression,
+      returnByValue: false,
+    }, sessionId);
+    if (handle.exceptionDetails) {
+      // the receiver itself threw — exactly what a normal evaluate would report
+      throw new Error(exceptionText(handle.exceptionDetails));
+    }
+    const remote = handle.result;
+    if (!remote?.objectId) {
+      const kind = remote?.type === 'undefined' || remote?.subtype === 'undefined' ? 'undefined'
+        : remote?.subtype === 'null' ? 'null'
+        : remote?.type ?? 'unknown';
+      if (lone.optional && (kind === 'null' || kind === 'undefined')) {
+        note(trustedClickSkippedNote('nullish'));
+        return undefined; // `x?.click()` with a nullish x: nothing happens, nothing is an error
+      }
+      throw trustedClickRefusal(guard, { ok: false, reason: 'not-an-element', kind });
+    }
+
+    // ② checks in the page
+    const check = await conn.send<EvaluateReply>('Runtime.callFunctionOn', {
+      objectId: remote.objectId,
+      functionDeclaration: trustedClickPrepareDeclaration(),
+      returnByValue: true,
+    }, sessionId);
+    if (check.exceptionDetails) {
+      throw new Error(`CallFunctionOn error: ${exceptionText(check.exceptionDetails)}`);
+    }
+    const prepared = parseTrustedClickPrepare(check.result?.value);
+    if (!prepared.ok) throw trustedClickRefusal(guard, prepared);
+
+    if (prepared.disabled) {
+      // `.click()` is a no-op on disabled controls — so is the conversion
+      note(trustedClickSkippedNote('disabled', prepared));
+      return undefined;
+    }
+
+    // ③ the real click, exactly like XBLocatorImpl.click
+    await mouse.click(prepared.x, prepared.y, {
+      stealth: true,
+      elementWidth: prepared.width,
+      elementHeight: prepared.height,
+      button: 'left',
+      clickCount: 1,
+    });
+    note(trustedClickNote(prepared, mouse.x, mouse.y, lone.viaDispatchEvent ? 'dispatch' : 'click'));
+    return undefined;
   }
 
   /**

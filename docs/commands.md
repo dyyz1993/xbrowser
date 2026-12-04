@@ -476,6 +476,8 @@ xbrowser eval "window.scrollY"
 xbrowser eval --frame captcha.gtimg.com "document.querySelector('.tc-success').style.display"
 ```
 
+**Synthetic clicks:** an expression that is exactly one click — `document.querySelector('#ok').click()`, `el?.click()`, `el.dispatchEvent(new MouseEvent('click', { bubbles: true }))`, also as a function argument to `page.evaluate` — is not run as synthetic JavaScript (`isTrusted=false`, which the CDP Guard rejects). xbrowser scrolls the target into view and performs a real mouse click on it instead, the command returns `undefined` and carries an info tip naming what was clicked (`trusted click on button#ok at (431, 218)`). When a real click cannot land — the target is not an element, lives in an iframe, has no visible box or is covered — the command fails with the `[CDP-Guard]` text plus that reason. Every other synthetic event (two clicks, other code around the click, `dispatchEvent(new InputEvent(...))`, a click on `input[type=file]`) is still rejected with the alternative to use. `XBROWSER_TRUSTED_CLICK_CONVERSION=off` restores the plain rejection everywhere.
+
 ## Storage Commands
 
 ### getCookies

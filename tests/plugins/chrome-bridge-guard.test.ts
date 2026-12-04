@@ -28,13 +28,25 @@ describe('chrome-bridge guard (铁律：所有插件必须经过守卫)', () => 
     delete process.env.XBROWSER_CDP_GUARD;
   });
 
-  it('click 命令恒拒（扩展 click = el.click() 合成事件）并给出替代用法', async () => {
+  it('click 是 server 侧编排的受信任命令：引擎在线时放行（不再把合成 click 转发给扩展）', async () => {
+    setGuardEngineForTests(fakeEngine(null));
+    const r = await checkBridgeCommand('click', { selector: '#btn' });
+    expect(r.blocked).toBe(false);
+    expect(r.message).toBeUndefined();
+    // 引擎对 click 本身不做判定——编排内部的 evaluate / trustedClick 才逐条过守卫
+    const engine = fakeEngine({ action: 'block', reason: 'x', ruleId: 'r' });
+    setGuardEngineForTests(engine);
+    expect((await checkBridgeCommand('click', { selector: '#btn' })).blocked).toBe(false);
+    expect(engine.evaluate).not.toHaveBeenCalled();
+  });
+
+  it('click 在引擎不可用时熔断（宁关不裸奔）：没有守卫就不做受信任点击', async () => {
+    setGuardEngineForTests(null);
     const r = await checkBridgeCommand('click', { selector: '#btn' });
     expect(r.blocked).toBe(true);
-    expect(r.ruleId).toBe('event-simulation');
+    expect(r.ruleId).toBe('guard-unavailable');
     expect(r.message).toContain('[CDP-Guard]');
-    expect(r.message).toContain('替代');
-    expect(r.message).toContain('Input.dispatchMouseEvent');
+    expect(r.message).toContain('XBROWSER_DIST_INDEX');
   });
 
   it('cdp 命令命中规则引擎 block 决策时拒绝并透传 reason+suggestion', async () => {

@@ -3,6 +3,7 @@ import { ok, normalizeTips } from '@dyyz1993/xcli-core';
 import type { BrowserCommandContext } from '../context.js';
 import { registerCommand } from './command-registry.js';
 import { createRuleEngine } from '../cdp-interceptor/rules-engine.js';
+import { loneClickUnderGuard } from '../cdp-interceptor/trusted-click.js';
 
 export const evaluateCommand = registerCommand({
   name: 'eval',
@@ -39,7 +40,9 @@ export const evaluateCommand = registerCommand({
       ? await ctx.page.evaluateInFrame(frame, expression)
       : await ctx.page.evaluate(expression);
     const response = ok({ result });
-    if (decision && decision.severity === 'danger') {
+    // A lone click the driver runs as a trusted click is not a blocked command: the executor
+    // reports the conversion itself (or the driver throws the refusal), so no "替代" tip here.
+    if (decision && decision.severity === 'danger' && !loneClickUnderGuard(decision, expression)) {
       // Only show fix suggestion as tip (the full warning is verbose for batch execution)
       response.tips = normalizeTips([`${decision.suggestion}`]);
     }

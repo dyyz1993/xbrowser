@@ -28,6 +28,7 @@ import { normalizeKebabParams } from './utils/kebab-params.js';
 import { loadHooks } from './hooks/loader.js';
 import { classifyFailure } from './fail-codes.js';
 import { recordMistake } from './lib/mistake-ledger.js';
+import { takeTrustedClickNotes } from './cdp-interceptor/trusted-click.js';
 import {
   errorResult,
   guardCheck,
@@ -416,6 +417,12 @@ export async function executeCommand(
       }
     }
 
+    // Notes the page recorded while the command ran — a lone synthetic click that the guard
+    // turned into a real mouse click. The one place they become tips: built-in commands and
+    // plugin handlers both come through here. Drained from the page the handler used (with
+    // --tab that is not session.page), so they attach to this command only.
+    const conversionTips = takeTrustedClickNotes(ctx.page ?? session?.page).map((note) => tip.info(note));
+
     if (isCommandResult(raw)) {
       let snapshotHint: string | undefined;
       if (session && NAVIGATION_COMMANDS.has(commandName) && !snapshotHintShown.has(session)) {
@@ -429,6 +436,7 @@ export async function executeCommand(
       const merged: Tip[] = [
         ...(raw.tips || []),
         ...(loginWarning ? [loginWarning] : []),
+        ...conversionTips,
         ...normalizeTips(smartTips),
         ...(snapshotHint ? normalizeTips([snapshotHint]) : []),
         ...refTips,
@@ -461,17 +469,17 @@ export async function executeCommand(
         error: { code: fc.code, level: fc.level }, ...(hookOutputs ? { hookOutputs } : {}) };
     }
 
-    const smartTipNormalized = normalizeTips(smartTips);
+    const resultTips = [...normalizeTips(smartTips), ...conversionTips];
     recordArchive(session?.id, sessionName, {
       step: 0,
       command: commandName,
       params,
-      result: { success: true, data: raw, tips: tipsToMessages(smartTipNormalized) },
+      result: { success: true, data: raw, tips: tipsToMessages(resultTips) },
       toolCalls: [],
       duration: duration,
       timestamp: start,
     });
-    return { ...ok(raw, smartTipNormalized), duration, ...(hookOutputs ? { hookOutputs } : {}) };
+    return { ...ok(raw, resultTips), duration, ...(hookOutputs ? { hookOutputs } : {}) };
   } catch (err) {
     const end = Date.now();
     const duration = end - start;
@@ -482,6 +490,8 @@ export async function executeCommand(
       message: errorMessage,
       context: { sessionName, params },
     });
+    // a failed command does not carry conversion notes — and must not leave them for the next one
+    takeTrustedClickNotes(ctx.page ?? session?.page);
 
     // Attempt recovery if enabled (XBROWSER_RECOVERY=true).
     // Guard against infinite recursion: only attempt recovery once per

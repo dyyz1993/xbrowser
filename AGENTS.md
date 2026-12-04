@@ -1388,11 +1388,28 @@ xbrowser smart-click --selector '#agree' --frame captcha.example.com   # OOPIF�
 提示的可信管线（`page.mouse` / trusted fill / `page.setInputFiles`）。测试
 或观测流量必须显式加 `/* @xb-probe */` 才能跳过拦截。
 
+**唯一的例外——整段代码恰好一次 click（2026-12-05，默认开）：**`page.evaluate`（`xbrowser eval`、
+插件 handler 都算）收到的代码**整个**只是 `RECEIVER.click()` / `RECEIVER?.click()` /
+`RECEIVER.dispatchEvent(new MouseEvent('click', …))`——RECEIVER 是纯「成员访问 / 调用」链
+（`document.querySelector('#ok')`、`a?.closest('form')`、带实参的箭头函数都行），前后没有别的语句、
+运算符、注释——时不再拦，而是**改造成真实鼠标点击**：同一个外壳里求值目标 → 页内检查（不是元素 /
+在 iframe 里 / 不可见 / 被遮挡 → 抛 `[CDP-Guard]` 原文 + 具体原因）→ `page.mouse.click`（与
+`XBLocatorImpl.click` 同款 stealth 鼠标），返回 `undefined`，命令结果带一条 info tip
+（`trusted click on button#ok at (431, 218)`，只有 tag/id/坐标）。实现 `src/cdp-interceptor/trusted-click.ts`，
+主通道（`page-runtime.ts`）、bridge 会话（`bridge-session.ts`）、chrome-bridge server 的 `click` 命令
+三处同源。`XBROWSER_TRUSTED_CLICK_CONVERSION=off` 恢复纯拦截；`XBROWSER_CDP_GUARD=off` 时不改造
+（没有守卫就没有改造）；带 `/* @xb-probe */` 的表达式也不改造；file input 优先级不变（永不改造）；
+`?.click()` 目标为空、控件 disabled 时与 `.click()` 语义一致——什么都不做，笔记里说明。其余形状
+（两次 click、click 之外还有代码、别的事件类型）照旧拦截、文案不变。
+
 **铁律（2026-10-22 用户定，重犯高发）：所有插件、所有通道的自动化输入必须经过 CDP Guard。**
 chrome-bridge 通道（HTTP 9347 `/exec` → 扩展 → chrome.debugger）同样过同一套
 规则引擎（`.xcli/plugins/chrome-bridge/guard.mjs`）：`cdp`/`evaluate` 命令展开成
-CDP 形态喂引擎，扩展侧 `click`（= `el.click()` 合成）恒拒；引擎不可用时危险
-命令熔断（宁关不裸奔）。新增任何通往浏览器的通道时，**必须**在入口挂
+CDP 形态喂引擎；`click` 命令（2026-12-05 起，#445 第 1 条）不再转发给扩展——扩展那个执行器是
+content-script 的 `el.click()` 合成（isTrusted=false）——而是由 `server.mjs` 编排成受信任点击：
+`evaluate` 定位 + 检查（同源页内脚本）→ `trustedClick {x, y}`，两条内部命令逐条过
+`checkBridgeCommand`，回 `{ trusted: true, selector, x, y }`，合成执行器从此不可达；
+引擎不可用时危险命令熔断（宁关不裸奔），`click` 入口也要求引擎在线。新增任何通往浏览器的通道时，**必须**在入口挂
 `checkBridgeCommand` 同款守卫——没有守卫的通道就是裸奔通道。拦截必须把
 `[CDP-Guard] 原因 | 替代: 用法` 完整透传到 CLI/调用方（`message` 键进信封，
 不是 `error` 键——input-modes 曾错位吞提示）。
@@ -1443,13 +1460,18 @@ hello 上报 v 与仓库 manifest，不等即失败）。版本不 bump 时该�
 - 操作被静默拒绝
 - 弹警告：`⚠️ CDP Firewall: Event simulation detected: "el.click()"`
 
-**绝对不要**：
+**先分清两种情况**：
 ```typescript
-// ❌ 在 page.evaluate 里调用 el.click() — isTrusted=false
+// ⚠️ 整段代码恰好一次 click：不拦，驱动自动改成真实鼠标点击（isTrusted=true，见上文「唯一的例外」）。
+//    目标点不了（不是元素 / 在 iframe 里 / 不可见 / 被遮挡）才报 [CDP-Guard] 原文 + 原因。
 await page.evaluate(() => document.querySelector('button').click());
+await page.evaluate(() => document.querySelector('button')?.click());
+await page.evaluate((sel) => document.querySelector(sel).dispatchEvent(new MouseEvent('click', { bubbles: true })), '#ok');
 
-// ❌ Locator.click() 内部也是合成事件
-await page.locator('button').click();
+// ❌ 其余合成事件照旧被 CDP Guard 拒绝（isTrusted=false）——错误里的「替代」就是要用的写法
+await page.evaluate(() => { document.querySelector('#a').click(); document.querySelector('#b').click(); });
+await page.evaluate(() => el.dispatchEvent(new InputEvent('input', { bubbles: true })));
+await page.evaluate(() => document.querySelector('input[type=file]').click()); // → DOM.setFileInputFiles / setFiles
 ```
 
 **正确**：

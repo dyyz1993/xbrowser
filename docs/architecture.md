@@ -686,6 +686,16 @@ CDP Guard 的行为约定是：`danger` 级合成事件硬拦截并返回带替�
 `/* @xb-probe */` 的测试/观测表达式可以跳过拦截。禁止在生产代码中设置
 `XBROWSER_CDP_GUARD=off` 绕过闸门。
 
+唯一的例外是受信任点击改造（`src/cdp-interceptor/trusted-click.ts`，默认开）：
+`page.evaluate` 收到的整段代码恰好一次 click（`RECEIVER.click()` / `RECEIVER?.click()` /
+`RECEIVER.dispatchEvent(new MouseEvent('click', …))`，RECEIVER 是纯成员访问/调用链）时，
+守卫仍先判为 `event-simulation`，驱动据此不执行合成代码，而是在同一个外壳里求值目标、
+在页内检查（不是元素 / 在 iframe 里 / 不可见 / 被遮挡 → 抛守卫原文 + 原因），再用
+`page.mouse.click` 派发真实鼠标事件，并把结果记成一条 info tip。守卫关着（`off`）或
+`XBROWSER_TRUSTED_CLICK_CONVERSION=off` 时不改造；file input 规则优先级在前，永不改造；
+其余形状照旧硬拦截。chrome-bridge server 的 `click` 命令同样走这份页内脚本（经
+`dist/bridge-entry.js`），编排成 `evaluate` → `trustedClick`，两条内部命令逐条过守卫。
+
 可信输入还有一层可选的人性化改写：设置 `XBROWSER_HUMANIZE_CDP=on` 后，
 `Input.dispatchMouseEvent` 中超过 32px 的瞬移会被展开为带帧级延迟的
 贝塞尔轨迹；`Input.insertText` 会被展开成完整 `rawKeyDown → char → keyUp`

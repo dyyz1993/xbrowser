@@ -227,6 +227,13 @@ export interface XBPage {
   _cdpSend<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   _subscribe(event: string, handler: (params: unknown) => void): () => void;
 
+  /**
+   * Notes left by automatic guard conversions since the last call (a lone `el.click()` that ran
+   * as a trusted click). The executor drains them after each command and shows them as info tips.
+   * Optional: page implementations that never convert simply do not have it.
+   */
+  takeTrustedClickNotes?(): string[];
+
   // Lifecycle
   close(): Promise<void>;
   isClosed(): boolean;

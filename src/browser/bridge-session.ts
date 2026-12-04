@@ -42,6 +42,16 @@ import { registerSession } from './lifecycle.js';
 
 import { bridgeHttpBase } from './bridge-endpoint.js';
 export { bridgeHttpBase, DEFAULT_BRIDGE_HTTP } from './bridge-endpoint.js';
+import { createRuleEngine } from '../cdp-interceptor/rules-engine.js';
+import {
+  parseTrustedClickPrepare,
+  planTrustedClickConversion,
+  trustedClickNote,
+  trustedClickPrepareScript,
+  trustedClickRefusal,
+  trustedClickSkippedNote,
+  type TrustedClickPlan,
+} from '../cdp-interceptor/trusted-click.js';
 
 interface BridgeReply {
   ok?: boolean;
@@ -117,6 +127,8 @@ export class BridgePage implements XBPage {
   readonly mouse: XBMouse;
   readonly keyboard: XBKeyboard;
   private readonly ctxStub: BridgeContextStub;
+  /** notes left by trusted-click conversions; the executor drains them after each command */
+  private readonly trustedClickNotes: string[] = [];
 
   constructor(taskName: string, tabId: number) {
     this.taskName = taskName;
@@ -253,7 +265,48 @@ export class BridgePage implements XBPage {
   // ── Evaluation ──
 
   async evaluate<R = unknown>(fn: string | Function, ...args: unknown[]): Promise<R> {
-    return this.evalExpr<R>(toExpression(fn, args));
+    const expression = toExpression(fn, args);
+    // Trusted-click conversion, same shape detection as the main channel
+    // (src/cdp-interceptor/trusted-click.ts): when the WHOLE code is one synthetic click that the
+    // guard blocks as event-simulation, do not even send it — locate the target, then trustedClick.
+    const plan = planTrustedClickConversion(createRuleEngine(), expression);
+    if (!plan) return this.evalExpr<R>(expression);
+    return (await this.trustedClick(plan)) as R;
+  }
+
+  /**
+   * ONE bridge evaluate whose script contains no click call (the in-page prepare function applied
+   * to the target: not-an-element / iframe / not-visible / covered → the reason; otherwise scroll
+   * to centre and report it), then `trustedClick {x, y}`. Returns what `.click()` returns.
+   * A refusal throws the guard's own text plus the specific reason.
+   */
+  private async trustedClick(plan: TrustedClickPlan): Promise<unknown> {
+    const { lone } = plan;
+    const prepared = parseTrustedClickPrepare(await this.evalExpr<unknown>(trustedClickPrepareScript(lone.receiverExpression)));
+    if (!prepared.ok) {
+      const nullish = prepared.reason === 'not-an-element' && (prepared.kind === 'null' || prepared.kind === 'undefined');
+      if (lone.optional && nullish) {
+        // `x?.click()` with a nullish x: nothing happens, nothing is an error
+        this.trustedClickNotes.push(trustedClickSkippedNote('nullish'));
+        return undefined;
+      }
+      throw trustedClickRefusal(plan.decision, prepared);
+    }
+    if (prepared.disabled) {
+      // `.click()` is a no-op on disabled controls — so is the conversion
+      this.trustedClickNotes.push(trustedClickSkippedNote('disabled', prepared));
+      return undefined;
+    }
+    const x = Math.round(prepared.x);
+    const y = Math.round(prepared.y);
+    await this.trustedClickAt(x, y);
+    this.trustedClickNotes.push(trustedClickNote(prepared, x, y, lone.viaDispatchEvent ? 'dispatch' : 'click'));
+    return undefined;
+  }
+
+  /** Notes left by trusted-click conversions since the last call (drained by the executor). */
+  takeTrustedClickNotes(): string[] {
+    return this.trustedClickNotes.splice(0);
   }
 
   async $eval<R = unknown>(selector: string, fn: string | Function, ...args: unknown[]): Promise<R> {
