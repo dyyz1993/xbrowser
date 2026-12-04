@@ -1,5 +1,6 @@
 import type { ExecutionResult } from '../executor.js';
 import { errMsg } from '../utils/error.js';
+import { withLaunchTimeout } from '../utils/launch-timeout.js';
 import { startDaemonProcess, stopDaemonProcess } from '../daemon/daemon.js';
 import { version as cliVersion, buildId as cliBuildId } from '../version.js';
 import { request as httpRequest } from 'http';
@@ -296,13 +297,14 @@ export async function forwardExec(
   params: Record<string, unknown>,
   session: string = 'default',
   cdpEndpoint?: string,
-  timeoutMs: number = 120000,
+  timeoutMs?: number,
   bridge?: boolean,
   headed?: boolean,
 ): Promise<ExecutionResult> {
   const rpcParams = buildExecRpcParams(command, params, session, { cdpEndpoint, bridge, headed });
   try {
-    return await rpcCall<ExecutionResult>('exec', rpcParams, timeoutMs);
+    // The first command of a session may include a browser launch: the default wait follows the launch timeout
+    return await rpcCall<ExecutionResult>('exec', rpcParams, withLaunchTimeout(timeoutMs ?? 120_000));
   } catch (e) {
     return { success: false, data: null, message: friendlyDaemonError(e), duration: 0 };
   }
@@ -313,13 +315,13 @@ export async function forwardPluginExec(
   params: Record<string, unknown>,
   session: string = 'default',
   cdpEndpoint?: string,
-  timeoutMs: number = 120000,
+  timeoutMs?: number,
   bridge?: boolean,
   headed?: boolean,
 ): Promise<ExecutionResult> {
   const rpcParams = buildExecRpcParams(command, params, session, { cdpEndpoint, bridge, headed });
   try {
-    return await rpcCall<ExecutionResult>('plugin:exec', rpcParams, timeoutMs);
+    return await rpcCall<ExecutionResult>('plugin:exec', rpcParams, withLaunchTimeout(timeoutMs ?? 120_000));
   } catch (e) {
     return { success: false, data: null, message: friendlyDaemonError(e), duration: 0 };
   }
@@ -335,7 +337,7 @@ export async function forwardChain(
   if (cdpEndpoint) params.cdpEndpoint = cdpEndpoint;
   if (headed) params.headed = true;
   try {
-    return await rpcCall('chain', params, 120000);
+    return await rpcCall('chain', params, withLaunchTimeout(120_000));
   } catch (e) {
     return { success: false, steps: [], totalDuration: 0, stoppedReason: friendlyDaemonError(e) };
   }
