@@ -10,6 +10,9 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { errMsg } from '../utils/error.js';
+import { DEFAULT_LAUNCH_TIMEOUT_MS, launchTimeoutFromEnv } from '../utils/launch-timeout.js';
+
+export { DEFAULT_LAUNCH_TIMEOUT_MS, launchTimeoutFromEnv };
 import { existsSync as fsExistsSync, rmSync } from 'node:fs';
 
 // ── Types ──────────────────────────────────────────────────────
@@ -62,11 +65,12 @@ export interface ChromeLaunchOptions {
   args?: string[];
   /** User data directory for persistent profile */
   userDataDir?: string;
-  /** Launch timeout in ms (default: 30_000) */
+  /** Launch timeout in ms (default: `DEFAULT_LAUNCH_TIMEOUT_MS`, or `XBROWSER_LAUNCH_TIMEOUT` when set) */
   timeout?: number;
   /** Environment variables */
   env?: Record<string, string>;
 }
+
 
 // ── Default Chrome paths ───────────────────────────────────────
 
@@ -171,7 +175,7 @@ export async function launchChrome(options: ChromeLaunchOptions = {}): Promise<L
     hidden = false,
     args: extraArgs = [],
     userDataDir,
-    timeout = 30_000,
+    timeout = launchTimeoutFromEnv(),
     env,
   } = options;
 
@@ -214,7 +218,7 @@ export async function launchChrome(options: ChromeLaunchOptions = {}): Promise<L
     );
   }
   if (appBundle) {
-    return launchHidden({ appBundle, allArgs, port, tmpDir, timeout, env });
+    return launchHidden({ appBundle, executablePath: chromePath, allArgs, port, tmpDir, timeout, env });
   }
 
   const childEnv = {
@@ -359,13 +363,14 @@ export function resolveAppBundle(executablePath: string): string | null {
  */
 async function launchHidden(input: {
   appBundle: string;
+  executablePath: string;
   allArgs: string[];
   port: number;
   tmpDir?: string;
   timeout: number;
   env?: Record<string, string>;
 }): Promise<LaunchResult> {
-  const { appBundle, allArgs, port, tmpDir, timeout, env } = input;
+  const { appBundle, executablePath, allArgs, port, tmpDir, timeout, env } = input;
   const openArgs = ['-g', '-j', '-n', '-a', appBundle];
   for (const [name, value] of Object.entries(env ?? {})) openArgs.push('--env', `${name}=${value}`);
   openArgs.push('--args', ...allArgs);
@@ -390,12 +395,66 @@ async function launchHidden(input: {
     return { process: new PidTrackedProcess(pid), wsEndpoint, port, tmpDir, launchMode: 'hidden', appBundle };
   } catch (err) {
     // The caller never receives a process handle here, so nothing else would
-    // shut the browser down: close it over its own DevTools endpoint before
-    // removing the profile (ERR-20261125-004, same shape as the spawn path).
+    // shut the browser down (ERR-20261125-004, same shape as the spawn path).
+    // Close it over its own DevTools endpoint first — it may have come up right
+    // after the deadline. If it never came up, nothing answers there and the
+    // browser is still running: stuck before its main loop (measured
+    // 2026-12-04, waiting on a saturated display server) it outlives the
+    // timeout, and comes back minutes later with its profile recreated and a
+    // DevTools port nobody owns. So it is terminated by PID before the profile
+    // is removed.
     await closeBrowserViaCdp(port);
+    const pid = await terminateUnreachableLaunch({ executablePath, userDataDir: tmpDir, port });
     if (tmpDir) await cleanupTmpDirWithRetry(tmpDir);
-    throw new Error(`${errMsg(err)} (hidden launch of "${appBundle}", profile removed)`);
+    throw new Error(
+      `${errMsg(err)} (hidden launch of "${appBundle}"${pid !== undefined ? `; browser process ${pid} was terminated` : ''}, profile removed)`,
+    );
   }
+}
+
+/**
+ * Terminate a browser that was started through LaunchServices but never became
+ * reachable. It is not our child and has no handle, so it is found by this
+ * launch's own unique argument — the profile directory it created, or else the
+ * DevTools port it was given — and only among processes running that exact
+ * executable (helpers run from the framework and are not matched). Nothing is
+ * matched or signalled by process name.
+ *
+ * Returns the PID that was signalled, or undefined when no such process exists.
+ */
+export async function terminateUnreachableLaunch(
+  match: { executablePath: string; userDataDir?: string; port: number },
+  options: { graceMs?: number } = {},
+): Promise<number | undefined> {
+  const graceMs = options.graceMs ?? 5000;
+  const token = match.userDataDir
+    ? `--user-data-dir=${match.userDataDir}`
+    : `--remote-debugging-port=${match.port}`;
+  const table = await runAndCapture('ps', ['-axo', 'pid=,command=']);
+  let pid: number | undefined;
+  for (const line of table.split('\n')) {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (!m) continue;
+    const candidate = Number(m[1]);
+    if (candidate === process.pid) continue;
+    if (m[2].startsWith(`${match.executablePath} `) && m[2].includes(token)) {
+      pid = candidate;
+      break;
+    }
+  }
+  if (pid === undefined) return undefined;
+
+  // A stuck browser does not act on SIGTERM (measured 2026-12-04); SIGKILL follows.
+  try { process.kill(pid, 'SIGTERM'); } catch { return pid; }
+  for (const waitMs of [graceMs, graceMs]) {
+    const deadline = Date.now() + waitMs;
+    while (Date.now() < deadline) {
+      if (!pidIsAlive(pid)) return pid;
+      await sleep(100);
+    }
+    try { process.kill(pid, 'SIGKILL'); } catch { return pid; }
+  }
+  return pidIsAlive(pid) ? undefined : pid;
 }
 
 /**
@@ -548,7 +607,9 @@ async function waitForCDPReady(
     }
   }
 
-  throw new Error(`Chrome CDP not ready after ${timeoutMs}ms (port ${port})`);
+  throw new Error(
+    `Chrome CDP not ready after ${timeoutMs}ms (port ${port}) — on a loaded machine give it more time with XBROWSER_LAUNCH_TIMEOUT=<ms>`,
+  );
 }
 
 async function resolveEndpointFromHTTP(baseURL: string): Promise<string> {

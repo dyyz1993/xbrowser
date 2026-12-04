@@ -222,6 +222,7 @@ xbrowser chrome-bridge exec --cmd setFiles --args '{"tabId":123,"selector":"inpu
 |----------|---------|---------|
 | `XBROWSER_SESSION` | Default session name (overridden by `--session`) | `export XBROWSER_SESSION=my-task` |
 | `XBROWSER_HEADED` | Start self-launched sessions with a hidden headed browser (`1`) | `export XBROWSER_HEADED=1` |
+| `XBROWSER_LAUNCH_TIMEOUT` | How long a browser gets to open its DevTools port, in ms (default 30000). Raise it on a loaded machine instead of retrying failed launches | `export XBROWSER_LAUNCH_TIMEOUT=240000` |
 | `XBROWSER_CDP` | Default CDP endpoint (overridden by `--cdp`) | `export XBROWSER_CDP=http://localhost:9221` |
 
 ### Command Chains
