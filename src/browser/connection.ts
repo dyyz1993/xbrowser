@@ -106,8 +106,10 @@ export async function createBrowser(options?: BrowserLaunchOptions): Promise<Bro
   }
 
   // --cloud: the browser runs on 极云浏览器. Nothing is started on this machine, and
-  // the session is registered so a crash cannot leave it billing forever.
-  if (options?.cloud === true) {
+  // the session is registered so a crash cannot leave it billing forever. The
+  // environment routes here too (XBROWSER_CLOUD=1), like the CLI paths do — a
+  // library call (createSession, a test) lands on the cloud the same as a command.
+  if (options?.cloud === true || (!options?.cloud && !options?.cdpEndpoint && process.env.XBROWSER_CLOUD === '1')) {
     // The cloud browser takes the route the user's Chrome takes (`cloud.proxy`); none configured, none asked for
     const proxy = resolveCloudProxy();
     const { browser, cloud } = await launch({ cloud: true, ...(proxy ? { cloudOptions: { proxy } } : {}) });

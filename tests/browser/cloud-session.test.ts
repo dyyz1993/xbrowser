@@ -71,6 +71,7 @@ vi.mock('../../src/cloud/registry.js', () => ({
   cloudRegistryFile: vi.fn(() => '/unused/cloud-sessions.json'),
 }));
 vi.mock('../../src/cloud/page-ready.js', () => ({ waitForFingerprintToSettle: vi.fn().mockResolvedValue(true) }));
+vi.mock('../../src/config.js', () => ({ loadConfig: vi.fn(() => ({})) }));   // the tests decide what is configured, not this machine
 vi.mock('../../src/recorder/session-recorder.js', () => ({ SessionRecorder: { cleanup: vi.fn() } }));
 // `cloud.login` and `cloud.proxy` come from this machine's real ~/.xbrowser/config.json. On a
 // machine where they are set, the default path of a test run reads the user's Chrome through the
@@ -94,6 +95,7 @@ const mockLaunch = launch as unknown as ReturnType<typeof vi.fn>;
 
 describe('a --cloud session', () => {
   beforeEach(() => {
+    delete process.env.XBROWSER_CLOUD;   // the tests decide explicitly; the env default would hijack them
     vi.clearAllMocks();
     browser.cloud = CLOUD;
     browser.disconnected = false;
