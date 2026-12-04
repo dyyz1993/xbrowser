@@ -1,7 +1,9 @@
 import { tipsMessages } from './_tips-helper.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as cheerio from 'cheerio';
 import plugin from '../../.xcli/plugins/juejin/index.ts';
 import { HumanWaitRequiredError } from '../../src/plugin/human-wait.js';
+import { checkPluginLoginRequired } from '../../src/plugin/login-guard.js';
 
 import { __setHumanizeSleeperForTests } from '../../.xcli/plugins/shared/humanize.js';
 
@@ -667,6 +669,268 @@ describe('juejin plugin', () => {
     const storage = { set: vi.fn(), get: vi.fn(), delete: vi.fn(), keys: vi.fn(() => []), clear: vi.fn() };
     await logoutFn({ storage });
     expect(storage.delete).toHaveBeenCalledWith('juejin_login');
+  });
+});
+
+// ── isLogin：登录守卫读的是渲染出来的东西，不是 HTML 源码 ──────────────────
+//
+// 2026-12-04/05 在极云浏览器里的掘金页面上实测：goto 返回后 document.body.textContent
+// 以一段内联 SPA 路由脚本开头，前 200 个字符全是脚本源码。旧判定（「前 200 字符含
+// 登录 / 注册」）读的正是这段代码：未登录首页上「登录」按钮排在脚本之后、落在窗口外，
+// 它答的是「已登录」。现在页面侧只看三样东西：登录页路径、渲染出来的登录入口、
+// 渲染出来的头像。
+
+/** 实测的 body 开头：内联路由脚本的前 200 个字符（原样） */
+const INLINE_ROUTER_SCRIPT = `(function () {
+    const pages = [
+        /^\\/$/,
+        /^\\/following$/,
+        /^\\/recommended$/,
+        '^/pins.*',
+        '^/pin.*',
+        /^\\/course(?!\\/payment\\/)/,
+        /^\\/post\\/.*/,
+        '^/pins.*',
+        '^/post.*',
+        /^\\/course(?!\\/payment\\/)/,
+`;
+
+/** cheerio's node type (its own `AnyNode` is not exported from the package root) */
+type CheerioNode = ReturnType<cheerio.CheerioAPI> extends cheerio.Cheerio<infer N> ? N : never;
+type AnyCheerio = cheerio.Cheerio<CheerioNode>;
+
+const SIGNED_IN_HEADER = '<header><div class="avatar-wrap"><img class="avatar" src="https://cdn.example/u.png"></div></header>';
+const ANONYMOUS_HEADER = '<header><nav><a href="/pins">沸点</a></nav><button class="login-button">登录</button><button class="register-button">注册</button></header>';
+const FEED = '<main><div class="entry"><a href="/post/1">前端转行干能干什么？</a></div></main>';
+
+/** A juejin page the way it was measured: the router script first, then the app. */
+function juejinPage(header: string, extra = ''): string {
+  return `<!doctype html><html><body><script>${INLINE_ROUTER_SCRIPT}</script><div id="__nuxt">${header}${FEED}</div>${extra}</body></html>`;
+}
+
+/**
+ * Puts a page in front of the probe: what `page.evaluate` serialises runs here against
+ * `document` / `window` / `location` built from the HTML with cheerio.
+ *   data-hidden      display: none (and so are its descendants)
+ *   data-invisible   visibility: hidden
+ *   data-zero-size   laid out, but with no size
+ */
+function renderPage(html: string, pathname = '/'): { textContentReads: () => number } {
+  const $ = cheerio.load(html);
+  let textContentReads = 0;
+  const styles = new Map<object, { display: string; visibility: string }>();
+  const wrappers = new Map<CheerioNode, object>();
+
+  const within = (el: AnyCheerio, selector: string): boolean =>
+    el.is(selector) || el.closest(selector).length > 0;
+  const wrap = (node: CheerioNode): object => {
+    const existing = wrappers.get(node);
+    if (existing) return existing;
+    const el = $(node);
+    const displayNone = within(el, '[data-hidden]');
+    const visibilityHidden = within(el, '[data-invisible]');
+    const zeroSize = el.is('[data-zero-size]');
+    const element = {
+      get textContent(): string { return el.text(); },
+      classList: { contains: (name: string): boolean => el.hasClass(name) },
+      getBoundingClientRect: (): { width: number; height: number } =>
+        displayNone || visibilityHidden || zeroSize ? { width: 0, height: 0 } : { width: 24, height: 24 },
+    };
+    styles.set(element, { display: displayNone ? 'none' : '', visibility: visibilityHidden ? 'hidden' : '' });
+    wrappers.set(node, element);
+    return element;
+  };
+
+  vi.stubGlobal('document', {
+    querySelectorAll: (selector: string): object[] => $(selector).toArray().map(wrap),
+    get body(): { innerText: string; textContent: string } | null {
+      if ($('body').length === 0) return null;
+      return {
+        // rendered text: no script, no style, nothing hidden
+        get innerText(): string {
+          const visible = $('body').clone();
+          visible.find('script, style, [data-hidden], [data-invisible]').remove();
+          return visible.text();
+        },
+        get textContent(): string {
+          textContentReads += 1;
+          return $('body').text();
+        },
+      };
+    },
+  });
+  vi.stubGlobal('window', {
+    getComputedStyle: (el: object): { display: string; visibility: string } =>
+      styles.get(el) ?? { display: '', visibility: '' },
+  });
+  vi.stubGlobal('location', { pathname });
+  return { textContentReads: () => textContentReads };
+}
+
+/** The page the plugin's probe sees: `evaluate` runs the function it is given, right here. */
+function probePage(): { page: Record<string, unknown>; evaluate: ReturnType<typeof vi.fn> } {
+  const evaluate = vi.fn(async (fn: unknown): Promise<unknown> => {
+    if (typeof fn !== 'function') throw new Error('the probe is expected to be passed as a function');
+    return (fn as () => unknown)();
+  });
+  return { page: { evaluate }, evaluate };
+}
+
+/** What the plugin handed to createSite — the login guard reads `isLogin` off it. */
+function siteConfig(): { name: string; isLogin: (ctx: unknown) => Promise<boolean> } {
+  const calls = mockXCLI.createSite.mock.calls as unknown as Array<[unknown]>;
+  return calls[0][0] as { name: string; isLogin: (ctx: unknown) => Promise<boolean> };
+}
+
+function isLogin(): (ctx: unknown) => Promise<boolean> {
+  return siteConfig().isLogin;
+}
+
+async function guardVerdict(page: Record<string, unknown>): Promise<{ ok: boolean; code?: string }> {
+  const config = siteConfig();
+  const verdict = await checkPluginLoginRequired({
+    site: { name: config.name, config: { ...config, requiresLogin: true } } as unknown as Parameters<typeof checkPluginLoginRequired>[0]['site'],
+    command: { loginRequired: 'required' },
+    commandName: 'fetch-articles',
+    ctx: { page },
+    sessionName: 'jj',
+  });
+  return { ok: verdict.ok, code: verdict.data?.code };
+}
+
+describe('juejin isLogin (the login guard reads what the page renders)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    plugin(mockXCLI as unknown as Parameters<typeof plugin>[0]);
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('the fixture is the measured shape: the router script fills the first 200 characters', () => {
+    expect(INLINE_ROUTER_SCRIPT.trim()).toMatch(/^\(function \(\) \{\s+const pages = \[/);
+    expect(INLINE_ROUTER_SCRIPT.trim().slice(0, 200)).not.toMatch(/登录|注册/);
+    // …so the old test ("the first 200 characters of textContent contain 登录 / 注册") answered
+    // "logged in" for a page whose 登录 button is on screen
+    const body = cheerio.load(juejinPage(ANONYMOUS_HEADER))('body').text().trim();
+    expect(body.slice(0, 200)).not.toMatch(/登录|注册/);
+    expect(body.slice(200)).toContain('登录');
+  });
+
+  it('(a) a rendered avatar and no 登录 entry: signed in — one round trip, body.textContent never read', async () => {
+    const rendered = renderPage(juejinPage(SIGNED_IN_HEADER));
+    const { page, evaluate } = probePage();
+    await expect(isLogin()({ page })).resolves.toBe(true);
+    expect(evaluate).toHaveBeenCalledTimes(1);
+    expect(rendered.textContentReads()).toBe(0);
+  });
+
+  it('(a) passes the login guard, so fetch-articles runs', async () => {
+    renderPage(juejinPage(SIGNED_IN_HEADER));
+    const { page } = probePage();
+    expect(await guardVerdict(page)).toEqual({ ok: true });
+  });
+
+  it('(b) no avatar and a rendered 登录 button: blocked', async () => {
+    const rendered = renderPage(juejinPage(ANONYMOUS_HEADER));
+    const { page, evaluate } = probePage();
+    await expect(isLogin()({ page })).resolves.toBe(false);
+    expect(evaluate).toHaveBeenCalledTimes(1);
+    expect(rendered.textContentReads()).toBe(0);
+  });
+
+  it('(b) stops fetch-articles with LOGIN_REQUIRED', async () => {
+    renderPage(juejinPage(ANONYMOUS_HEADER));
+    const { page } = probePage();
+    expect(await guardVerdict(page)).toEqual({ ok: false, code: 'LOGIN_REQUIRED' });
+  });
+
+  it('(c) body text that is script source with 登录 in it, but an avatar and no entry: passes', async () => {
+    // the same page, with a router script that happens to name its login routes in Chinese
+    const page_html = juejinPage(SIGNED_IN_HEADER).replace(
+      INLINE_ROUTER_SCRIPT,
+      `(function () { const pages = [ { path: '/login', name: '登录' }, { path: '/register', name: '注册' } ];`,
+    );
+    const $ = cheerio.load(page_html);
+    expect($('body').text().trim().slice(0, 200)).toMatch(/登录/); // the old test would have said "logged out"
+    renderPage(page_html);
+    const { page, evaluate } = probePage();
+    await expect(isLogin()({ page })).resolves.toBe(true);
+    expect(evaluate).toHaveBeenCalledTimes(1);
+  });
+
+  it('a 登录 entry that is only written in prose, a link labelled 立即登录, a button saying 登 录: none is an entry', async () => {
+    renderPage(juejinPage(SIGNED_IN_HEADER, `
+      <article>请先登录再收藏这篇文章，登录后可查看历史记录。</article>
+      <a class="promo" href="/login?source=promo">立即登录</a>
+      <button class="split">登 录</button>
+    `));
+    const { page } = probePage();
+    await expect(isLogin()({ page })).resolves.toBe(true);
+  });
+
+  it('a `.login-button` is an entry whatever its text', async () => {
+    renderPage(juejinPage('<header><a class="login-button" href="/login"><img class="avatar-guest" src="x.png">登 录</a></header>'));
+    const { page } = probePage();
+    await expect(isLogin()({ page })).resolves.toBe(false);
+  });
+
+  it('a 登录 entry outranks an avatar: the signed-out feed shows authors too', async () => {
+    renderPage(juejinPage(ANONYMOUS_HEADER, '<div class="entry"><img class="avatar" src="https://cdn.example/a.png"></div>'));
+    const { page } = probePage();
+    await expect(isLogin()({ page })).resolves.toBe(false);
+  });
+
+  it('a 登录 button that is display: none (a collapsed menu) is not rendered: no evidence', async () => {
+    renderPage(juejinPage('<header><div data-hidden><button class="login-button">登录</button></div></header>'));
+    const { page } = probePage();
+    await expect(isLogin()({ page })).resolves.toBe(true);
+  });
+
+  it('a 登录 entry with no size (a collapsed bar) is not rendered: no evidence', async () => {
+    renderPage(juejinPage('<header><button class="login-button" data-zero-size>登录</button></header>'));
+    const { page } = probePage();
+    await expect(isLogin()({ page })).resolves.toBe(true);
+  });
+
+  it('an avatar that is display: none is not the positive signal; the entry beside it decides', async () => {
+    renderPage(juejinPage('<header><span data-hidden><img class="avatar" src="x.png"></span><button class="login-button">登录</button></header>'));
+    const { page } = probePage();
+    await expect(isLogin()({ page })).resolves.toBe(false);
+  });
+
+  it('the login page is never a signed-in page, avatar or not', async () => {
+    renderPage(juejinPage(SIGNED_IN_HEADER), '/login?url=https%3A%2F%2Fjuejin.cn%2F');
+    const { page } = probePage();
+    await expect(isLogin()({ page })).resolves.toBe(false);
+  });
+
+  it('a path that merely contains /login later on is not the login page', async () => {
+    renderPage(juejinPage(SIGNED_IN_HEADER), '/post/7241553642408298557/login-guide');
+    const { page } = probePage();
+    await expect(isLogin()({ page })).resolves.toBe(true);
+  });
+
+  it('(d) a blank page (about:blank, nothing mounted yet) is no evidence: not blocked', async () => {
+    renderPage('<!doctype html><html><head></head><body></body></html>');
+    const { page, evaluate } = probePage();
+    await expect(isLogin()({ page })).resolves.toBe(true);
+    expect(evaluate).toHaveBeenCalledTimes(1);
+  });
+
+  it('(d) …and so is a page with content but neither an avatar nor an entry', async () => {
+    renderPage(juejinPage('<header><nav><a href="/pins">沸点</a></nav></header>'));
+    const { page } = probePage();
+    await expect(isLogin()({ page })).resolves.toBe(true);
+    expect(await guardVerdict(page)).toEqual({ ok: true });
+  });
+
+  it('a probe that cannot run (the page is mid-navigation) does not block: true, as before', async () => {
+    const evaluate = vi.fn(async (): Promise<unknown> => { throw new Error('Execution context was destroyed'); });
+    await expect(isLogin()({ page: { evaluate } })).resolves.toBe(true);
+  });
+
+  it('no page at all: true, as before', async () => {
+    await expect(isLogin()({})).resolves.toBe(true);
+    await expect(isLogin()({ page: null })).resolves.toBe(true);
   });
 });
 

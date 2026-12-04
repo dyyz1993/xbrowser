@@ -89,6 +89,15 @@ xbrowser goto https://example.com --waitUntil networkidle
 xbrowser goto https://example.com --timeout 60000
 ```
 
+**When a navigation fails for a moment, `goto` tries again by itself.** Measured 2026-12-04/05 on juejin.cn in a cloud browser: now and then a navigation gets no response at all while the network path is fine (16/16 curls and 18 consecutive later loads from the same machine succeeded). `goto` makes up to two more attempts, after 1.5 s and then 3 s, when the failure looks momentary:
+
+- the load never reached its wait state, and no document committed meanwhile (a document that did commit means the page is slow — the load is not started over);
+- Chrome reported a connection-level failure for the page (`net::ERR_CONNECTION_RESET`, `ERR_EMPTY_RESPONSE`, `ERR_TIMED_OUT`, `ERR_NETWORK_CHANGED`, a proxy or tunnel that did not answer …).
+
+It does **not** retry when the page or browser is gone (`Page is closed`, `Target closed`), when the navigation was cancelled on purpose (`net::ERR_ABORTED` — a download began, or the page replaced it with another navigation), or when the error names the URL, the host, the certificate or the response (`net::ERR_NAME_NOT_RESOLVED`, `ERR_INVALID_URL`, `ERR_CERT_…`, `ERR_BLOCKED_BY_CLIENT`, …). A 4xx/5xx page is a returned page: it is never retried, its status is reported.
+
+A first attempt that succeeds costs nothing extra. All attempts, waits included, stay within 100 s — the CLI waits 120 s for one command — so both retries fit with the default 30 s timeout and a longer `--timeout` gets as many as fit. When a retry succeeded, the result carries one tip: `goto retried once after a transient navigation failure (<what the attempt before it failed with>)`. When every attempt failed, the error ends with `— goto tried 3 times`, so the caller knows not to start the same retries again.
+
 ### back
 
 Go back in browser history.
