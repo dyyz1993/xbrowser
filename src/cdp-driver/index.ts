@@ -88,7 +88,7 @@ export async function launch(options: XBLaunchOptions = {}): Promise<LaunchResul
   let cloud: CloudSessionInfo | undefined;
 
   if (options.cloud) {
-    cloud = await createCloudSession(resolveCloudConfig());
+    cloud = await createCloudSession(resolveCloudConfig(), options.cloudOptions);
     wsEndpoint = cloud.wsEndpoint;
   } else if (options.cdpEndpoint) {
     wsEndpoint = await connectToCDP(options.cdpEndpoint);

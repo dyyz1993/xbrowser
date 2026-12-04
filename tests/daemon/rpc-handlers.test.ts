@@ -361,7 +361,7 @@ describe('createRPCHandler — hidden (--headed) sessions', () => {
       { id: '2', name: 'hidden', page: { url: () => 'https://a' }, createdAt: 't', appBundle: '/Applications/Chromium.app' },
       { id: '3', name: 'attached', page: { url: () => 'https://a' }, createdAt: 't', isCDP: true },
       { id: '4', name: 'bridged', page: { url: () => 'https://a' }, createdAt: 't', bridge: { taskName: 'bridged', tabId: 7 } },
-      { id: '5', name: 'cloudy', page: { url: () => 'https://a' }, createdAt: 't', cloud: CLOUD },
+      { id: '5', name: 'cloudy', page: { url: () => 'https://a' }, createdAt: 't', cloud: CLOUD, cloudLogins: [{ domain: 'github.com', cookies: 8 }] },
     ] as never);
 
     const list = (await handler('session:list', {})) as Array<Record<string, unknown>>;
@@ -375,7 +375,10 @@ describe('createRPCHandler — hidden (--headed) sessions', () => {
     expect(list.find((s) => s.name === 'attached')).toMatchObject({ mode: 'cdp' });
     expect(list.find((s) => s.name === 'bridged')).toMatchObject({ mode: 'bridge', kind: 'bridge', taskName: 'bridged' });
     // a cloud session names the 极云浏览器 session behind it: that is what `xbrowser cloud release` takes
-    expect(list.find((s) => s.name === 'cloudy')).toMatchObject({ mode: 'cloud', cloud: { id: 'cloud-1', machinePort: 8083, manager: 'http://192.0.2.10:3011' } });
+    expect(list.find((s) => s.name === 'cloudy')).toMatchObject({
+      mode: 'cloud',
+      cloud: { id: 'cloud-1', machinePort: 8083, manager: 'http://192.0.2.10:3011', logins: [{ domain: 'github.com', cookies: 8 }] },
+    });
     expect(list.find((s) => s.name === 'plain')).not.toHaveProperty('cloud');
   });
 

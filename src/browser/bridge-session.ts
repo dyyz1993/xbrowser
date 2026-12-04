@@ -40,17 +40,8 @@ import { deleteSessionDiskMeta, newSessionId, readSessionDiskMeta, saveSessionDi
 import type { ManagedSession } from './state.js';
 import { registerSession } from './lifecycle.js';
 
-const DEFAULT_BRIDGE_HTTP = 'http://127.0.0.1:9347';
-
-/**
- * HTTP base of the chrome-bridge channel for this process. `XBROWSER_BRIDGE_HTTP`
- * is the one isolation switch for everything that talks to a bridge: the driver,
- * the daemon, the console panel and (through `.xcli/plugins/shared/bridge-endpoint.ts`)
- * the plugins.
- */
-export function bridgeHttpBase(): string {
-  return process.env.XBROWSER_BRIDGE_HTTP || DEFAULT_BRIDGE_HTTP;
-}
+import { bridgeHttpBase } from './bridge-endpoint.js';
+export { bridgeHttpBase, DEFAULT_BRIDGE_HTTP } from './bridge-endpoint.js';
 
 interface BridgeReply {
   ok?: boolean;

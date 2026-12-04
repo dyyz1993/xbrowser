@@ -1,8 +1,8 @@
 /**
  * 极云浏览器 (jkj playwright-sys): a browser that runs on the NAS instead of this
  * machine. xbrowser creates a session on the manager, drives it over the
- * browser-level CDP WebSocket, and must release it when done — an unreleased
- * session is billed for every minute it stays alive.
+ * browser-level CDP WebSocket, and releases it when done: the manager bills a
+ * credit per connected minute and keeps the session's slot until it is released.
  */
 
 /** One cloud session that xbrowser created and owns the release of. */
@@ -38,6 +38,12 @@ export interface CloudStorageState {
 
 export interface CloudCreateOptions {
   viewport?: { width: number; height: number };
+  /**
+   * Proxy the cloud browser takes for every request. A login carried from the
+   * user's Chrome (`cloud.login`) only survives where the site sees the same
+   * exit as that Chrome, so this is normally the Chrome's own route.
+   */
+  proxy?: string;
   timezone?: string;
   /** Applied by the machine at launch. Its cookie part is dropped there (2026-12-04 measured); set cookies over CDP after attach instead. */
   storageState?: CloudStorageState;

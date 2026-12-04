@@ -6,6 +6,7 @@ import { SessionStore } from '@dyyz1993/xcli-core';
 import type { Browser, BrowserContext, Page } from '../browser-shim.js';
 import type { CDPInterceptorConfig } from '../cdp-interceptor/types.js';
 import type { CloudSessionInfo } from '../cloud/types.js';
+import type { LoginSyncOutcome } from '../cloud/login-sync.js';
 
 export interface ManagedSession {
   id: string;
@@ -27,6 +28,8 @@ export interface ManagedSession {
   browserPid?: number;
   /** --cloud: the browser is a 极云浏览器 session xbrowser created; closing the session releases it */
   cloud?: CloudSessionInfo;
+  /** --cloud: what became of the logins named in `cloud.login` — one entry per site, counts and reasons only */
+  cloudLogins?: LoginSyncOutcome[];
 }
 
 export interface SessionDiskMeta {

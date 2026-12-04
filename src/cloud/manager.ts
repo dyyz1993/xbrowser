@@ -169,6 +169,7 @@ export async function createCloudSession(
   const body: Record<string, unknown> = { viewport: options.viewport ?? DEFAULT_VIEWPORT };
   if (options.timezone) body.timezone = options.timezone;
   if (options.storageState) body.storageState = options.storageState;
+  if (options.proxy) body.proxy = options.proxy;
   const { data } = await call(cfg, 'POST', '/api/sessions', body, fetchImpl, timeoutMs);
   const created = (data ?? {}) as { id?: unknown; browserWSEndpoint?: unknown };
   if (typeof created.id !== 'string' || !created.id || typeof created.browserWSEndpoint !== 'string') {

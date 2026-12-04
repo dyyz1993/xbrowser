@@ -3,6 +3,7 @@ import {
   fail,
   isCommandResult,
   normalizeTips,
+  tip,
   TipCollector,
   type Tip,
 } from '@dyyz1993/xcli-core';
@@ -20,6 +21,7 @@ import {
   type ManagedSession,
 } from './browser.js';
 import { findOrCreateBridgeSession } from './browser/bridge-session.js';
+import { ago } from './utils/time-ago.js';
 import { getTipsManager } from './tips/index.js';
 import { resolveRefParams } from './utils/resolve-selector.js';
 import { normalizeKebabParams } from './utils/kebab-params.js';
@@ -83,6 +85,28 @@ function levenshtein(a: string, b: string): number {
  * if (result.success) console.log('Clicked!', result.data);
  * ```
  */
+/**
+ * Why a cloud session is missing a login, for the command that started it. The
+ * outcome stays on the session (`cloud.logins` in `session list`); this is what
+ * makes it impossible to miss on the way in.
+ */
+function loginSyncWarning(session: ManagedSession | undefined): Tip | undefined {
+  const failed = (session?.cloudLogins ?? []).filter((outcome) => outcome.error);
+  if (failed.length > 0) {
+    return tip.warn(
+      `Login not carried into the cloud session: ${failed.map((o) => `${o.domain} (${o.error})`).join('; ')} — see cloud.logins in \`xbrowser session list\``,
+    );
+  }
+  // Chrome could not be read and the session runs on the copy kept earlier: fine, but not a secret
+  const fromCopies = (session?.cloudLogins ?? []).filter((outcome) => outcome.source === 'saved');
+  if (fromCopies.length === 0) return undefined;
+  return tip.warn(
+    `Chrome could not be read; login carried from the copy kept earlier: ${fromCopies
+      .map((o) => `${o.domain} (${ago(o.savedAt)}; ${o.chromeError ?? 'unknown'})`)
+      .join('; ')}`,
+  );
+}
+
 export async function executeCommand(
   commandName: string,
   params: Record<string, unknown>,
@@ -197,6 +221,8 @@ export async function executeCommand(
   }
 
   let session: ManagedSession | undefined;
+  // True when this call is what started the session: its logins were carried (or not) just now
+  let sessionCreatedHere = false;
 
   // --session 统一路由：bridge 会话（--bridge 首用标记，或 meta kind=bridge 粘性）
   // 走 chrome-bridge 通道（用户浏览器），不触碰本地浏览器启动/CDP 连接。
@@ -232,6 +258,7 @@ export async function executeCommand(
           // (the machine closes cloud browsers that sat idle; see retireCloudSessionIfGone).
           if (existing.cloud && command.scope !== 'project') {
             session = await createSession(sessionName, params.url as string | undefined, { cloud: true });
+            sessionCreatedHere = true;
           }
         }
         // 超时（busy）：保留 session 与 page 绑定不动
@@ -252,6 +279,7 @@ export async function executeCommand(
       // --cloud 优先于 --headed：仅在设置时带上，未设置时调用形状不变
       ...(extraOpts?.cloud ? { cloud: true } : {}),
     });
+    sessionCreatedHere = true;
   }
   } // ← bridge 路由的 else 收尾
 
@@ -396,8 +424,11 @@ export async function executeCommand(
       }
       // raw.tips is already Tip[] (from CommandResult); smartTips/snapshotHint/refTips are string[]
       // from internal helpers — normalize them to Tip[] before merging.
+      // A cloud session that did not get one of its logins must not read as a clean success
+      const loginWarning = sessionCreatedHere ? loginSyncWarning(session) : undefined;
       const merged: Tip[] = [
         ...(raw.tips || []),
+        ...(loginWarning ? [loginWarning] : []),
         ...normalizeTips(smartTips),
         ...(snapshotHint ? normalizeTips([snapshotHint]) : []),
         ...refTips,

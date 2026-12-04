@@ -14,10 +14,11 @@ import {
   sharedState,
 } from './browser/state.js';
 import { findOrRestoreSession as findOrRestoreSessionImpl } from './browser/restore.js';
-import { createSessionImpl } from './browser/create-session.js';
+import { createSessionImpl, type CreateSessionDependencies } from './browser/create-session.js';
 import { registerSession } from './browser/lifecycle.js';
 import { releaseCloudSession, resolveCloudConfig } from './cloud/manager.js';
 import { unregisterCloudSession } from './cloud/registry.js';
+import { resolveCloudLoginDomains, syncCloudLogins } from './cloud/login-sync.js';
 import type { CloudSessionInfo } from './cloud/types.js';
 export type { BrowserLaunchOptions, ManagedSession, SessionDiskMeta } from './browser/state.js';
 export * from './browser/index.js';
@@ -390,7 +391,9 @@ async function installNetworkCapture(page: Page, sessionName: string): Promise<v
 export async function createSession(
   name: string,
   url?: string,
-  options?: BrowserLaunchOptions
+  options?: BrowserLaunchOptions,
+  /** Tests decide what carries the logins: the real one reads this machine's config and Chrome */
+  overrides: { carryLogins?: CreateSessionDependencies['carryLogins'] } = {},
 ): Promise<ManagedSession> {
   return createSessionImpl(name, url, options, {
     closeSessionByName,
@@ -398,14 +401,19 @@ export async function createSession(
     registerSession,
     logSessionEvent,
     getCDPTargets,
+    // The sites are whatever `cloud.login` names at this moment; nothing is configured, nothing is read
+    carryLogins: overrides.carryLogins ?? (async (context) => {
+      const domains = resolveCloudLoginDomains();
+      return domains.length > 0 ? syncCloudLogins(context, domains) : [];
+    }),
   });
 }
 
 /**
- * Hang up from a 极云浏览器 session and tell the manager it is over. The manager
- * bills a credit a minute for as long as the session exists, so the release is
- * what "closing" means here; if it fails the registry entry stays and the next
- * daemon start releases it.
+ * Hang up from a 极云浏览器 session and tell the manager it is over. Billing
+ * stops with the connection, but the session keeps its slot on the machine until
+ * it is released — so the release is what "closing" means here; if it fails the
+ * registry entry stays and the next daemon start releases it.
  */
 async function releaseCloudBrowserSession(session: ManagedSession): Promise<void> {
   const cloud = session.cloud as CloudSessionInfo;

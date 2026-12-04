@@ -2,14 +2,47 @@ import type { BrowserContext, Page } from '../browser-shim.js';
 import { createBrowser } from './connection.js';
 import { findSession } from './lifecycle.js';
 import { waitForFingerprintToSettle } from '../cloud/page-ready.js';
+import type { LoginSyncOutcome } from '../cloud/login-sync.js';
+import { ago } from '../utils/time-ago.js';
 import { sessions, type BrowserLaunchOptions, type ManagedSession } from './state.js';
 
-interface CreateSessionDependencies {
+export interface CreateSessionDependencies {
   closeSessionByName(name: string): Promise<boolean>;
   installNetworkCapture(page: Page, sessionName: string): Promise<void>;
   registerSession(session: Omit<ManagedSession, 'id' | 'createdAt' | 'lastActivityAt'> & Partial<Pick<ManagedSession, 'id' | 'createdAt' | 'lastActivityAt'>>): ManagedSession;
   logSessionEvent(event: string, details: string): void;
   getCDPTargets(endpoint: string | number): Promise<Array<{ id: string; url: string; title: string; webSocketDebuggerUrl: string }>>;
+  /**
+   * --cloud: carry the logins named in `cloud.login` into the session. Called
+   * before the first navigation; resolves to what became of each site and does
+   * not throw — a cloud session is useful without its logins. Absent = none.
+   */
+  carryLogins?(context: BrowserContext): Promise<LoginSyncOutcome[]>;
+}
+
+/**
+ * The logins of the sites in `cloud.login`, carried into a cloud session before
+ * it navigates. A cloud session is useful without them, so whatever goes wrong
+ * is reported per site instead of thrown.
+ */
+async function carryLogins(deps: CreateSessionDependencies, context: BrowserContext): Promise<LoginSyncOutcome[]> {
+  if (!deps.carryLogins) return [];
+  try {
+    return await deps.carryLogins(context);
+  } catch (err) {
+    return [{ domain: '*', error: `logins not carried: ${err instanceof Error ? err.message : String(err)}` }];
+  }
+}
+
+/** `github.com: 8 cookies; juejin.cn: 3 cookies (copy from 2 h ago, Chrome unreadable: no extension connected)` — never a value */
+function describeLogins(outcomes: LoginSyncOutcome[]): string {
+  return outcomes
+    .map((o) => {
+      if (o.error) return `${o.domain}: ${o.error}`;
+      const count = `${o.domain}: ${o.cookies ?? 0} cookies`;
+      return o.source === 'saved' ? `${count} (copy from ${ago(o.savedAt)}, Chrome unreadable: ${o.chromeError ?? 'unknown'})` : count;
+    })
+    .join('; ');
 }
 
 export async function createSessionImpl(
@@ -32,6 +65,7 @@ export async function createSessionImpl(
   let page: Page;
 
   let reusedExistingPage = false;
+  let cloudLogins: LoginSyncOutcome[] | undefined;
   if (isCDP) {
     // Defense (2026-08-15 rung-2, browser-agent-product 真实站点冒烟):
     // attach 后 contexts 枚举出的 page 的 url() 可能为 null（内部 target info
@@ -205,6 +239,8 @@ export async function createSessionImpl(
     if (!context || !cloudPage) throw new Error('极云浏览器 session has no page to work with');
     page = cloudPage;
     await waitForFingerprintToSettle(page);
+    // Before the first navigation, so that it is already made as the signed-in user
+    cloudLogins = b.cloud ? await carryLogins(deps, context) : undefined;
   } else {
     context = await b.newContext({ viewport: { width: 1920, height: 1080 } });
     page = await context.newPage();
@@ -224,8 +260,13 @@ export async function createSessionImpl(
     ...(isCDP ? { reusedExistingPage } : {}),
     ...(!isCDP && b.appBundle ? { appBundle: b.appBundle, browserPid: b.processId } : {}),
     ...(b.cloud ? { cloud: b.cloud } : {}),
+    ...(cloudLogins && cloudLogins.length > 0 ? { cloudLogins } : {}),
   });
-  deps.logSessionEvent('create_session', `name="${name}" id="${session.id}" url="${url || '(no url)'}" isCDP=${isCDP} cdpEndpoint=${options?.cdpEndpoint || '(none)'}`);
+  deps.logSessionEvent('create_session', `name="${name}" id="${session.id}" url="${url || '(no url)'}" isCDP=${isCDP} cdpEndpoint=${options?.cdpEndpoint || '(none)'}`
+    + (cloudLogins && cloudLogins.length > 0 ? ` logins=${describeLogins(cloudLogins)}` : ''));
+  if (cloudLogins?.some((o) => o.error || o.source === 'saved')) {
+    deps.logSessionEvent('cloud_login_sync', `name="${name}" ${describeLogins(cloudLogins)}`);
+  }
   await deps.installNetworkCapture(page, name);
   return session;
 }

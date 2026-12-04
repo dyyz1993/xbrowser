@@ -126,6 +126,37 @@ describe('a --cloud session', () => {
     expect(primaryPage.goto).toHaveBeenCalledWith('https://example.com', expect.objectContaining({ waitUntil: 'domcontentloaded' }));
   });
 
+  it('carries the configured logins in before the first navigation, and remembers what became of them', async () => {
+    const carryLogins = vi.fn(async () => [{ domain: 'github.com', cookies: 8 }, { domain: 'juejin.cn', error: 'no extension connected' }]);
+    const session = await createSession('work', 'https://example.com', { cloud: true }, { carryLogins });
+
+    expect(carryLogins).toHaveBeenCalledTimes(1);
+    expect(carryLogins).toHaveBeenCalledWith(context);
+    // after the fingerprint settled (the machine's own page), before the page goes anywhere
+    const settledAt = vi.mocked(waitForFingerprintToSettle).mock.invocationCallOrder[0];
+    const carriedAt = carryLogins.mock.invocationCallOrder[0];
+    const navigatedAt = primaryPage.goto.mock.invocationCallOrder[0];
+    expect(settledAt).toBeLessThan(carriedAt);
+    expect(carriedAt).toBeLessThan(navigatedAt);
+    expect(session.cloudLogins).toEqual([{ domain: 'github.com', cookies: 8 }, { domain: 'juejin.cn', error: 'no extension connected' }]);
+  });
+
+  it('carries no login when none is configured (the config here is empty)', async () => {
+    const session = await createSession('work', 'https://example.com', { cloud: true }, { carryLogins: undefined });
+
+    expect(session.cloudLogins).toBeUndefined();
+    expect(primaryPage.goto).toHaveBeenCalledTimes(1);
+  });
+
+  it('is created all the same when carrying the logins fails', async () => {
+    const session = await createSession('work', undefined, { cloud: true }, {
+      carryLogins: async () => { throw new Error('config unreadable'); },
+    });
+
+    expect(session.page).toBe(primaryPage);
+    expect(session.cloudLogins).toEqual([{ domain: '*', error: 'logins not carried: config unreadable' }]);
+  });
+
   it('does not pick a page that is already on a site', async () => {
     await createSession('work', undefined, { cloud: true });
 
