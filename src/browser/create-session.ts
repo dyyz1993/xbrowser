@@ -210,6 +210,7 @@ export async function createSessionImpl(
     isCDP,
     cdpEndpoint: options?.cdpEndpoint,
     ...(isCDP ? { reusedExistingPage } : {}),
+    ...(!isCDP && b.appBundle ? { appBundle: b.appBundle, browserPid: b.processId } : {}),
   });
   deps.logSessionEvent('create_session', `name="${name}" id="${session.id}" url="${url || '(no url)'}" isCDP=${isCDP} cdpEndpoint=${options?.cdpEndpoint || '(none)'}`);
   await deps.installNetworkCapture(page, name);

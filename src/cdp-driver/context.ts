@@ -60,6 +60,10 @@ export class XBContextImpl implements XBContext {
   }
 
   /** sup-s12: 自签/无效证书放行——经 context 传给 page 层（原为死字段） */
+  get emulateFocus(): boolean | undefined {
+    return this.options.emulateFocus;
+  }
+
   get ignoreHTTPSErrors(): boolean | undefined {
     return this.options.ignoreHTTPSErrors;
   }

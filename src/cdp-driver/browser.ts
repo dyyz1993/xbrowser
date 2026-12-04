@@ -19,7 +19,7 @@ import { CDPConnection } from './connection.js';
 import { XBContextImpl } from './context.js';
 import { errMsg } from '../utils/error.js';
 import type { XBBrowser, XBContext, XBContextOptions } from './types.js';
-import type { ChildProcess } from 'node:child_process';
+import type { BrowserProcess } from './launcher.js';
 
 interface BrowserContextInfo {
   contextId: string;
@@ -31,7 +31,7 @@ export class XBBrowserImpl implements XBBrowser {
   private _emitter = new EventEmitter();
   private _contexts = new Map<string, BrowserContextInfo>();
   private _disconnected = false;
-  private childProcess: ChildProcess | null = null;
+  private childProcess: BrowserProcess | null = null;
   private tmpDir: string | undefined;
   private _exitHandler: (() => void) | null = null;
   /**
@@ -43,10 +43,15 @@ export class XBBrowserImpl implements XBBrowser {
 
   constructor(
     conn: CDPConnection,
-    childProcess?: ChildProcess,
+    childProcess?: BrowserProcess,
     tmpDir?: string,
     cdpEndpoint?: string,
-    private launchOpts?: { stealthConfig?: Partial<import('./stealth.js').StealthConfig> },
+    private launchOpts?: {
+      stealthConfig?: Partial<import('./stealth.js').StealthConfig>;
+      hidden?: boolean;
+    },
+    /** macOS app bundle the browser was started from (hidden launch) */
+    readonly appBundle?: string,
   ) {
     this.conn = conn;
     this.childProcess = childProcess ?? null;
@@ -78,6 +83,10 @@ export class XBBrowserImpl implements XBBrowser {
 
   get disconnected(): boolean {
     return this._disconnected;
+  }
+
+  get processId(): number | undefined {
+    return this.childProcess?.pid;
   }
 
   /** The underlying CDP connection (for advanced use) */
@@ -143,6 +152,9 @@ export class XBBrowserImpl implements XBBrowser {
     // S194: launch 级 stealthConfig 作为 context 默认（显式 opts 优先）
     if (this.launchOpts?.stealthConfig && !opts.stealthConfig) {
       opts = { ...opts, stealthConfig: this.launchOpts.stealthConfig };
+    }
+    if (this.launchOpts?.hidden && opts.emulateFocus === undefined) {
+      opts = { ...opts, emulateFocus: true };
     }
     if (this._disconnected) {
       throw new Error('Browser is disconnected');
@@ -384,7 +396,7 @@ export class XBBrowserImpl implements XBBrowser {
     for (const [ctxId, pages] of pagesByContext) {
       if (this._contexts.has(ctxId)) continue;
 
-      const context = new XBContextImpl(this.conn, ctxId, this, {});
+      const context = new XBContextImpl(this.conn, ctxId, this, this.launchOpts?.hidden ? { emulateFocus: true } : {});
 
       for (const p of pages) {
         // 注册表去重：显式 attach 的回显事件 / auto-attach 补附着会并发建

@@ -41,6 +41,8 @@ export function handleSessionHelp(): string {
     'Commands:',
     '  close [--name <name>]       Close session',
     '  list, ls                    List active sessions',
+    '  show [--name <name>]        Bring a hidden (--headed) session\'s window to the front',
+    '  hide [--name <name>]        Hide that window again',
     '  handoff <name>              Print the Viewer link for a named session',
     '  save <name>                 Save login state from a local session',
     '  restore <name>              Restore saved login state in a fresh session',

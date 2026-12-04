@@ -169,6 +169,12 @@ export class XBPageImpl implements XBPage {
     // Enable required CDP domains
     await this.conn.send('Page.enable', undefined, this.sessionId);
     await this.conn.send('Runtime.enable', undefined, this.sessionId);
+    // A hidden headed browser is never the frontmost application, so its pages
+    // would see themselves as unfocused. Tell them otherwise: pages that wait
+    // for focus (editors, captchas, media) then behave as if someone were watching.
+    if (this._contextImpl.emulateFocus) {
+      await this.conn.send('Emulation.setFocusEmulationEnabled', { enabled: true }, this.sessionId).catch(() => {});
+    }
     await this.conn.send('Network.enable', undefined, this.sessionId);
     // DOM agent: without DOM.enable, DOM.getDocument can hang forever on
     // freshly-attached tab sessions (d07: target=_blank tab switch froze every

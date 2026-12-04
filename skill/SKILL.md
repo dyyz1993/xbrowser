@@ -143,7 +143,9 @@ import {
 ### Browser Sessions
 
 ```bash
-xbrowser goto https://example.com                       # Auto-start
+xbrowser goto https://example.com                       # Auto-start (headless)
+xbrowser --headed --session work goto https://example.com  # Real headed browser, hidden on macOS (no focus steal)
+xbrowser session show --session work                    # Bring that hidden window out when needed (and `session hide` to tuck back)
 xbrowser --cdp 9222 title                               # Connect existing browser
 xbrowser --cdp auto title                               # Auto-discover
 ```
@@ -219,6 +221,7 @@ xbrowser chrome-bridge exec --cmd setFiles --args '{"tabId":123,"selector":"inpu
 | Variable | Purpose | Example |
 |----------|---------|---------|
 | `XBROWSER_SESSION` | Default session name (overridden by `--session`) | `export XBROWSER_SESSION=my-task` |
+| `XBROWSER_HEADED` | Start self-launched sessions with a hidden headed browser (`1`) | `export XBROWSER_HEADED=1` |
 | `XBROWSER_CDP` | Default CDP endpoint (overridden by `--cdp`) | `export XBROWSER_CDP=http://localhost:9221` |
 
 ### Command Chains

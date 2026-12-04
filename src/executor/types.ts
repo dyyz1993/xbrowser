@@ -22,6 +22,8 @@ export interface ChainOptions {
   frame?: string;
   fixedSession?: boolean;
   handoff?: () => Promise<boolean>;
+  /** --headed: the chain's session gets a hidden headed browser */
+  headed?: boolean;
 }
 
 export interface ChainStepResult {

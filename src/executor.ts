@@ -86,7 +86,7 @@ export async function executeCommand(
   commandName: string,
   params: Record<string, unknown>,
   sessionName: string = 'default',
-  extraOpts?: { cdpEndpoint?: string; skipCleanup?: boolean; timeout?: number; _recoveryAttempted?: boolean; bridge?: boolean }
+  extraOpts?: { cdpEndpoint?: string; skipCleanup?: boolean; timeout?: number; _recoveryAttempted?: boolean; bridge?: boolean; headed?: boolean }
 ): Promise<ExecutionResult> {
   const guardResult = await guardCheck(commandName);
   if (guardResult?.blocked) {
@@ -183,11 +183,11 @@ export async function executeCommand(
     // Long-running agent loops (vision-task: N × VLM round-trips ≈ 5-15s/step)
     // outlive the default 120s exec RPC.
     const longRunning = /^(vision-task|task|crawl|scrape|record|replay)$/.test(commandName);
-    const result = await forwardExec(
-      commandName, params, sessionName, extraOpts?.cdpEndpoint,
-      longRunning ? 20 * 60_000 : undefined,
-      extraOpts?.bridge,
-    );
+    // --headed 是第 7 个参数：只在带它时多传，其余调用的参数形状不变
+    const fwdTimeout = longRunning ? 20 * 60_000 : undefined;
+    const result = extraOpts?.headed
+      ? await forwardExec(commandName, params, sessionName, extraOpts?.cdpEndpoint, fwdTimeout, extraOpts?.bridge, true)
+      : await forwardExec(commandName, params, sessionName, extraOpts?.cdpEndpoint, fwdTimeout, extraOpts?.bridge);
     if (result) return result;
     // forwardExec returned null/undefined (e.g. daemon unreachable) — fall through to local execution
   }
@@ -238,6 +238,7 @@ export async function executeCommand(
     // No need for explicit session creation — sessions are auto-created via --session
     session = await createSession(sessionName, params.url as string | undefined, {
       cdpEndpoint: extraOpts?.cdpEndpoint,
+      headed: extraOpts?.headed,
     });
   }
   } // ← bridge 路由的 else 收尾

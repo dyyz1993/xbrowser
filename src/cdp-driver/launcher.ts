@@ -7,21 +7,44 @@
  * Replaces Playwright's chromium.launch() with zero external dependencies.
  */
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { errMsg } from '../utils/error.js';
 import { existsSync as fsExistsSync, rmSync } from 'node:fs';
 
 // ── Types ──────────────────────────────────────────────────────
 
+/**
+ * The slice of `ChildProcess` that the launcher's callers rely on to own a
+ * browser. A directly spawned Chrome is a ChildProcess; a hidden launch goes
+ * through LaunchServices (`open`), which hands back no child, so that browser
+ * is tracked by its PID instead.
+ */
+export interface BrowserProcess {
+  pid?: number;
+  exitCode: number | null;
+  signalCode: NodeJS.Signals | null;
+  killed: boolean;
+  kill(signal?: NodeJS.Signals): boolean;
+  on(event: 'error', listener: (err: Error) => void): unknown;
+  once(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
+}
+
+/** How the browser was started. */
+export type LaunchMode = 'headless' | 'headed' | 'hidden';
+
 export interface LaunchResult {
-  /** The child process */
-  process: ChildProcess;
+  /** Handle on the browser process (a real child, or a PID-tracked handle for a hidden launch) */
+  process: BrowserProcess;
   /** Browser-level WebSocket debugger URL (ws://...) */
   wsEndpoint: string;
   /** The port Chrome is listening on */
   port: number;
   /** Temp directory used by Chrome (for cleanup) */
   tmpDir?: string;
+  launchMode: LaunchMode;
+  /** macOS app bundle the browser was started from, when it was started through one */
+  appBundle?: string;
 }
 
 export interface ChromeLaunchOptions {
@@ -29,6 +52,12 @@ export interface ChromeLaunchOptions {
   executablePath?: string;
   /** Run in headless mode (default: true) */
   headless?: boolean;
+  /**
+   * Headed, but started hidden and never activated, so it never takes the
+   * user's focus or shows a window. macOS only, and only when the executable
+   * sits inside an app bundle; otherwise the browser starts headed and visible.
+   */
+  hidden?: boolean;
   /** Additional Chrome args */
   args?: string[];
   /** User data directory for persistent profile */
@@ -139,6 +168,7 @@ export async function launchChrome(options: ChromeLaunchOptions = {}): Promise<L
   const {
     executablePath,
     headless = true,
+    hidden = false,
     args: extraArgs = [],
     userDataDir,
     timeout = 30_000,
@@ -162,38 +192,30 @@ export async function launchChrome(options: ChromeLaunchOptions = {}): Promise<L
   }
 
   const port = await findFreePort();
-  const allArgs: string[] = [
-    ...DEFAULT_ARGS,
-    `--remote-debugging-port=${port}`,
-    '--remote-allow-origins=*',
-    '--disable-session-crashed-bubble',
-    '--disable-features=Translate,PasswordLeakDetection',
-  ];
-
-  if (headless) {
-    // Use --headless for broad compatibility. --headless=new has port binding
-    // issues on some Chrome versions (148+).
-    allArgs.push('--headless', '--hide-scrollbars', '--mute-audio');
-    // autoplay 策略（d61/S85 边界第 5 例实测记录）：此 headless 构建的
-    // muted autoplay 也被 NotAllowedError 拒（真机默认允许 muted）——
-    // no-user-gesture-required flag 实测无效，构建级限制（媒体站可据此
-    // 识别 headless，属暴露面而非可伪装项）。flag 保留：对其他构建可能
-    // 生效且无害。
-    allArgs.push('--autoplay-policy=no-user-gesture-required');
-  }
 
   let tmpDir: string | undefined;
-  if (userDataDir) {
-    allArgs.push(`--user-data-dir=${userDataDir}`);
-  } else {
+  if (!userDataDir) {
     // Use temp directory and ensure it exists
     const { mkdirSync } = await import('node:fs');
     tmpDir = `/tmp/xbrowser-chrome-${process.pid}-${Date.now()}`;
     mkdirSync(tmpDir, { recursive: true });
-    allArgs.push(`--user-data-dir=${tmpDir}`);
   }
 
-  allArgs.push(...extraArgs, 'about:blank');
+  const allArgs = composeLaunchArgs({ headless, port, userDataDir, profileDir: tmpDir, extraArgs });
+
+  // A hidden launch hands the start to LaunchServices (macOS `open`), which can
+  // only start an app bundle — anywhere else, or with a bare binary or a wrapper
+  // script, the browser gets the visible launch.
+  const wantsHidden = !headless && hidden === true;
+  const appBundle = wantsHidden && process.platform === 'darwin' ? resolveAppBundle(chromePath) : null;
+  if (wantsHidden && !appBundle) {
+    console.error(
+      `[launcher] hidden launch needs macOS and an executable inside an app bundle; "${chromePath}" on ${process.platform} gets a headed, visible window instead`,
+    );
+  }
+  if (appBundle) {
+    return launchHidden({ appBundle, allArgs, port, tmpDir, timeout, env });
+  }
 
   const childEnv = {
     ...process.env,
@@ -247,7 +269,7 @@ export async function launchChrome(options: ChromeLaunchOptions = {}): Promise<L
   // Wait for CDP endpoint
   try {
     const wsEndpoint = await waitForCDPReady(port, timeout, child);
-    return { process: child, wsEndpoint, port, tmpDir };
+    return { process: child, wsEndpoint, port, tmpDir, launchMode: headless ? 'headless' : 'headed' };
   } catch (err) {
     // The caller never receives this process, so nothing else would kill it:
     // without this cleanup a startup timeout leaves an orphan Chromium and
@@ -279,6 +301,196 @@ export async function connectToCDP(rawEndpoint: string): Promise<string> {
 }
 
 // ── Helpers ────────────────────────────────────────────────────
+
+/** The Chromium command line for one launch, without the executable. */
+export function composeLaunchArgs(input: {
+  headless: boolean;
+  port: number;
+  userDataDir?: string;
+  /** Temp profile used when no userDataDir is given */
+  profileDir?: string;
+  extraArgs?: string[];
+}): string[] {
+  const allArgs: string[] = [
+    ...DEFAULT_ARGS,
+    `--remote-debugging-port=${input.port}`,
+    '--remote-allow-origins=*',
+    '--disable-session-crashed-bubble',
+    '--disable-features=Translate,PasswordLeakDetection',
+  ];
+
+  if (input.headless) {
+    // Use --headless for broad compatibility. --headless=new has port binding
+    // issues on some Chrome versions (148+).
+    allArgs.push('--headless', '--hide-scrollbars', '--mute-audio');
+    // autoplay 策略（d61/S85 边界第 5 例实测记录）：此 headless 构建的
+    // muted autoplay 也被 NotAllowedError 拒（真机默认允许 muted）——
+    // no-user-gesture-required flag 实测无效，构建级限制（媒体站可据此
+    // 识别 headless，属暴露面而非可伪装项）。flag 保留：对其他构建可能
+    // 生效且无害。
+    allArgs.push('--autoplay-policy=no-user-gesture-required');
+  }
+
+  const profileDir = input.userDataDir ?? input.profileDir;
+  if (profileDir) allArgs.push(`--user-data-dir=${profileDir}`);
+
+  allArgs.push(...(input.extraArgs ?? []), 'about:blank');
+  return allArgs;
+}
+
+/**
+ * The macOS app bundle an executable belongs to, or null when it is a bare
+ * binary or a wrapper script. LaunchServices starts apps, not binaries.
+ */
+export function resolveAppBundle(executablePath: string): string | null {
+  const m = /^(.*\.app)\/Contents\/MacOS\/[^/]+$/.exec(executablePath);
+  return m ? m[1] : null;
+}
+
+/**
+ * Start the browser through LaunchServices, hidden and without activation:
+ * it never shows a window and never takes the user's focus, yet renders and
+ * takes input like any headed browser. (Measured on 2026-12-04: the frontmost
+ * application and the on-screen window list stay unchanged; CDP clicks and
+ * keys arrive as trusted events; screenshots are fine.)
+ *
+ * The app does not inherit this process's environment — only the variables
+ * given in `env` are passed, through `open --env`.
+ */
+async function launchHidden(input: {
+  appBundle: string;
+  allArgs: string[];
+  port: number;
+  tmpDir?: string;
+  timeout: number;
+  env?: Record<string, string>;
+}): Promise<LaunchResult> {
+  const { appBundle, allArgs, port, tmpDir, timeout, env } = input;
+  const openArgs = ['-g', '-j', '-n', '-a', appBundle];
+  for (const [name, value] of Object.entries(env ?? {})) openArgs.push('--env', `${name}=${value}`);
+  openArgs.push('--args', ...allArgs);
+
+  const open = spawn('/usr/bin/open', openArgs, { stdio: ['ignore', 'ignore', 'pipe'] });
+  let openStderr = '';
+  open.stderr?.on('data', (data: Buffer) => { openStderr += data.toString(); });
+  const openCode = await new Promise<number | null>((resolve) => open.once('exit', (code) => resolve(code)));
+  if (openCode !== 0) {
+    if (tmpDir) await cleanupTmpDirWithRetry(tmpDir);
+    throw new Error(
+      `Could not start "${appBundle}" hidden (open exited with code ${openCode}): ${openStderr.trim() || '(no stderr)'}`,
+    );
+  }
+
+  try {
+    const wsEndpoint = await waitForCDPReady(port, timeout);
+    const pid = await findPidListeningOn(port);
+    if (pid === undefined) {
+      throw new Error(`The browser answers on port ${port} but its process could not be identified (lsof returned no PID)`);
+    }
+    return { process: new PidTrackedProcess(pid), wsEndpoint, port, tmpDir, launchMode: 'hidden', appBundle };
+  } catch (err) {
+    // The caller never receives a process handle here, so nothing else would
+    // shut the browser down: close it over its own DevTools endpoint before
+    // removing the profile (ERR-20261125-004, same shape as the spawn path).
+    await closeBrowserViaCdp(port);
+    if (tmpDir) await cleanupTmpDirWithRetry(tmpDir);
+    throw new Error(`${errMsg(err)} (hidden launch of "${appBundle}", profile removed)`);
+  }
+}
+
+/**
+ * A browser that was started through LaunchServices is not our child, so it
+ * is tracked by PID. It offers what callers need from a ChildProcess: a PID,
+ * an exit code, `kill()`, and an `exit` event (found by polling, since there
+ * is no SIGCHLD for it).
+ */
+export class PidTrackedProcess extends EventEmitter implements BrowserProcess {
+  pid: number | undefined;
+  exitCode: number | null = null;
+  signalCode: NodeJS.Signals | null = null;
+  killed = false;
+  private _poll: NodeJS.Timeout | null = null;
+
+  constructor(pid: number, private isAlive: (pid: number) => boolean = pidIsAlive, pollMs = 300) {
+    super();
+    this.pid = pid;
+    this._poll = setInterval(() => {
+      if (this.exitCode !== null) return;
+      if (this.pid !== undefined && !this.isAlive(this.pid)) this._finish();
+    }, pollMs);
+    this._poll.unref();
+  }
+
+  private _finish(): void {
+    if (this.exitCode !== null) return;
+    // How a process we do not own exited is not observable; callers only need
+    // to know that it is gone, which a non-null exitCode means.
+    this.exitCode = 0;
+    if (this._poll) clearInterval(this._poll);
+    this._poll = null;
+    this.emit('exit', 0, null);
+  }
+
+  kill(signal: NodeJS.Signals = 'SIGTERM'): boolean {
+    try {
+      this.killed = true;
+      process.kill(this.pid as number, signal);
+      return true;
+    } catch {
+      return false; // already gone; the poller reports the exit
+    }
+  }
+}
+
+function pidIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM: the process exists but belongs to another user
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/** The PID listening on a local TCP port. lsof is the port-to-PID lookup; nothing is matched by process name. */
+async function findPidListeningOn(port: number, attempts = 15): Promise<number | undefined> {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const out = await runAndCapture('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t']);
+    const first = out.split('\n').map((s) => s.trim()).find(Boolean);
+    if (first && /^\d+$/.test(first)) return Number(first);
+    await sleep(200);
+  }
+  return undefined;
+}
+
+function runAndCapture(cmd: string, args: string[]): Promise<string> {
+  return new Promise((resolve) => {
+    try {
+      const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'ignore'] });
+      let out = '';
+      child.stdout?.on('data', (data: Buffer) => { out += data.toString(); });
+      child.once('error', () => resolve(''));
+      child.once('exit', () => resolve(out));
+    } catch {
+      resolve('');
+    }
+  });
+}
+
+/** Shut a browser down through its own DevTools endpoint — for a browser whose PID we do not have. */
+async function closeBrowserViaCdp(port: number): Promise<void> {
+  try {
+    const wsEndpoint = await resolveEndpointFromHTTP(`http://127.0.0.1:${port}`);
+    const ws = new WebSocket(wsEndpoint);
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 2000);
+      ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+      ws.onclose = () => { clearTimeout(timer); resolve(); };
+      ws.onerror = () => { clearTimeout(timer); resolve(); };
+    });
+    ws.close();
+  } catch { /* nothing is listening: already gone */ }
+}
 
 /**
  * 合并 CDP endpoint 与 HTTP 路径。endpoint 可能带 query（如
@@ -318,13 +530,13 @@ async function findFreePort(): Promise<number> {
 async function waitForCDPReady(
   port: number,
   timeoutMs: number,
-  child: ChildProcess,
+  child?: BrowserProcess,
 ): Promise<string> {
   const deadline = Date.now() + timeoutMs;
 
   while (Date.now() < deadline) {
     // Check if process died
-    if (child.exitCode !== null && child.exitCode !== 0) {
+    if (child && child.exitCode !== null && child.exitCode !== 0) {
       throw new Error(`Chrome exited with code ${child.exitCode} before CDP became ready`);
     }
 
@@ -375,9 +587,9 @@ export interface CDPTargetInfo {
 }
 
 /**
- * Terminate a Chrome child process gracefully and clean up temp directory.
+ * Terminate the browser process gracefully and clean up temp directory.
  */
-export async function killChrome(child: ChildProcess, tmpDir?: string): Promise<void> {
+export async function killChrome(child: BrowserProcess, tmpDir?: string): Promise<void> {
   if (child.exitCode !== null) {
     // Already exited — just clean up temp dir if any. Chromium's helper
     // processes may still be flushing files for a moment, so retry instead of

@@ -11,6 +11,10 @@
 
 export interface XBBrowser {
   readonly disconnected: boolean;
+  /** macOS app bundle the browser was started from, when started hidden through one */
+  readonly appBundle?: string;
+  /** PID of the browser process when xbrowser owns it (launched, not attached) */
+  readonly processId?: number;
 
   close(): Promise<void>;
   /**
@@ -42,6 +46,8 @@ export interface XBContextOptions {
   /** sup-s9: HTTP Basic/Digest 凭证——Fetch.authRequired 自动 ProvideCredentials；
    * 缺省 CancelAuth（快速失败，不弹认证框不挂起） */
   httpCredentials?: { username: string; password: string };
+  /** Hidden headed sessions: the page is told it is focused, although its window is never in front */
+  emulateFocus?: boolean;
 }
 
 // ── Context ────────────────────────────────────────────────────
@@ -453,6 +459,8 @@ export interface XBRequest {
 
 export interface XBLaunchOptions {
   headless?: boolean;
+  /** Headed, but started hidden and never activated (macOS only; see launcher.ts) */
+  hidden?: boolean;
   /** S194: stealth 配置（UA-CH 档案等）——launch 级注入，所有 context/page 继承 */
   stealthConfig?: Partial<import('./stealth.js').StealthConfig>;
   executablePath?: string;

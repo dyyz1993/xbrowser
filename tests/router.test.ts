@@ -6,13 +6,15 @@ vi.mock('@dyyz1993/xcli-core', async (importOriginal) => {
   // splitCommand / unquote 用真实实现：router 的引号分词必须与链执行器同源
   const actual = await importOriginal<typeof import('@dyyz1993/xcli-core')>();
   return {
-    parseArgs: (argv: string[]) => {
+    parseArgs: (argv: string[], parseOpts?: { booleanFlags?: string[] }) => {
       const positional: string[] = [];
       const options: Record<string, unknown> = {};
+      // like the real parser: a flag listed in booleanFlags never takes the next token as its value
+      const booleanFlags = new Set((parseOpts?.booleanFlags ?? []).map((name) => `--${name}`));
       for (let i = 0; i < argv.length; i++) {
         if (argv[i].startsWith('--')) {
           const key = argv[i].slice(2);
-          if (i + 1 < argv.length && !argv[i + 1].startsWith('-')) {
+          if (!booleanFlags.has(argv[i]) && i + 1 < argv.length && !argv[i + 1].startsWith('-')) {
             options[key] = argv[++i];
           } else {
             options[key] = true;
@@ -1189,6 +1191,35 @@ describe('router', () => {
         'json',
         undefined
       );
+    });
+
+    // --headed（隐藏的有头浏览器）同样是布尔 flag：紧跟其后的引号命令不是 flag 值
+    it('treats --headed as a boolean global flag and hands it to the command route', async () => {
+      const { executeChain } = await import('../src/executor.js');
+      const { handleBrowserCommand } = await import('../src/cli/index.js');
+
+      await routeCommand(['--session', 'work', '--headed', 'goto https://example.com']);
+
+      expect(executeChain).not.toHaveBeenCalled();
+      expect(handleBrowserCommand).toHaveBeenCalledWith(
+        'goto',
+        ['https://example.com'],
+        expect.objectContaining({ headed: true, session: 'work' }),
+        'work',
+        'text',
+        undefined
+      );
+    });
+
+    it('keeps --headed out of a quoted chain and passes it to the chain executor as an option', async () => {
+      const { executeChain } = await import('../src/executor.js');
+
+      await routeCommand(['--session', 'work', '--headed', 'goto https://example.com && title']);
+
+      expect(executeChain).toHaveBeenCalledTimes(1);
+      const [chain, chainOptions] = vi.mocked(executeChain).mock.calls[0] as [string, { headed?: boolean; sessionName?: string }];
+      expect(chain).not.toContain('--headed');
+      expect(chainOptions).toMatchObject({ headed: true, sessionName: 'work' });
     });
 
     it('keeps plugin steps and their in-chain flags intact when routing with --session', async () => {

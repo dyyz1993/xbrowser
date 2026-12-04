@@ -14,6 +14,8 @@ Usage:
 Commands:
   session close [--session <name>]  Close session
   session list                      List sessions
+  session show [--session <name>]   Bring a hidden (--headed) session's window out
+  session hide [--session <name>]   Hide that window again
   session kill [--session <name>]   Kill session
 
   goto <url>                        Navigate to URL
@@ -148,6 +150,7 @@ Global Flags:
   --json                            Output as JSON
   --yaml                            Output as YAML
   --session <name>                  Use specific session
+  --headed                          Start a headed browser hidden (macOS; no window, no focus steal)
   --cdp <endpoint>                  Connect via CDP (url, port, or 'auto')
   --help, -h                        Show help
 `);

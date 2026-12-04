@@ -17,7 +17,7 @@ import { createServer, type Server, type IncomingMessage, type ServerResponse } 
 import { existsSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findChrome, launchChrome } from '../../src/cdp-driver/launcher.js';
+import { findChrome, launchChrome, type BrowserProcess } from '../../src/cdp-driver/launcher.js';
 import { killAllDaemonProcesses } from '../../src/daemon/daemon.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -128,7 +128,7 @@ describe.skipIf(!CLI_READY || CI)('OOPIF --frame CLI 冒烟（dist/cli.js 端到
   let p2 = 0;
   let server1: Server;
   let server2: Server;
-  let chrome: { process: ChildProcess; port: number };
+  let chrome: { process: BrowserProcess; port: number };
   let CDP = '';
   let A_URL = '';
   let FRAME_D = '';

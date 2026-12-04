@@ -259,11 +259,37 @@ export async function forwardSessionClose(name: string): Promise<{ ok: boolean }
   return rpcCall<{ ok: boolean }>('session:close', { name }, 10000);
 }
 
-export async function forwardSessionList(): Promise<Array<{ id: string; name: string; url: string | null }>> {
-  return rpcCall<Array<{ id: string; name: string; url: string | null }>>('session:list', {}, 5000);
+export interface SessionListEntry {
+  id: string;
+  name: string;
+  url: string | null;
+  /** 'headless' | 'hidden' | 'cdp' | 'bridge' */
+  mode?: string;
+  /** present for a hidden (--headed) session: the macOS app bundle it runs in */
+  appBundle?: string;
+  /** present for a hidden (--headed) session: the PID of its browser process */
+  pid?: number;
+}
+
+export async function forwardSessionList(): Promise<SessionListEntry[]> {
+  return rpcCall<SessionListEntry[]>('session:list', {}, 5000);
 }
 
 // ─── Command execution ───────────────────────────────────────────
+
+/** The RPC payload for a command. Only the routing options that are set travel with it. */
+export function buildExecRpcParams(
+  command: string,
+  params: Record<string, unknown>,
+  session: string,
+  routing: { cdpEndpoint?: string; bridge?: boolean; headed?: boolean },
+): Record<string, unknown> {
+  const rpcParams: Record<string, unknown> = { command, params, session };
+  if (routing.cdpEndpoint) rpcParams.cdpEndpoint = routing.cdpEndpoint;
+  if (routing.bridge) rpcParams.bridge = true;
+  if (routing.headed) rpcParams.headed = true;
+  return rpcParams;
+}
 
 export async function forwardExec(
   command: string,
@@ -272,10 +298,9 @@ export async function forwardExec(
   cdpEndpoint?: string,
   timeoutMs: number = 120000,
   bridge?: boolean,
+  headed?: boolean,
 ): Promise<ExecutionResult> {
-  const rpcParams: Record<string, unknown> = { command, params, session };
-  if (cdpEndpoint) rpcParams.cdpEndpoint = cdpEndpoint;
-  if (bridge) rpcParams.bridge = true;
+  const rpcParams = buildExecRpcParams(command, params, session, { cdpEndpoint, bridge, headed });
   try {
     return await rpcCall<ExecutionResult>('exec', rpcParams, timeoutMs);
   } catch (e) {
@@ -290,10 +315,9 @@ export async function forwardPluginExec(
   cdpEndpoint?: string,
   timeoutMs: number = 120000,
   bridge?: boolean,
+  headed?: boolean,
 ): Promise<ExecutionResult> {
-  const rpcParams: Record<string, unknown> = { command, params, session };
-  if (cdpEndpoint) rpcParams.cdpEndpoint = cdpEndpoint;
-  if (bridge) rpcParams.bridge = true;
+  const rpcParams = buildExecRpcParams(command, params, session, { cdpEndpoint, bridge, headed });
   try {
     return await rpcCall<ExecutionResult>('plugin:exec', rpcParams, timeoutMs);
   } catch (e) {
@@ -305,9 +329,11 @@ export async function forwardChain(
   input: string,
   session: string = 'default',
   cdpEndpoint?: string,
+  headed?: boolean,
 ): Promise<unknown> {
   const params: Record<string, unknown> = { chain: input, session };
   if (cdpEndpoint) params.cdpEndpoint = cdpEndpoint;
+  if (headed) params.headed = true;
   try {
     return await rpcCall('chain', params, 120000);
   } catch (e) {

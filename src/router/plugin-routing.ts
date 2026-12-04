@@ -84,7 +84,7 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
         // Only fall through to chain parsing if NOT a registered plugin site
         if (!site) {
           // Build chain input from non-global-flag args only
-          const globalFlagSet = new Set(['--session', '--cdp', '--json', '--yaml', '--help', '-h', '--version', '--output', '-o']);
+          const globalFlagSet = new Set(['--session', '--cdp', '--json', '--yaml', '--help', '-h', '--version', '--output', '-o', '--bridge', '--headed']);
           const cleanParts: string[] = [];
           // 链区在 cleanParts 中的位置（regionLast 为排他端点）：链区 token 已被
           // router unquote，重组时要用原始串（chainRaw）替换，见下方 fullInput。
@@ -300,9 +300,13 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
             const userTimeout = typeof params.timeout === 'number' && params.timeout > 0 ? params.timeout * 1000 + 30000 : undefined;
             // --bridge / XBROWSER_BRIDGE=1：首次把会话建在用户浏览器里（与内置命令同一个开关）
             const bridgeFlag = options.bridge === true || String(options.bridge) === 'true' || process.env.XBROWSER_BRIDGE === '1';
+            // --headed / XBROWSER_HEADED=1：首次把会话建在隐藏的有头浏览器里（没有 --cdp/--bridge 时才生效）
+            const headedFlag = !cdpEndpoint && !bridgeFlag && (options.headed === true || String(options.headed) === 'true' || process.env.XBROWSER_HEADED === '1');
             // daemon 原样返回插件的结果，不带耗时；用这次转发的往返时间兜底
             const forwardStart = Date.now();
-            const result = await forwardPluginExec(`${command}.${subCommand}`, params, sessionName, cdpEndpoint, userTimeout, bridgeFlag);
+            const result = headedFlag
+              ? await forwardPluginExec(`${command}.${subCommand}`, params, sessionName, cdpEndpoint, userTimeout, bridgeFlag, true)
+              : await forwardPluginExec(`${command}.${subCommand}`, params, sessionName, cdpEndpoint, userTimeout, bridgeFlag);
             const resultData = result && typeof result === 'object' && 'data' in result ? (result.data as Record<string, unknown> | undefined) : undefined;
             if (result && result.success === false && resultData?.code === 'LOGIN_REQUIRED') {
               process.exitCode = 1;
@@ -372,7 +376,9 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
             }).catch(() => null);
             session = bridgeSession ?? await findOrRestoreSession(sessionName, cdpEndpoint);
             if (!session) {
-              session = await createSession(sessionName, undefined, cdpEndpoint ? { cdpEndpoint } : {});
+              // --headed / XBROWSER_HEADED=1：没有 --cdp 时，首次把会话建在隐藏的有头浏览器里
+              const headed = !cdpEndpoint && (options.headed === true || String(options.headed) === 'true' || process.env.XBROWSER_HEADED === '1');
+              session = await createSession(sessionName, undefined, cdpEndpoint ? { cdpEndpoint } : headed ? { headed: true } : {});
             }
           }
 

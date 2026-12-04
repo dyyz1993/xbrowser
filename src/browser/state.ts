@@ -20,6 +20,10 @@ export interface ManagedSession {
   reusedExistingPage?: boolean;
   /** --session 统一路由：chrome-bridge 通道会话（page 是 BridgePage，close 即 task-close） */
   bridge?: { taskName: string; tabId: number };
+  /** --headed: a headed browser started hidden; `session show` brings it out */
+  appBundle?: string;
+  /** PID of that browser process — `session show` / `session hide` act on exactly this process */
+  browserPid?: number;
 }
 
 export interface SessionDiskMeta {
@@ -39,6 +43,8 @@ export interface SessionDiskMeta {
 
 export interface BrowserLaunchOptions {
   headless?: boolean;
+  /** --headed: a real (headed) browser, started hidden on macOS so it never takes the focus */
+  headed?: boolean;
   executablePath?: string;
   cdpEndpoint?: string;
   intercept?: boolean | CDPInterceptorConfig;

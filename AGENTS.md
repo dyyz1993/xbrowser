@@ -77,10 +77,15 @@ npm link            # 让 xbrowser 命令全局可用
 ### 3.2 启动浏览器并跑第一个命令
 
 ```bash
-# 方式 1: 让 xbrowser 自己启动浏览器
+# 方式 1: 让 xbrowser 自己启动浏览器（默认 headless；需要真有头且不抢焦点时加 --headed）
 xbrowser goto https://example.com
+xbrowser --headed --session work goto https://example.com
 xbrowser title
 xbrowser screenshot --output output/example.png
+
+# 隐藏有头会话需要人工看真实窗口时（唯一有意切焦点的操作）
+xbrowser session show --session work
+xbrowser session hide --session work
 
 # 方式 2: 连接已经开着的浏览器（推荐用于复用用户登录态）
 xbrowser --cdp 9222 title
