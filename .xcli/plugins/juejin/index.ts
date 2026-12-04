@@ -307,6 +307,76 @@ function observedDraftTip(page: Page): string[] {
   }
 }
 
+/** What the open page shows about the account, read in one round trip (see `loginProbe`). */
+interface LoginProbe {
+  /** An account avatar that is actually rendered */
+  avatarVisible: boolean;
+  /** A rendered login entry: `.login-button`, or a button / link whose trimmed text is exactly 登录 */
+  loginControlVisible: boolean;
+  /** The page is the login page */
+  onLoginPath: boolean;
+}
+
+/**
+ * Signed in, signed out, or nothing to go by yet.
+ *
+ * Measured 2026-12-04/05 on juejin.cn in a cloud browser: right after `goto`
+ * returns, `document.body.textContent` starts with an inline SPA router script
+ * (`(function () { const pages = [ /^\/$/, …`), so the first 200 characters are
+ * script source, not visible text. The old test — those characters contain 登录 or
+ * 注册 — read code: on the anonymous home page the 登录 button sits after the
+ * script, outside the window, and the test answered "logged in". Its other rule —
+ * an empty body means logged out — took a page that was merely still blank (still
+ * at about:blank after a navigation that got no response) for a logged-out one.
+ * Plugin commands run right after `goto`, so they hit both windows.
+ *
+ * No text is searched any more — not `textContent`, which holds script source, and
+ * not `innerText` either, which cannot tell an entry from the word in prose. The
+ * page decides by what it renders, all of it read in one evaluate:
+ *   1. a rendered avatar, no rendered 登录 entry and not the login page is the
+ *      positive signal: signed in;
+ *   2. the login page is never a signed-in page;
+ *   3. a rendered 登录 entry means signed out, whatever else is on the page — it
+ *      outranks the avatar, because a signed-out feed shows other authors' avatars
+ *      (`[class*="avatar"] img`) too;
+ *   4. nothing rendered either way (a blank page, or the SPA has not mounted yet)
+ *      is no evidence of anything: the guard passes and the command's own
+ *      navigation ends up on whatever the site decides.
+ */
+async function isLoggedIn(page: Page): Promise<boolean> {
+  try {
+    const probe = await page.evaluate<LoginProbe, unknown[]>(loginProbe);
+    if (probe.avatarVisible && !probe.loginControlVisible && !probe.onLoginPath) return true;
+    if (probe.onLoginPath || probe.loginControlVisible) return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The probe itself. It runs in the page (`page.evaluate` serialises it), so it
+ * closes over nothing. "Rendered" means laid out with a size: `offsetParent` is
+ * null for `position: fixed` elements as well as for hidden ones, so the
+ * bounding rect is what counts.
+ */
+function loginProbe(): LoginProbe {
+  const rendered = (el: Element): boolean => {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const avatars = Array.from(document.querySelectorAll('img[class*="avatar"], [class*="avatar"] img'));
+  const entries = Array.from(document.querySelectorAll('.login-button, button, a'))
+    .filter((el) => el.classList.contains('login-button') || (el.textContent || '').trim() === '登录');
+  return {
+    avatarVisible: avatars.some(rendered),
+    loginControlVisible: entries.some(rendered),
+    onLoginPath: location.pathname.startsWith('/login'),
+  };
+}
+
 export default function (xcli: XCLIAPI): void {
   const site = xcli.createSite({
     name: 'juejin',
@@ -317,16 +387,7 @@ export default function (xcli: XCLIAPI): void {
       const ctxAny = ctx as unknown as Record<string, unknown>;
       const page = ctxAny.page as import('../types').Page;
       if (!page) return true;
-      try {
-        const url = page.url();
-        if (url.includes('/login')) return false;
-        const body = await page.evaluate(() => document.body?.textContent?.trim().slice(0, 200) || '') as string;
-        if (!body) return false;
-        if (body.includes('登录') || body.includes('注册')) return false;
-        return true;
-      } catch {
-        return true;
-      }
+      return isLoggedIn(page);
     },
   });
 
