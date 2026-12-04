@@ -71,6 +71,7 @@ vi.mock('../../src/cloud/registry.js', () => ({
   cloudRegistryFile: vi.fn(() => '/unused/cloud-sessions.json'),
 }));
 vi.mock('../../src/cloud/page-ready.js', () => ({ waitForFingerprintToSettle: vi.fn().mockResolvedValue(true) }));
+vi.mock('../../src/config.js', () => ({ loadConfig: vi.fn(() => ({})) }));   // the tests decide what is configured, not this machine
 vi.mock('../../src/recorder/session-recorder.js', () => ({ SessionRecorder: { cleanup: vi.fn() } }));
 // `cloud.login` and `cloud.proxy` come from this machine's real ~/.xbrowser/config.json. On a
 // machine where they are set, the default path of a test run reads the user's Chrome through the
@@ -94,6 +95,7 @@ const mockLaunch = launch as unknown as ReturnType<typeof vi.fn>;
 
 describe('a --cloud session', () => {
   beforeEach(() => {
+    delete process.env.XBROWSER_CLOUD;   // the tests decide explicitly; the env default would hijack them
     vi.clearAllMocks();
     browser.cloud = CLOUD;
     browser.disconnected = false;
@@ -267,6 +269,34 @@ describe('a --cloud session', () => {
       await closeSessionByName('local');
       expect(releaseCloudSession).not.toHaveBeenCalled();
       expect(context.close).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('with XBROWSER_CLOUD=1 in the environment (the CLI routes read it as --cloud)', () => {
+    afterEach(() => {
+      delete process.env.XBROWSER_CLOUD;
+    });
+
+    it('sends a createSession() that asked for nothing in particular to 极云浏览器, registered as with --cloud', async () => {
+      process.env.XBROWSER_CLOUD = '1';
+
+      const session = await createSession('by-env');
+
+      expect(mockLaunch).toHaveBeenCalledWith({ cloud: true });
+      expect(session.cloud).toBe(CLOUD);
+      expect(registerCloudSession).toHaveBeenCalledWith(CLOUD, OWNER);
+      expect(browser.newContext).not.toHaveBeenCalled();
+    });
+
+    it('does not take over a call that asked for a CDP endpoint', async () => {
+      process.env.XBROWSER_CLOUD = '1';
+      mockLaunch.mockResolvedValue({ browser: { ...browser, cloud: undefined }, wsEndpoint: 'ws://127.0.0.1:9222/devtools/browser/1' });
+
+      const session = await createSession('by-cdp', 'https://other.example/', { cdpEndpoint: 'ws://127.0.0.1:9222/devtools/browser/1' });
+
+      expect(mockLaunch).toHaveBeenCalledWith({ cdpEndpoint: 'ws://127.0.0.1:9222/devtools/browser/1' });
+      expect(session.cloud).toBeUndefined();
+      expect(registerCloudSession).not.toHaveBeenCalled();
     });
   });
 });

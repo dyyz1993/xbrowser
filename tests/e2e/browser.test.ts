@@ -1,5 +1,17 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import * as fs from 'fs';
+/**
+ * E2E: browser automation through the library, with the daemon mocked out — every command runs in
+ * this process.
+ *
+ * The pages come from tests/fixtures/e2e, served by this process (helpers/fixture-server.ts). They
+ * used to be example.com's, and these tests rotted when that page changed upstream.
+ *
+ * Where the browser runs is decided by helpers/cloud-or-chrome.ts: a Chrome on this machine, or
+ * 极云浏览器 when XBROWSER_CLOUD=1.
+ */
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 // Mock daemon to avoid 17s timeouts on every page-scope command
 vi.mock('../../src/client/daemon-client.js', () => ({
@@ -13,18 +25,19 @@ vi.mock('../../src/daemon/daemon.js', () => ({
   getDaemonProcessStatus: vi.fn(),
 }));
 
-const playwrightChromiumPath = '/Users/xuyingzhou/Library/Caches/ms-playwright/chromium_headless_shell-1217';
-const e2eAvailable = fs.existsSync(playwrightChromiumPath);
-
-const describeE2E = e2eAvailable ? describe : describe.skip;
-
 import {
-  executeCommand,
-  createSession,
   closeSessionByName,
+  createSession,
   destroyBrowser,
+  executeChain,
+  executeCommand,
+  findSession,
   resetForTesting,
 } from '../../src/index.js';
+import { realBrowserDescribe } from './helpers/cloud-or-chrome.js';
+import { startE2eFixture, type FixtureServer } from './helpers/fixture-server.js';
+
+const describeE2E = realBrowserDescribe();
 
 function unwrap(result: { data: unknown }): unknown {
   const d = result.data as { data?: unknown; success?: boolean };
@@ -34,81 +47,101 @@ function unwrap(result: { data: unknown }): unknown {
   return d;
 }
 
+/** The 8 bytes every PNG file starts with */
+const PNG_SIGNATURE = '89504e470d0a1a0a';
+
+let fixture: FixtureServer;
+let screenshotDir: string;
+
+beforeAll(async () => {
+  fixture = await startE2eFixture();
+  screenshotDir = mkdtempSync(join(tmpdir(), 'xbrowser-e2e-'));
+});
+
+afterAll(async () => {
+  await destroyBrowser();
+  resetForTesting();
+  await fixture?.close();
+  if (screenshotDir) rmSync(screenshotDir, { recursive: true, force: true });
+});
+
 describeE2E('E2E: Browser Automation', () => {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- 类型面占位（tsc 需要），值仅类型存在
-  let browser: unknown;
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- 同上
-  let context: unknown;
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- 同上
-  let page: unknown;
   let sessionName: string;
 
   beforeAll(async () => {
     sessionName = `test-${Date.now()}`;
-    const session = await createSession(sessionName, 'https://example.com');
-    browser = session.context.browser()!;
-    context = session.context;
-    page = session.page;
+    await createSession(sessionName, fixture.url('/'));
   });
 
   afterAll(async () => {
     await closeSessionByName(sessionName);
-    await destroyBrowser();
-    resetForTesting();
   });
 
   it('should navigate and get title', async () => {
     const result = await executeCommand('title', {}, sessionName);
     expect(result.success).toBe(true);
     const data = unwrap(result) as { title: string };
-    expect(data.title).toContain('Example');
+    expect(data.title).toBe('Fixture Home');
   });
 
   it('should get current URL', async () => {
     const result = await executeCommand('url', {}, sessionName);
     expect(result.success).toBe(true);
     const data = unwrap(result) as { url: string };
-    expect(data.url).toBe('https://example.com/');
+    expect(data.url).toBe(fixture.url('/'));
   });
 
   it('should extract text content', async () => {
     const result = await executeCommand('text', {}, sessionName);
     expect(result.success).toBe(true);
     const data = unwrap(result) as { text: string };
-    expect(data.text).toContain('Example Domain');
+    expect(data.text).toContain('This page is a test fixture');
   });
 
   it('should extract HTML content with selector', async () => {
     const result = await executeCommand('html', { selector: 'h1' }, sessionName);
     expect(result.success).toBe(true);
     const data = unwrap(result) as { html: string };
-    expect(data.html).toContain('Example Domain');
+    expect(data.html).toContain('Fixture Home');
   });
 
   it('should evaluate JavaScript', async () => {
     const result = await executeCommand('eval', { expression: 'document.title' }, sessionName);
     expect(result.success).toBe(true);
     const data = unwrap(result) as { result: string };
-    expect(data.result).toBe('Example Domain');
+    expect(data.result).toBe('Fixture Home');
   });
 
   it('should click a link element', async () => {
-    await createSession(`${sessionName}-click`, 'https://example.com');
-    const result = await executeCommand('click', { selector: 'a' }, `${sessionName}-click`);
-    expect(result.success).toBe(true);
-    await closeSessionByName(`${sessionName}-click`);
+    const clickSession = `${sessionName}-click`;
+    await createSession(clickSession, fixture.url('/'));
+    try {
+      const result = await executeCommand('click', { selector: '#more' }, clickSession);
+      expect(result.success).toBe(true);
+      // The click was a navigation, not just a dispatched event
+      const landed = unwrap(await executeCommand('url', {}, clickSession)) as { url: string };
+      expect(landed.url).toBe(fixture.url('/next.html'));
+    } finally {
+      await closeSessionByName(clickSession);
+    }
   });
 
   it('should take a screenshot', async () => {
+    const output = join(screenshotDir, 'browser-view.png');
     const result = await executeCommand(
       'screenshot',
-      { fullPage: false },
+      { fullPage: false, output },
       sessionName
     );
     expect(result.success).toBe(true);
-    const data = unwrap(result) as { data: string; format: string };
-    expect(data.data).toBeTruthy();
+    const data = unwrap(result) as { output: string; format: string; size: number };
+    expect(data.output).toBe(output);
     expect(data.format).toBe('png');
+    expect(data.size).toBeGreaterThan(0);
+    // What is on disk is the image itself, as large as it was said to be
+    const png = readFileSync(output);
+    expect(png.length).toBe(data.size);
+    expect(png.subarray(0, 8).toString('hex')).toBe(PNG_SIGNATURE);
   });
 
   it('should scroll the page', async () => {
@@ -123,7 +156,7 @@ describeE2E('E2E: Browser Automation', () => {
   it('should navigate with goto', async () => {
     const result = await executeCommand(
       'goto',
-      { url: 'https://example.com' },
+      { url: fixture.url('/home.html') },
       sessionName
     );
     expect(result.success).toBe(true);
@@ -142,10 +175,18 @@ describeE2E('E2E: Browser Automation', () => {
     expect(result.message).toContain('Unknown command');
   });
 
-  it('should fail gracefully for missing session', async () => {
-    const result = await executeCommand('title', {}, 'nonexistent-session');
-    expect(result.success).toBe(false);
-    expect(result.message).toContain('not found');
+  it('should not fail for a missing session: one is created on demand', async () => {
+    // A command that names a session nobody opened gets one and runs on it — sessions have been
+    // created on demand since `session open` was removed. (Until then this test expected "not
+    // found"; that is no longer what a missing session means.)
+    const name = `${sessionName}-auto`;
+    try {
+      const result = await executeCommand('title', {}, name);
+      expect(result.success).toBe(true);
+      expect(findSession(name)).toBeDefined();
+    } finally {
+      await closeSessionByName(name);
+    }
   });
 });
 
@@ -154,21 +195,15 @@ describeE2E('E2E: Chain Execution', () => {
 
   beforeAll(async () => {
     sessionName = `chain-${Date.now()}`;
-    await createSession(sessionName, 'https://example.com');
+    await createSession(sessionName, fixture.url('/'));
   });
 
   afterAll(async () => {
     await closeSessionByName(sessionName);
-    await destroyBrowser();
-    resetForTesting();
   });
 
   it('should navigate to a page and verify title in sequence', async () => {
-    const { executeChain } = await import('../../src/executor.js');
-    const result = await executeChain(
-      "goto https://example.com && title",
-      { sessionName }
-    );
+    const result = await executeChain(`goto ${fixture.url('/home.html')} && title`, { sessionName });
     expect(result.success).toBe(true);
     expect(result.steps).toHaveLength(2);
     expect(result.steps[0].success).toBe(true);
@@ -176,9 +211,8 @@ describeE2E('E2E: Chain Execution', () => {
   });
 
   it('should stop on failure in AND chain', async () => {
-    const { executeChain } = await import('../../src/executor.js');
     const result = await executeChain(
-      "goto https://example.com && click 'body' && click '#nonexistent-element-xyz'",
+      `goto ${fixture.url('/home.html')} && click 'body' && click '#nonexistent-element-xyz'`,
       { sessionName }
     );
     expect(result.success).toBe(false);
@@ -187,11 +221,7 @@ describeE2E('E2E: Chain Execution', () => {
   }, 60000);
 
   it('should extract text after navigation', async () => {
-    const { executeChain } = await import('../../src/executor.js');
-    const result = await executeChain(
-      "goto https://example.com && text",
-      { sessionName }
-    );
+    const result = await executeChain(`goto ${fixture.url('/home.html')} && text`, { sessionName });
     expect(result.success).toBe(true);
     expect(result.steps[1].success).toBe(true);
   });

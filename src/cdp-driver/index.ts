@@ -87,7 +87,10 @@ export async function launch(options: XBLaunchOptions = {}): Promise<LaunchResul
   let appBundle: string | undefined;
   let cloud: CloudSessionInfo | undefined;
 
-  if (options.cloud) {
+  // The environment decides like the CLI routes do: XBROWSER_CLOUD=1 sends a
+  // self-launched session to 极云浏览器 unless the caller asked for something else.
+  const cloudByEnv = !options.cloud && !options.cdpEndpoint && process.env.XBROWSER_CLOUD === '1';
+  if (options.cloud || cloudByEnv) {
     cloud = await createCloudSession(resolveCloudConfig(), options.cloudOptions);
     wsEndpoint = cloud.wsEndpoint;
   } else if (options.cdpEndpoint) {

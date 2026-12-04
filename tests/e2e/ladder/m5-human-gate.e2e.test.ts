@@ -10,21 +10,20 @@
  *  4. captcha-resolved 推送 + waitForHuman 返回 solved
  *  5. 流程继续：后续命令读取 .dashboard 成功
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import * as fs from 'fs';
+import { it, expect, beforeAll, afterAll } from 'vitest';
 import * as http from 'http';
 import { EventEmitter } from 'events';
 
-import { findChrome } from '../../../src/cdp-driver/launcher.js';
-// playwright 缓存被清后系统 Chrome 兜底（launcher findChrome 同源判定）
-const e2eAvailable = fs.existsSync('/Users/xuyingzhou/Library/Caches/ms-playwright/chromium_headless_shell-1217')
-  || findChrome() !== null;
-const describeE2E = e2eAvailable ? describe : describe.skip;
-
 import { createSession, closeSessionByName, destroyBrowser } from '../../../src/index.js';
+import { realBrowserDescribe } from '../helpers/cloud-or-chrome.js';
 import { HumanInteractionManager } from '../../../src/human-interaction.js';
 import type { WSServer } from '../../../src/websocket-server.js';
 import type { Page } from '../../../src/browser-shim.js';
+
+// Chrome on this machine, or 极云浏览器 with XBROWSER_CLOUD=1 (helpers/cloud-or-chrome.ts). The
+// challenge page is a data: URL and the webhook receiver is reached from this process, so neither
+// depends on where the browser runs.
+const describeE2E = realBrowserDescribe();
 
 /** 挑战页：generic captcha 容器 + "我是人类"按钮；点击后容器移除、出现 .dashboard */
 const CHALLENGE_HTML = `<!doctype html><html><body>

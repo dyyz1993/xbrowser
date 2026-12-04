@@ -5,6 +5,15 @@ on:
     branches: [master, main]
   pull_request:
     branches: [master, main]
+  workflow_dispatch:
+    inputs:
+      e2e_cloud:
+        description: >-
+          Also run the real-browser files on 极云浏览器 instead of the hosted runner's Chrome.
+          Needs a runner labelled [self-hosted, nas] and the XBROWSER_CLOUD_* variables/secrets;
+          costs one credit a minute per cloud session.
+        type: boolean
+        default: false
 
 concurrency:
   group: e2e-${{ github.ref }}
@@ -45,3 +54,45 @@ jobs:
           XBROWSER_REGISTRY: https://marketplace.xbrowser.dev
           XBROWSER_CHROMIUM_PATH: ''
           PLAYWRIGHT_BROWSERS_PATH: /home/runner/.cache/ms-playwright
+
+  # Real-browser files on 极云浏览器 — manual only. Nothing here runs on a push or a pull request:
+  # it takes both a runner labelled [self-hosted, nas] registered for this repository and a
+  # workflow_dispatch with e2e_cloud=true. The manager's address, the key and the address the cloud
+  # browser reaches this runner by are runner configuration (variables / secrets), never this file.
+  e2e-cloud:
+    if: github.event_name == 'workflow_dispatch' && inputs.e2e_cloud == true
+    runs-on: [self-hosted, nas]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+
+      # The script runs the files one at a time and ends with the single `xbrowser cloud gc`.
+      # XBROWSER_CLOUD and XBROWSER_TEST_HOST are what it sets itself; they are spelled out here so
+      # the whole route can be read in one place.
+      - name: Run e2e on 极云浏览器 (one file at a time, then one cloud gc)
+        env:
+          XBROWSER_CLOUD: '1'
+          XBROWSER_CLOUD_MANAGER: ${{ vars.XBROWSER_CLOUD_MANAGER }}
+          XBROWSER_CLOUD_KEY_FILE: ${{ runner.temp }}/xbrowser-cloud-key.md
+          XBROWSER_TEST_HOST: ${{ vars.XBROWSER_TEST_HOST }}
+          XBROWSER_CLOUD_KEY_NOTES: ${{ secrets.XBROWSER_CLOUD_KEY_NOTES }}
+        run: |
+          # The key file is the agent-cloud notes: a file with an `X-API-Key: …` line
+          umask 077
+          printf '%s\n' "$XBROWSER_CLOUD_KEY_NOTES" > "$XBROWSER_CLOUD_KEY_FILE"
+          bash tests/e2e/helpers/run-on-cloud.sh \
+            tests/e2e/chain-plugin-session.e2e.test.ts \
+            tests/e2e/selector-resolution.e2e.test.ts \
+            tests/e2e/browser.test.ts \
+            tests/e2e/real-world.test.ts \
+            tests/e2e/ladder/m5-human-gate.e2e.test.ts
+
+      - name: Remove the key file
+        if: always()
+        run: rm -f "${{ runner.temp }}/xbrowser-cloud-key.md"
