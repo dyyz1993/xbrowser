@@ -1,4 +1,5 @@
 import type { ChainExecutionResult } from '../executor.js';
+import { outputEnvelope } from './output.js';
 
 export function printChainResult(chainResult: ChainExecutionResult): void {
   for (const step of chainResult.steps) {
@@ -30,6 +31,27 @@ export function printChainResult(chainResult: ChainExecutionResult): void {
     } else {
       console.error(`[FAIL] ${step.raw}: ${step.message}`);
     }
+  }
+  if (chainResult.stoppedReason) {
+    console.error(`Stopped: ${chainResult.stoppedReason}`);
+  }
+}
+
+/**
+ * The same run as {@link printChainResult}, for `--json`: one envelope per
+ * command, on a line of its own, so that a script can read the run as it goes.
+ * It is the envelope a single command prints; `meta.raw` says which line of
+ * input it answers to. Tips and the reason a chain stopped go to stderr, as
+ * they do for a single command — nothing but envelopes reaches stdout.
+ */
+export function printChainResultJsonLines(chainResult: ChainExecutionResult): void {
+  for (const step of chainResult.steps) {
+    outputEnvelope(
+      { success: step.success, data: step.data, message: step.message, tips: step.tips, duration: step.duration },
+      { command: step.command, raw: step.raw, ...(step.hookOutputs?.length ? { hooks: step.hookOutputs } : {}) },
+      'json',
+      { compact: true },
+    );
   }
   if (chainResult.stoppedReason) {
     console.error(`Stopped: ${chainResult.stoppedReason}`);

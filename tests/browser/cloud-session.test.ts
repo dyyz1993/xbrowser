@@ -72,6 +72,16 @@ vi.mock('../../src/cloud/registry.js', () => ({
 }));
 vi.mock('../../src/cloud/page-ready.js', () => ({ waitForFingerprintToSettle: vi.fn().mockResolvedValue(true) }));
 vi.mock('../../src/recorder/session-recorder.js', () => ({ SessionRecorder: { cleanup: vi.fn() } }));
+// `cloud.login` and `cloud.proxy` come from this machine's real ~/.xbrowser/config.json. On a
+// machine where they are set, the default path of a test run reads the user's Chrome through the
+// live bridge and rewrites the kept copies under ~/.xbrowser/cloud-logins, and the launch carries
+// the machine's proxy. The config is empty here; a carry that happens anyway fails loudly.
+vi.mock('../../src/cloud/login-sync.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/cloud/login-sync.js')>()),
+  resolveCloudLoginDomains: () => [],
+  resolveCloudProxy: () => undefined,
+  syncCloudLogins: async (): Promise<never> => { throw new Error('a test must not carry real logins'); },
+}));
 
 import { closeAllSessions, closeSessionByName, createSession, findSession, resetForTesting, retireCloudSessionIfGone } from '../../src/browser.js';
 import { launch } from '../../src/cdp-driver/index.js';

@@ -1,12 +1,13 @@
 import { z } from 'zod/v4';
 import { ok, fail } from '@dyyz1993/xcli-core';
-import type { XCLIAPI } from '@dyyz1993/xcli-core';
+import type { CommandResult, XCLIAPI } from '@dyyz1993/xcli-core';
 import { createServer, type Server } from 'http';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { createRequire } from 'module';
+import { bridgeHttpBase } from '../shared/bridge-endpoint.js';
 const __req = createRequire(import.meta.url);
 
 /**
@@ -142,6 +143,66 @@ function cookieDomainMatches(cookieDomain: string, site: string): boolean {
   return d === site.toLowerCase() || d.endsWith('.' + site.toLowerCase());
 }
 
+function isCookieItem(value: unknown): value is CookieItem {
+  if (!value || typeof value !== 'object') return false;
+  const c = value as Record<string, unknown>;
+  return typeof c.domain === 'string' && typeof c.name === 'string' && typeof c.value === 'string';
+}
+
+const BRIDGE_ATTEMPTS = 3;
+const BRIDGE_RETRY_MS = 500;
+
+type BridgeRead = { ok: true; cookies: CookieItem[] } | { ok: false; reason: string };
+type BridgeAnswer = { ok?: boolean; data?: { cookies?: unknown }; error?: string };
+
+/** Wait before the next attempt — except after the last one */
+const pauseBefore = (attempt: number): Promise<void> =>
+  attempt < BRIDGE_ATTEMPTS ? new Promise((r) => setTimeout(r, BRIDGE_RETRY_MS)) : Promise.resolve();
+
+/**
+ * The site's cookies as the user's Chrome holds them, read through the
+ * chrome-bridge channel — `get-site-cookies`, the extension's cookie permission:
+ * no debugger, no tab, nothing changed in Chrome, and nothing for anyone to
+ * confirm, which is what makes it the path that works unattended (inside the
+ * daemon there is no TTY, and hack-browser-data exports metadata only without
+ * one). The answer is final: an unreachable bridge or a refusal ("no extension
+ * connected") comes back as `ok: false` with the bridge's words, and the caller
+ * takes the next path. A value never leaves this function except in `cookies`.
+ */
+async function readSiteCookiesFromBridge(site: string, timeoutMs = 8000): Promise<BridgeRead> {
+  const httpBase = bridgeHttpBase();
+  let reason = '';
+  for (let attempt = 1; attempt <= BRIDGE_ATTEMPTS; attempt++) {
+    let status = 0;
+    let body: BridgeAnswer | null = null;
+    try {
+      const reply = await fetch(`${httpBase}/exec`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cmd: 'get-site-cookies', args: { domain: site } }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      status = reply.status;
+      body = await reply.json().catch(() => null) as BridgeAnswer | null;
+    } catch (e) {
+      // A channel that was just started comes up within seconds
+      reason = `chrome-bridge unreachable at ${httpBase} (${e instanceof Error && e.cause instanceof Error ? e.cause.message : String(e)})`;
+      await pauseBefore(attempt);
+      continue;
+    }
+    if (!body) return { ok: false, reason: `chrome-bridge at ${httpBase} did not answer JSON (HTTP ${status})` };
+    if (body.ok === true) {
+      const cookies = body.data?.cookies;
+      return { ok: true, cookies: Array.isArray(cookies) ? cookies.filter(isCookieItem) : [] };
+    }
+    reason = body.error || `chrome-bridge answered HTTP ${status}`;
+    if (!/no extension connected/i.test(reason)) return { ok: false, reason };
+    // The extension reconnects to the bridge on its own within seconds
+    await pauseBefore(attempt);
+  }
+  return { ok: false, reason };
+}
+
 const serveResult = z.object({
   port: z.number(),
   storedCookies: z.number(),
@@ -170,6 +231,39 @@ const launchResult = z.object({
   port: z.number(),
   profile: z.string(),
 });
+
+/**
+ * Keep what was read where `apply` and `launch` find it — the cookies under
+ * the site, and the Chrome they belong to — and say what became of the import.
+ */
+async function keepImported(site: string, cookies: CookieItem[], via: string): Promise<CommandResult<z.infer<typeof importResult>>> {
+  const { execSync } = await import('child_process');
+
+  const store = loadStore();
+  store[site] = { cookies, localStorage: [], at: Date.now() };
+  // 记录用户 Chrome 的 UA（从 cookie 库同目录的 Local State 无法直接拿，
+  // 用 cookie 库 mtime + hbd 的 browser 字段确认是 Chrome；UA 版本从
+  // Chrome 主程序 Info.plist 读，失败则用空 = 不固化）
+  try {
+    const uaOut = execSync(
+      `defaults read "/Applications/Google Chrome.app/Contents/Info" CFBundleShortVersionString 2>/dev/null`,
+      { encoding: 'utf8' }).trim();
+    console.error('[login-bridge] UA probe raw:', JSON.stringify(uaOut.substring(0,20)));
+    if (/^\d+\./.test(uaOut)) {
+      const ua = `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${uaOut.split('.')[0]}.0.0.0 Safari/537.36`;
+      writeFileSync(join(homedir(), '.xbrowser', 'login-bridge-ua.txt'), ua);
+    }
+  } catch (e2) { console.error('[login-bridge] UA probe fail:', String(e2).substring(0,120)); }
+  saveStore(store);
+
+  // 经 bridge 读到 0 条是 Chrome 的回答（该站点没登录过），不是读失败：如实报，不算错误
+  return ok({ imported: cookies.length, site, via }, cookies.length
+    ? [
+        `已导入 ${cookies.length} 条 cookie（${site}，via ${via}）`,
+        `注入: xbrowser login-bridge apply --site ${site} --cdp <endpoint> --session <sess>`,
+      ]
+    : [`Chrome 里没有 ${site} 的 cookie（via ${via}）— 该站点可能未登录`]);
+}
 
 export default function (xcli: XCLIAPI): void {
   const site = xcli.createSite({
@@ -297,7 +391,7 @@ export default function (xcli: XCLIAPI): void {
   });
 
   site.command('import-from-chrome', {
-    description: '从 Google Chrome 导入登录态（Chrome 运行中即可，经 hack-browser-data 解密）',
+    description: '从 Google Chrome 导入登录态（经 chrome-bridge 直读 cookie，无需人工确认；bridge 未启动或扩展未连接时回退 hack-browser-data 解密）',
     result: importResult,
     scope: 'project',
     requiresLogin: false,
@@ -305,10 +399,20 @@ export default function (xcli: XCLIAPI): void {
       site: z.string().describe('目标站点域名，如 juejin.cn'),
     }),
     handler: async (p) => {
+      // 主路径：chrome-bridge 的 get-site-cookies——扩展的 cookie 权限直读（不开 tab、不挂调试器），
+      // 无人值守也成立：daemon 里没有 TTY，下面的 hack-browser-data 自 1.1.0 起不弹密码框就只导出元数据。
+      // 读到就是最终答案（0 条也是：Chrome 里确实没有）；bridge 不可用才往下走。
+      const site = p.site.replace(/^\./, '');
+      const fromBridge = await readSiteCookiesFromBridge(site);
+      if (fromBridge.ok) {
+        return keepImported(p.site, fromBridge.cookies.filter((c) => cookieDomainMatches(c.domain, site)), 'chrome-bridge');
+      }
+      console.error(`[login-bridge] ${fromBridge.reason} — falling back to hack-browser-data`);
+
       const { execSync } = await import('child_process');
       const outDir = join(bridgeStoreFile, '..', 'hbd-out');
 
-      // 主路径：hack-browser-data（brew 安装）——支持 macOS 新版 Chrome 运行时解密
+      // 回退路径：hack-browser-data（brew 安装）——支持 macOS 新版 Chrome 运行时解密
       let cookies: Array<CookieItem> = [];
       let via = 'hack-browser-data';
       try {
@@ -365,27 +469,7 @@ export default function (xcli: XCLIAPI): void {
 
       if (!cookies.length) return fail(`解出 0 条 cookie（site=${p.site}）— 该站点可能无登录态`);
 
-      const store = loadStore();
-      store[p.site] = { cookies, localStorage: [], at: Date.now() };
-      // 记录用户 Chrome 的 UA（从 cookie 库同目录的 Local State 无法直接拿，
-      // 用 cookie 库 mtime + hbd 的 browser 字段确认是 Chrome；UA 版本从
-      // Chrome 主程序 Info.plist 读，失败则用空 = 不固化）
-      try {
-        const uaOut = execSync(
-          `defaults read "/Applications/Google Chrome.app/Contents/Info" CFBundleShortVersionString 2>/dev/null`,
-          { encoding: 'utf8' }).trim();
-        console.error('[login-bridge] UA probe raw:', JSON.stringify(uaOut.substring(0,20)));
-        if (/^\d+\./.test(uaOut)) {
-          const ua = `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${uaOut.split('.')[0]}.0.0.0 Safari/537.36`;
-          writeFileSync(join(homedir(), '.xbrowser', 'login-bridge-ua.txt'), ua);
-        }
-      } catch (e2) { console.error('[login-bridge] UA probe fail:', String(e2).substring(0,120)); }
-      saveStore(store);
-
-      return ok({ imported: cookies.length, site: p.site, via }, [
-        `已导入 ${cookies.length} 条 cookie（${p.site}，via ${via}）`,
-        `注入: xbrowser login-bridge apply --site ${p.site} --cdp <endpoint> --session <sess>`,
-      ]);
+      return keepImported(p.site, cookies, via);
     },
   });
 

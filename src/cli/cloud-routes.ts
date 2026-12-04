@@ -8,7 +8,7 @@ import {
   type CloudConfig,
 } from '../cloud/manager.js';
 import type { CloudSessionRecord } from '../cloud/types.js';
-import { fetchSiteCookies, loadLoginState, resolveCloudLoginDomains, resolveCloudProxy } from '../cloud/login-sync.js';
+import { fetchSiteCookies, liveCookies, loadLoginState, resolveCloudLoginDomains, resolveCloudProxy } from '../cloud/login-sync.js';
 import { releaseOrphanedCloudSessions } from '../cloud/lifecycle.js';
 import { readCloudRegistry } from '../cloud/registry.js';
 
@@ -70,19 +70,21 @@ export async function handleCloud(
     // Nothing here needs the manager: the sites and the route come from the config, Chrome from the bridge
     try {
       const proxy = resolveCloudProxy() ?? null;
+      const now = new Date();
       const sites = [];
       for (const domain of resolveCloudLoginDomains()) {
         let chrome: { cookies: number } | { error: string };
         try {
-          chrome = { cookies: (await fetchSiteCookies(domain, { attempts: 2, timeoutMs: 3000 })).length };
+          // Counted as a session gets them: Chrome still lists an expired cookie, the browser drops it
+          chrome = { cookies: liveCookies(await fetchSiteCookies(domain, { attempts: 2, timeoutMs: 3000 }), now).length };
         } catch (err) {
           chrome = { error: errorText(err) };
         }
-        const copy = loadLoginState(domain, { ttlMs: Number.POSITIVE_INFINITY });
+        const copy = loadLoginState(domain, { ttlMs: Number.POSITIVE_INFINITY, now });
         sites.push({
           domain,
           chrome,
-          keptCopy: copy ? { cookies: copy.cookies.length, savedAt: copy.savedAt, ageSec: Math.max(0, Math.round(copy.ageMs / 1000)) } : null,
+          keptCopy: copy ? { cookies: liveCookies(copy.cookies, now).length, savedAt: copy.savedAt, ageSec: Math.max(0, Math.round(copy.ageMs / 1000)) } : null,
         });
       }
       outputEnvelope(
