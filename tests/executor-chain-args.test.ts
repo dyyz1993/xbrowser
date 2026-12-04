@@ -85,3 +85,38 @@ describe('executeChain argument values', () => {
     expect(paramsOf('mouse')).toEqual({ action: 'move', x: 10, y: 20 });
   });
 });
+
+// ── --headed：链级会话拿到隐藏的有头浏览器 ───────────────────────
+describe('executeChain with --headed', () => {
+  const executeCommand = vi.fn();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    executeCommand.mockResolvedValue({ success: true, data: null });
+    mockFindOrRestoreSession.mockResolvedValue(undefined);
+  });
+
+  it("starts the chain's session on a hidden headed browser and routes every step there", async () => {
+    const { createSession } = await import('../src/browser.js');
+    vi.mocked(createSession).mockResolvedValue({ id: 'h1', page: { url: () => 'https://example.com' }, context: {} } as never);
+
+    await executeChain('goto https://example.com && title', { sessionName: 'work', headed: true }, executeCommand);
+
+    expect(vi.mocked(createSession)).toHaveBeenCalledWith('work', 'https://example.com', {
+      cdpEndpoint: undefined,
+      headed: true,
+    });
+    expect(executeCommand.mock.calls.map(([command]) => command)).toEqual(['goto', 'title']);
+    for (const call of executeCommand.mock.calls) {
+      expect(call[3]).toMatchObject({ skipCleanup: true, headed: true });
+    }
+  });
+
+  it('leaves the routing of every step untouched without the option', async () => {
+    mockFindOrRestoreSession.mockResolvedValue({ id: 's1', page: {}, context: {} });
+
+    await executeChain('title', { sessionName: 'work' }, executeCommand);
+
+    expect(executeCommand.mock.calls[0][3]).toEqual({ cdpEndpoint: undefined, skipCleanup: true });
+  });
+});

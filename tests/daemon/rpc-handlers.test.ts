@@ -329,3 +329,60 @@ describe('createRPCHandler', () => {
     });
   });
 });
+
+// ── --headed：隐藏的有头浏览器会话 ───────────────────────────────
+describe('createRPCHandler — hidden (--headed) sessions', () => {
+  let handler: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    handler = createRPCHandler() as unknown as typeof handler;
+  });
+
+  it('session:list says how each session runs, and where a hidden one can be shown from', async () => {
+    const { getAllSessions } = await import('../../src/browser.js');
+    vi.mocked(getAllSessions).mockReturnValue([
+      { id: '1', name: 'plain', page: { url: () => 'https://a' }, createdAt: 't' },
+      { id: '2', name: 'hidden', page: { url: () => 'https://a' }, createdAt: 't', appBundle: '/Applications/Chromium.app' },
+      { id: '3', name: 'attached', page: { url: () => 'https://a' }, createdAt: 't', isCDP: true },
+      { id: '4', name: 'bridged', page: { url: () => 'https://a' }, createdAt: 't', bridge: { taskName: 'bridged', tabId: 7 } },
+    ] as never);
+
+    const list = (await handler('session:list', {})) as Array<Record<string, unknown>>;
+
+    expect(list.find((s) => s.name === 'plain')).toMatchObject({ mode: 'headless' });
+    expect(list.find((s) => s.name === 'plain')).not.toHaveProperty('appBundle');
+    expect(list.find((s) => s.name === 'hidden')).toMatchObject({
+      mode: 'hidden',
+      appBundle: '/Applications/Chromium.app',
+    });
+    expect(list.find((s) => s.name === 'attached')).toMatchObject({ mode: 'cdp' });
+    expect(list.find((s) => s.name === 'bridged')).toMatchObject({ mode: 'bridge', kind: 'bridge', taskName: 'bridged' });
+  });
+
+  it('exec with --headed starts a browser of our own: no discovery of a browser that already runs', async () => {
+    const { executeCommand } = await import('../../src/executor.js');
+    const { resolveCDPEndpoint } = await import('../../src/utils/cdp.js');
+
+    await handler('exec', { command: 'title', params: {}, session: 'work', headed: true });
+
+    expect(vi.mocked(resolveCDPEndpoint)).not.toHaveBeenCalled();
+    expect(vi.mocked(executeCommand)).toHaveBeenCalledWith(
+      'title',
+      {},
+      'work',
+      expect.objectContaining({ headed: true, cdpEndpoint: undefined }),
+    );
+  });
+
+  it('exec without --headed keeps discovering a browser that already runs, and passes no headed option', async () => {
+    const { executeCommand } = await import('../../src/executor.js');
+    const { resolveCDPEndpoint } = await import('../../src/utils/cdp.js');
+
+    await handler('exec', { command: 'title', params: {}, session: 'work' });
+
+    expect(vi.mocked(resolveCDPEndpoint)).toHaveBeenCalledWith('auto');
+    // the daemon states every routing option; "not headed" is the explicit false
+    expect(vi.mocked(executeCommand).mock.calls[0][3]).toMatchObject({ headed: false });
+  });
+});

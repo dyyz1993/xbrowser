@@ -97,6 +97,53 @@ export async function handleSession(
       }
       break;
     }
+    case 'show':
+    case 'hide': {
+      // The two deliberate exceptions for a hidden (--headed) session: `show` brings
+      // its window out and takes the focus; `hide` puts it away again. Both act on
+      // exactly that browser process, never on another instance of the same browser.
+      const visible = sub === 'show';
+      const command = `session ${sub}`;
+      const name = (options.session as string) || (options.name as string) || process.env.XBROWSER_SESSION || 'default';
+      let entry: import('../client/daemon-client.js').SessionListEntry | undefined;
+      try {
+        entry = (await forwardSessionList()).find((s) => s.name === name);
+      } catch { /* daemon may be down */ }
+      if (!entry) {
+        outputEnvelope({ success: false, data: null, message: `Session "${name}" is not open` }, { command }, mode);
+        process.exitCode = 1;
+      } else if (!entry.pid) {
+        outputEnvelope(
+          {
+            success: false,
+            data: entry,
+            message: `Session "${name}" is not hidden (mode: ${entry.mode ?? 'unknown'}); there is no hidden window to ${sub}`,
+          },
+          { command }, mode,
+        );
+        process.exitCode = 1;
+      } else {
+        try {
+          const { setAppProcessVisibility } = await import('../utils/app-visibility.js');
+          await setAppProcessVisibility(entry.pid, visible);
+          outputEnvelope(
+            {
+              success: true,
+              data: { name, pid: entry.pid, appBundle: entry.appBundle },
+              message: visible ? `Session "${name}" is now visible and in front` : `Session "${name}" is hidden again`,
+            },
+            { command }, mode,
+          );
+        } catch (error) {
+          outputEnvelope(
+            { success: false, data: entry, message: error instanceof Error ? error.message : String(error) },
+            { command }, mode,
+          );
+          process.exitCode = 1;
+        }
+      }
+      break;
+    }
     case 'kill': {
       const name = (options.session as string) || (options.name as string) || process.env.XBROWSER_SESSION || 'default';
       try { await forwardSessionClose(name); } catch { /* ignore */ }

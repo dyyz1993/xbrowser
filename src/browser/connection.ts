@@ -106,6 +106,9 @@ export async function createBrowser(options?: BrowserLaunchOptions): Promise<Bro
   const executablePath = options?.executablePath
     || process.env.XBROWSER_CHROMIUM_PATH
     || discoverChromiumPath();
-  const { browser } = await launch({ executablePath, headless: options?.headless ?? true });
+  // --headed: a real browser, started hidden. Without it the launch options keep their shape.
+  const { browser } = await launch(options?.headed === true
+    ? { executablePath, headless: false, hidden: true }
+    : { executablePath, headless: options?.headless ?? true });
   return browser;
 }

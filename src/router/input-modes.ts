@@ -101,9 +101,15 @@ export function findEvalStart(argv: string[]): number {
   return -1;
 }
 
+/** --headed / XBROWSER_HEADED=1：隐藏的有头浏览器会话（无值布尔 flag） */
+export function extractHeadedFromArgv(argv?: string[]): boolean {
+  return (!!argv && argv.includes('--headed')) || process.env.XBROWSER_HEADED === '1';
+}
+
 export async function handleEvalScript(parts: string[], argv: string[]): Promise<void> {
   const cdpEndpoint = extractCdpFromArgv(argv);
   const sessionName = extractSessionNameFromArgv(argv);
+  const headed = extractHeadedFromArgv(argv);
   // 输出模式 flag 不能混进表达式（曾把 --json 拼进脚本尾部造成语法错）
   const mode = argv.some((a) => a === '--json' || a.startsWith('--json=') || a === '-j') ? 'json'
     : argv.some((a) => a === '--yaml' || a.startsWith('--yaml=')) ? 'yaml' : 'text';
@@ -121,7 +127,7 @@ export async function handleEvalScript(parts: string[], argv: string[]): Promise
   };
 
   if (parts[0] === '--script-b64' && parts[1]) {
-    const chainResult = await executeChain(`eval --script-b64 ${parts[1]}`, { cdpEndpoint, sessionName, frame: extractFrameFromArgv(argv) });
+    const chainResult = await executeChain(`eval --script-b64 ${parts[1]}`, { cdpEndpoint, sessionName, frame: extractFrameFromArgv(argv), ...(headed ? { headed: true } : {}) });
     emit({ success: chainResult.success, data: chainResult.steps[chainResult.steps.length - 1]?.data ?? null, message: chainResult.steps[chainResult.steps.length - 1]?.message }, chainResult.totalDuration);
     if (!chainResult.success) throw new Error('Command failed');
     return;
@@ -142,7 +148,7 @@ export async function handleEvalScript(parts: string[], argv: string[]): Promise
     }
     // --bridge 是无值布尔 flag：不跳过就会被当成脚本的第 2 行（`document.title\n--bridge`
     // 解析成 `document.title-- bridge` → ReferenceError: bridge is not defined）
-    if (part === '--json' || part === '--yaml' || part === '-j' || part === '--bridge') continue;
+    if (part === '--json' || part === '--yaml' || part === '-j' || part === '--bridge' || part === '--headed') continue;
     scriptLines.push(part);
   }
   const script = scriptLines.join('\n');
@@ -152,10 +158,9 @@ export async function handleEvalScript(parts: string[], argv: string[]): Promise
   }
   const b64 = Buffer.from(script, 'utf8').toString('base64url');
   // 优先转发 daemon（与 goto/frames 共享同一浏览器 session）；daemon 不可达再本地
-  const forwarded = await forwardExec('eval', {
-    ...(frame ? { frame } : {}),
-    'script-b64': b64,
-  }, sessionName, cdpEndpoint).catch(() => null);
+  const forwarded = headed
+    ? await forwardExec('eval', { ...(frame ? { frame } : {}), 'script-b64': b64 }, sessionName, cdpEndpoint, undefined, undefined, true).catch(() => null)
+    : await forwardExec('eval', { ...(frame ? { frame } : {}), 'script-b64': b64 }, sessionName, cdpEndpoint).catch(() => null);
   if (forwarded) {
     emit({ success: forwarded.success, data: forwarded.data, message: forwarded.message }, 0);
     if (!forwarded.success) throw new Error('Command failed');
@@ -164,7 +169,7 @@ export async function handleEvalScript(parts: string[], argv: string[]): Promise
   const chain = frame
     ? `eval --frame ${frame} --script-b64 ${b64}`
     : `eval --script-b64 ${b64}`;
-  const chainResult = await executeChain(chain, { cdpEndpoint, sessionName });
+  const chainResult = await executeChain(chain, { cdpEndpoint, sessionName, ...(headed ? { headed: true } : {}) });
   emit({ success: chainResult.success, data: chainResult.steps[chainResult.steps.length - 1]?.data ?? null, message: chainResult.steps[chainResult.steps.length - 1]?.message }, chainResult.totalDuration);
   if (!chainResult.success) throw new Error('Command failed');
 }
@@ -179,6 +184,7 @@ export async function handleChainInput(input: string, argv?: string[]): Promise<
     cdpEndpoint: extractCdpFromArgv(argv ?? []),
     sessionName: extractSessionNameFromArgv(argv ?? []),
     frame: argv ? extractFrameFromArgv(argv) : undefined,
+    ...(extractHeadedFromArgv(argv) ? { headed: true } : {}),
   });
   if (mode === 'json' || mode === 'yaml') {
     outputEnvelope(

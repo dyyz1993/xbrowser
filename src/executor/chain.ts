@@ -27,7 +27,7 @@ import type { ChainExecutionResult, ChainStepResult, HookOutput } from './types.
 export async function executeChain(
   input: string,
   options?: ChainOptions,
-  executeCommand?: (name: string, params: Record<string, unknown>, session: string, opts?: { cdpEndpoint?: string; skipCleanup?: boolean }) => Promise<{ success: boolean; data: unknown; message?: string; tips?: ChainStepResult['tips']; hookOutputs?: HookOutput[] }>
+  executeCommand?: (name: string, params: Record<string, unknown>, session: string, opts?: { cdpEndpoint?: string; skipCleanup?: boolean; headed?: boolean }) => Promise<{ success: boolean; data: unknown; message?: string; tips?: ChainStepResult['tips']; hookOutputs?: HookOutput[] }>
 ): Promise<ChainExecutionResult> {
   const pipelines = parseCommandChain(input, { fileMode: options?.fileMode });
 
@@ -138,6 +138,7 @@ export async function executeChain(
           if (!existing) {
             session = await createSession(sessionName, params.url as string, {
               cdpEndpoint: options?.cdpEndpoint,
+              ...(options?.headed ? { headed: true } : {}),
             });
           }
         }
@@ -145,6 +146,7 @@ export async function executeChain(
         const result = await executeCommand!(cmdName, params, sessionName, {
           cdpEndpoint: options?.cdpEndpoint,
           skipCleanup: true,
+          ...(options?.headed ? { headed: true } : {}),
         });
         results.push({
           command: cmdName,

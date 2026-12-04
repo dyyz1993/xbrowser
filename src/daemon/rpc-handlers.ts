@@ -259,10 +259,11 @@ export function createRPCHandler(): RPCHandler & {
         let endpoint: string | undefined;
         if (cdp) {
           try { endpoint = await resolveCDPEndpoint(cdp); } catch { endpoint = cdp; }
-        } else {
+        } else if (params.headed !== true) {
+          // --headed starts a browser of our own, so there is nothing to discover
           try { endpoint = await resolveCDPEndpoint('auto'); } catch { endpoint = undefined; }
         }
-        session = await createSession(sessionName, undefined, endpoint ? { cdpEndpoint: endpoint } : {});
+        session = await createSession(sessionName, undefined, endpoint ? { cdpEndpoint: endpoint } : params.headed === true ? { headed: true } : {});
         console.log(`[PLUGIN] Created session "${sessionName}" for plugin "${pluginName}.${subCommand}"`);
       }
     }
@@ -469,6 +470,8 @@ export function createRPCHandler(): RPCHandler & {
       createdAt: s.createdAt,
       // --session 统一路由：bridge 通道会话标注 kind/taskName
       ...(s.bridge ? { kind: 'bridge' as const, taskName: s.bridge.taskName } : {}),
+      mode: s.bridge ? 'bridge' : s.isCDP ? 'cdp' : s.appBundle ? 'hidden' : 'headless',
+      ...(s.appBundle ? { appBundle: s.appBundle, pid: s.browserPid } : {}),
     }));
   }
 
@@ -483,7 +486,8 @@ export function createRPCHandler(): RPCHandler & {
       try { endpoint = await resolveCDPEndpoint(cdp); } catch { endpoint = cdp; }
     } else if (existingSession?.cdpEndpoint) {
       endpoint = existingSession.cdpEndpoint;
-    } else {
+    } else if (params.headed !== true) {
+      // --headed starts a browser of our own, so there is nothing to discover
       try { endpoint = await resolveCDPEndpoint('auto'); } catch { endpoint = undefined; }
     }
     commandLogStore.add(sessionName, {
@@ -529,6 +533,7 @@ export function createRPCHandler(): RPCHandler & {
       const result = await executeCommand(command, cmdParams, sessionName, {
         cdpEndpoint: endpoint,
         bridge: params.bridge === true,
+        headed: params.headed === true,
       });
       registerSessionIfNew(sessionName);
       // Inject CDP command into active recorder if recording — only for a command
@@ -609,7 +614,7 @@ export function createRPCHandler(): RPCHandler & {
     const input = params.chain as string;
     const sessionName = (params.session as string) || 'default';
     const cdp = params.cdpEndpoint as string | undefined;
-    const result = await executeChain(input, { cdpEndpoint: cdp, sessionName });
+    const result = await executeChain(input, { cdpEndpoint: cdp, sessionName, headed: params.headed === true });
     registerSessionIfNew(sessionName);
     return result;
   }

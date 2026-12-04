@@ -76,8 +76,9 @@ export interface LaunchResultFull {
  */
 export async function launch(options: XBLaunchOptions = {}): Promise<LaunchResultFull> {
   let wsEndpoint: string;
-  let childProcess: import('node:child_process').ChildProcess | undefined;
+  let childProcess: import('./launcher.js').BrowserProcess | undefined;
   let tmpDir: string | undefined;
+  let appBundle: string | undefined;
 
   if (options.cdpEndpoint) {
     wsEndpoint = await connectToCDP(options.cdpEndpoint);
@@ -85,6 +86,7 @@ export async function launch(options: XBLaunchOptions = {}): Promise<LaunchResul
     const result = await launchChrome({
       executablePath: options.executablePath,
       headless: options.headless,
+      hidden: options.hidden,
       args: options.args,
       userDataDir: options.userDataDir,
       timeout: options.timeout,
@@ -93,6 +95,7 @@ export async function launch(options: XBLaunchOptions = {}): Promise<LaunchResul
     wsEndpoint = result.wsEndpoint;
     childProcess = result.process;
     tmpDir = result.tmpDir;
+    appBundle = result.appBundle;
   }
 
   const conn = new CDPConnection(wsEndpoint);
@@ -123,7 +126,10 @@ export async function launch(options: XBLaunchOptions = {}): Promise<LaunchResul
     const httpEndpoint = options.cdpEndpoint && !options.cdpEndpoint.startsWith('ws')
       ? options.cdpEndpoint
       : undefined;
-    const browser = new XBBrowserImpl(conn, childProcess, tmpDir, httpEndpoint, stealthOpts);
+    const browser = new XBBrowserImpl(conn, childProcess, tmpDir, httpEndpoint, {
+      ...(stealthOpts ?? {}),
+      ...(options.hidden ? { hidden: true } : {}),
+    }, appBundle);
 
     return { browser, wsEndpoint };
   } catch (err) {

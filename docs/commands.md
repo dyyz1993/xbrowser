@@ -12,10 +12,30 @@ These options apply to all commands:
 | `--yaml` | Output in YAML format |
 | `--session <name>` | Use specific session (default: `default`) |
 | `--bridge` | Route the session to your own browser via the chrome-bridge extension (first use; later calls stick automatically) |
+| `--headed` | Start a real (headed) browser for the session, hidden: it renders and takes input but never shows a window or takes your focus (macOS; see [Hidden headed sessions](#hidden-headed-sessions)) |
 | `--cdp <endpoint>` | Connect to CDP endpoint |
 | `-e, --eval <cmd>` | Execute command (repeatable) |
 | `-h, --help` | Show help |
 | `-v, --version` | Show version |
+
+### Hidden headed sessions
+
+`--headed` gives the session a headed browser instead of the headless one, started so that it stays out of your way:
+
+- No window appears on any desktop and your frontmost application never changes, from launch to close. The browser is started hidden and never activated.
+- It is a real headed browser: normal user agent, real rendering, and clicks and keys arrive as trusted events. Pages are told they are focused, so editors, captchas and media behave as if someone were watching.
+- Watch it or take over through the Viewer: `xbrowser viewer --session <name>`. To bring the real window out (this one action does take the focus): `xbrowser session show --session <name>`; `xbrowser session hide --session <name>` puts it away again. Both act on that session's browser process only, so another instance of the same browser you have open is left alone.
+- `xbrowser session list` shows the session with `"mode": "hidden"`.
+
+```bash
+xbrowser --headed --session work goto https://example.com
+xbrowser --headed --session work screenshot
+xbrowser session show --session work      # only when you want to see the window itself
+xbrowser session hide --session work     # and back out of sight
+xbrowser session close --session work
+```
+
+Requirements and limits: macOS only, and the configured browser must be an app in `/Applications` (Chrome, Chromium, Edge, Brave). Elsewhere, or with a bare binary, `--headed` starts the browser visibly. With `--cdp` or `--bridge` there is no browser to start, so the flag has no effect. `XBROWSER_HEADED=1` is the environment-variable form.
 
 ## Navigation Commands
 

@@ -31,6 +31,8 @@ describe('help', () => {
     showMainHelp();
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('session close'));
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('session list'));
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('session show'));
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('session hide'));
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('--session'));
   });
 
@@ -64,6 +66,7 @@ describe('help', () => {
     showMainHelp();
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('--json'));
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('--yaml'));
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('--headed'));
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('--cdp'));
   });
 
