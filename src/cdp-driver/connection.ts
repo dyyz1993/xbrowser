@@ -202,7 +202,7 @@ export class CDPConnection extends EventEmitter {
         direction: 'client→browser',
       });
       if (decision && decision.action === 'block') {
-        throw new Error(`[CDP-Guard] ${decision.reason}${decision.suggestion ? ' | 替代: ' + decision.suggestion : ''} [${decision.ruleId}]`);
+        throw new CDPGuardError(decision.ruleId, decision.reason, decision.suggestion);
       }
       if (decision && decision.action === 'transform' && Array.isArray((decision.transformedParams as Record<string, unknown> | undefined)?.__sequence)) {
         const sequence = (decision.transformedParams as { __sequence: Array<{ method: string; params: Record<string, unknown>; delayMs?: number }> }).__sequence;
@@ -415,5 +415,25 @@ export class CDPProtocolError extends Error {
     this.code = code;
     this.method = method;
     this.data = data;
+  }
+}
+
+/**
+ * Thrown by send() when the CDP Guard blocks a command. The message is the same
+ * `[CDP-Guard] reason | 替代: suggestion [ruleId]` it always was; the fields let callers
+ * tell one blocked command from another without parsing that text (the trusted-click
+ * conversion in page-runtime.ts keys on `ruleId === 'event-simulation'`).
+ * `name` stays "Error" on purpose: nothing that prints or classifies errors may see a difference.
+ */
+export class CDPGuardError extends Error {
+  readonly ruleId: string;
+  readonly reason: string;
+  readonly suggestion: string | undefined;
+
+  constructor(ruleId: string, reason: string, suggestion?: string) {
+    super(`[CDP-Guard] ${reason}${suggestion ? ' | 替代: ' + suggestion : ''} [${ruleId}]`);
+    this.ruleId = ruleId;
+    this.reason = reason;
+    this.suggestion = suggestion;
   }
 }

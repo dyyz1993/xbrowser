@@ -21,9 +21,10 @@ const DANGER_CMDS = new Set(['cdp', 'click', 'evaluate']);
 // setFiles（文件上传，server.mjs 编排 Runtime.evaluate → DOM.setFileInputFiles）
 // 设计上放行：它不派发任何合成事件，走的正是 file-input 守卫规则给出的替代
 // 路径——toCdpShape 不认识它，checkBridgeCommand 在展开前即返回放行。
-// smartClick / smartType / profile 本身不是浏览器命令（server 侧编排），直接放行；
-// 但它们内部发出的每一条 evaluate / cdp / trustedClick 仍然逐条过 checkBridgeCommand
-// （见 server.mjs handleSmart 的 exec 注入）——铁律：没有守卫的通道就是裸奔通道。
+// click（受信任点击）与 smartClick / smartType / profile 一样不是浏览器命令（server 侧编排：
+// evaluate 定位 + 检查 → trustedClick）；它们内部发出的每一条 evaluate / cdp / trustedClick
+// 仍然逐条过 checkBridgeCommand（见 server.mjs handleTrustedClick / handleSmart 的 exec 注入）
+// ——铁律：没有守卫的通道就是裸奔通道。click 入口另外要求引擎在线，否则熔断。
 
 /**
  * 动态加载规则引擎（dist/index.js 的 createRuleEngine）。
@@ -66,7 +67,7 @@ export function setGuardEngineForTests(engine) {
   cachedEngine = undefined;
 }
 
-/** 展开为 CDP 命令形态；click 是扩展侧 el.click() 合成（恒危险），直接给硬决策 */
+/** 展开为 CDP 命令形态；其余命令（含 server 侧编排的 click / setFiles / smart 系列）返回 null */
 function toCdpShape(cmd, args) {
   const a = args || {};
   if (cmd === 'cdp') {
@@ -88,14 +89,20 @@ export async function checkBridgeCommand(cmd, args) {
   if (process.env.XBROWSER_CDP_GUARD === 'off') return { blocked: false };
 
   if (cmd === 'click') {
-    // 扩展 click = content-script el.click()，isTrusted=false，恒拒绝
-    return {
-      blocked: true,
-      ruleId: 'event-simulation',
-      message: '[CDP-Guard] bridge cmd "click" 用 el.click() 派发合成事件（isTrusted=false，可被站点检测）。'
-        + ' | 替代: 用 cmd "cdp" 的 Input.dispatchMouseEvent 在元素中心坐标真实点击（isTrusted=true），'
-        + '输入类用 cmd "type"（键盘流）。 [event-simulation]',
-    };
+    // click 不再是扩展命令：server.mjs 把它编排成 evaluate（定位 + 检查）→ trustedClick（受信任点击，
+    // isTrusted=true），两条内部命令逐条过本守卫（见 server.mjs handleTrustedClick）。扩展的合成
+    // click 执行器（content-script el.click()）从此不可达。入口只要求引擎在线——没有守卫就不做
+    // 受信任点击（宁关不裸奔），也绝不回落到合成点击。
+    const engine = await loadGuardEngine();
+    if (!engine) {
+      return {
+        blocked: true,
+        ruleId: 'guard-unavailable',
+        message: `[CDP-Guard] 规则引擎不可用（dist 未解析），受信任 click 已熔断：cmd=${cmd}`
+          + ' | 替代: 设置 XBROWSER_DIST_INDEX 指向 xbrowser 的 dist/index.js 后重启 bridge。 [guard-unavailable]',
+      };
+    }
+    return { blocked: false };
   }
 
   const shape = toCdpShape(cmd, args);

@@ -1,4 +1,4 @@
-import { executeChain } from '../executor.js';
+import { executeChain, type ExecutionResult } from '../executor.js';
 import { forwardExec } from '../client/daemon-client.js';
 import { getCommandNames } from '../commands/command-registry.js';
 import { printChainResult, printChainResultJsonLines } from '../cli/chain-output.js';
@@ -149,19 +149,20 @@ export async function handleEvalScript(parts: string[], argv: string[]): Promise
   // eval script 形态必须优先转发 daemon——本地 executeChain 会新起独立
   // Chrome（不与 goto/frames 的 daemon session 共享），--frame 的
   // getFrameTree 在空浏览器上三路未命中（mail.qq.com 实战冒烟实证）
-  const emit = (result: { success: boolean; data: unknown; message?: string }, duration: number): void => {
+  // tips 一并带出（例如受信任点击改造的笔记：守卫把一次 el.click() 改成了真实鼠标点击）
+  const emit = (result: Pick<ExecutionResult, 'success' | 'data' | 'message' | 'tips'>, duration: number): void => {
     if (mode === 'json' || mode === 'yaml') {
       // message 必须以 message 键传入——outputEnvelope/formatEnvelope 从 message 映射到
       // 信封 error 字段（曾误塞 error 键，[CDP-Guard] 拦截提示被吃成 error:null）
-      outputEnvelope({ success: result.success, data: result.data, message: result.message, duration }, { command: 'eval' }, mode);
+      outputEnvelope({ success: result.success, data: result.data, message: result.message, tips: result.tips, duration }, { command: 'eval' }, mode);
     } else {
-      printChainResult({ success: result.success, steps: [{ command: 'eval', raw: 'eval', success: result.success, data: result.data, message: result.message, duration }], totalDuration: duration });
+      printChainResult({ success: result.success, steps: [{ command: 'eval', raw: 'eval', success: result.success, data: result.data, message: result.message, tips: result.tips, duration }], totalDuration: duration });
     }
   };
 
   if (parts[0] === '--script-b64' && parts[1]) {
     const chainResult = await executeChain(`eval --script-b64 ${parts[1]}`, { cdpEndpoint, sessionName, frame: extractFrameFromArgv(argv), ...(cloud ? { cloud: true } : headed ? { headed: true } : {}) });
-    emit({ success: chainResult.success, data: chainResult.steps[chainResult.steps.length - 1]?.data ?? null, message: chainResult.steps[chainResult.steps.length - 1]?.message }, chainResult.totalDuration);
+    emit({ success: chainResult.success, data: chainResult.steps[chainResult.steps.length - 1]?.data ?? null, message: chainResult.steps[chainResult.steps.length - 1]?.message, tips: chainResult.steps[chainResult.steps.length - 1]?.tips }, chainResult.totalDuration);
     if (!chainResult.success) throw new Error('Command failed');
     return;
   }
@@ -198,7 +199,7 @@ export async function handleEvalScript(parts: string[], argv: string[]): Promise
       ? await forwardExec('eval', { ...(frame ? { frame } : {}), 'script-b64': b64 }, sessionName, cdpEndpoint, undefined, undefined, true).catch(() => null)
       : await forwardExec('eval', { ...(frame ? { frame } : {}), 'script-b64': b64 }, sessionName, cdpEndpoint).catch(() => null);
   if (forwarded) {
-    emit({ success: forwarded.success, data: forwarded.data, message: forwarded.message }, 0);
+    emit({ success: forwarded.success, data: forwarded.data, message: forwarded.message, tips: forwarded.tips }, 0);
     if (!forwarded.success) throw new Error('Command failed');
     return;
   }
@@ -206,7 +207,7 @@ export async function handleEvalScript(parts: string[], argv: string[]): Promise
     ? `eval --frame ${frame} --script-b64 ${b64}`
     : `eval --script-b64 ${b64}`;
   const chainResult = await executeChain(chain, { cdpEndpoint, sessionName, ...(cloud ? { cloud: true } : headed ? { headed: true } : {}) });
-  emit({ success: chainResult.success, data: chainResult.steps[chainResult.steps.length - 1]?.data ?? null, message: chainResult.steps[chainResult.steps.length - 1]?.message }, chainResult.totalDuration);
+  emit({ success: chainResult.success, data: chainResult.steps[chainResult.steps.length - 1]?.data ?? null, message: chainResult.steps[chainResult.steps.length - 1]?.message, tips: chainResult.steps[chainResult.steps.length - 1]?.tips }, chainResult.totalDuration);
   if (!chainResult.success) throw new Error('Command failed');
 }
 

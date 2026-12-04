@@ -204,6 +204,9 @@ function handleExecInner(req, res, cmd, args, clientSel) {
     const clientId = entry[0];
     const client = entry[1];
     if (cmd === 'setFiles') { handleSetFiles(res, args || {}, clientId, client); return; }
+    // click 不再转发给扩展（它的 click 执行器是 content-script 的 el.click()，isTrusted=false）：
+    // server 自己编排成受信任点击。扩展侧那个合成执行器从此不可达。
+    if (cmd === 'click') { handleTrustedClick(res, args || {}, clientId, client); return; }
     if (cmd === 'smartClick' || cmd === 'smartType' || cmd === 'profile') {
       handleSmart(res, cmd, args || {}, clientId, client, clientSel);
       return;
@@ -222,6 +225,65 @@ function handleExecInner(req, res, cmd, args, clientSel) {
       timer: t,
     });
     client.ws.send(JSON.stringify({ id, cmd, args: args || {} }));
+  }
+}
+
+// ── click：受信任点击（issue #445 第 1 条）──
+// 编排两条内部命令：① evaluate——页内定位 + 检查（不是元素 / 在 iframe 里 / 不可见 / 被遮挡）
+// + 滚动到中央，回中心坐标（脚本与主通道同源：dist/bridge-entry.js）；② trustedClick {x, y}
+// （扩展侧 chrome.debugger Input.dispatchMouseEvent，isTrusted=true）。
+// 铁律：两条内部命令逐条过 checkBridgeCommand（同 handleSmart 的 exec 注入），被拦按守卫拒绝回 403
+// 并把 [CDP-Guard] 原因 | 替代 完整透传。不调用 revive、不自己激活 tab——可见性由 trustedClick 把关。
+// 回复：{ ok: true, data: { trusted: true, selector, x, y, tabId? } }；disabled 控件不派发输入
+// （旧 click 的 el.click() 在那里本就是空操作），回 skipped: 'disabled'。
+async function handleTrustedClick(res, args, clientId, client) {
+  const t0 = Date.now();
+  const finish = (code, body) => {
+    log(code === 200 ? 'exec-ok' : 'exec-fail', `#${clientId} cmd=click ${Date.now() - t0}ms`);
+    res.writeHead(code, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(body));
+  };
+  const selector = typeof args.selector === 'string' && args.selector.trim() !== '' ? args.selector.trim() : null;
+  if (!selector) { finish(400, { ok: false, error: 'click requires selector' }); return; }
+  const index = Number.isInteger(Number(args.index)) && Number(args.index) >= 0 ? Number(args.index) : 0;
+  const tabId = args.tabId != null && !Number.isNaN(Number(args.tabId)) ? Number(args.tabId) : null;
+  // 路由与从前的 click 一致：给了 tabId 就两条内部命令都带上；否则带上 task 名，扩展按任务组解析目标 tab
+  const route = {
+    ...(tabId != null ? { tabId } : {}),
+    ...(typeof args.task === 'string' ? { task: args.task } : {}),
+  };
+  const mod = await loadInteraction();
+  if (!mod || typeof mod.bridgeLocateForTrustedClick !== 'function') {
+    finish(503, { ok: false, error: '[click] 交互适配层不可用（dist/bridge-entry.js 未找到或版本过旧，不支持受信任点击）——设置 XBROWSER_DIST_DIR 指向 xbrowser 的 dist 后重启 bridge' });
+    return;
+  }
+  const exec = async (c, a) => {
+    const guard = await checkBridgeCommand(c, a || {});
+    if (guard.blocked) {
+      const e = new Error(guard.message);
+      e.guard = true;
+      e.ruleId = guard.ruleId;
+      throw e;
+    }
+    return bridgeSend(client, clientId, c, a, 20000, 'click ' + c);
+  };
+  try {
+    const target = await mod.bridgeLocateForTrustedClick(exec, route, { selector, index });
+    if (target.disabled) {
+      finish(200, { ok: true, data: { trusted: true, selector, x: Math.round(target.x), y: Math.round(target.y), skipped: 'disabled' } });
+      return;
+    }
+    const x = Math.round(target.x);
+    const y = Math.round(target.y);
+    const reply = await exec('trustedClick', { ...route, x, y });
+    const d = (reply && reply.data) || {};
+    if (!reply || reply.ok === false || d.ok === false) {
+      throw new Error(String(d.error ?? (reply && reply.error) ?? 'trustedClick failed'));
+    }
+    finish(200, { ok: true, data: { trusted: true, selector, x, y, ...(tabId != null ? { tabId } : {}) } });
+  } catch (e) {
+    if (e && e.guard) { finish(403, { ok: false, error: String(e.message), guard: true, ruleId: e.ruleId }); return; }
+    finish(502, { ok: false, error: String(e && e.message || e) });
   }
 }
 

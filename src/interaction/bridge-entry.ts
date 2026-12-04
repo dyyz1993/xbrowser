@@ -11,6 +11,12 @@
  */
 
 import { smartClick, smartType, profilePage, describeProfile, type LadderPage, type SmartResult, type SmartTarget } from './ladder.js';
+import {
+  describeTrustedClickRefusal,
+  parseTrustedClickPrepare,
+  trustedClickPrepareScript,
+  type TrustedClickTarget,
+} from '../cdp-interceptor/trusted-click.js';
 
 export { describeProfile };
 import type { PageProfile } from './profiler.js';
@@ -124,4 +130,41 @@ export async function bridgeSmartType(
 /** 桥接版指纹探测：供 server.mjs 调用（可单独用于 profile 命令） */
 export async function bridgeProfile(exec: ExecFn, tabId: number): Promise<PageProfile> {
   return profilePage(createBridgePage({ exec, tabId }));
+}
+
+/** bridge `click` 命令的目标：selector 的第 index 个匹配（缺省 0） */
+export interface TrustedClickSelector {
+  selector: string;
+  index: number;
+}
+
+/** 定位命令的路由参数，原样带上：显式 tabId，和/或 task 名（扩展按任务组解析目标 tab） */
+export interface TrustedClickRoute {
+  tabId?: number;
+  task?: string;
+}
+
+/**
+ * 桥接版受信任点击的定位步（供 server.mjs 的 `click` 命令编排，issue #445 第 1 条）。
+ *
+ * 一条 evaluate，页内脚本与主通道同源（src/cdp-interceptor/trusted-click.ts）：定位 → 检查
+ * （不是元素 / 在 iframe 里 / 不可见 / 被遮挡）→ 滚动到中央，回中心坐标与 tag/id。
+ * 本函数不点击、不切 tab、不 revive——点击与页面可见性由调用方（server → trustedClick）负责。
+ * 找不到或点不了时抛带原因的 Error；守卫拦下时原样抛（`exec` 已逐条过守卫）。
+ */
+export async function bridgeLocateForTrustedClick(
+  exec: ExecFn,
+  route: TrustedClickRoute,
+  target: TrustedClickSelector,
+): Promise<TrustedClickTarget> {
+  const expression = trustedClickPrepareScript(`(document.querySelectorAll(${JSON.stringify(target.selector)})[${target.index}])`);
+  const reply = await exec('evaluate', { ...route, expression });
+  const d = dataOf(reply);
+  if (d.ok === false) throw new Error(String(d.error ?? 'evaluate failed'));
+  const prepared = parseTrustedClickPrepare(d.value);
+  if (prepared.ok) return prepared;
+  if (prepared.reason === 'not-an-element' && (prepared.kind === 'undefined' || prepared.kind === 'null')) {
+    throw new Error(`not found: ${target.selector}${target.index > 0 ? ` [index ${target.index}]` : ''}`);
+  }
+  throw new Error(`trusted click refused: ${describeTrustedClickRefusal(prepared)}`);
 }

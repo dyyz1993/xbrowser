@@ -51,7 +51,7 @@ xbrowser chrome-bridge exec --cmd screenshot                    # 可视区截�
 | tabs | - | 所有 tab 列表 |
 | navigate / open | url, tabId? | 导航（默认激活 tab） |
 | evaluate | expression, tabId? | 页面内执行 JS |
-| click | selector | 合成点击（query + el.click）——file input 会被守卫拦，见下「文件上传」 |
+| click | selector, index?, tabId? | **受信任点击**（#445 第 1 条）：server 侧编排——evaluate 定位 + 检查（找不到 / 在 iframe 里 / 不可见 / 被遮挡 → 报原因，不点）→ `trustedClick {x, y}`（isTrusted=true）；回 `{ trusted: true, selector, x, y }`，disabled 控件不点（`skipped: 'disabled'`） |
 | fill | selector, value | 原型 setter + input/change 事件（React 兼容） |
 | screenshot | - | 可视区 PNG base64 |
 | url | tabId? | 当前 tab URL/title |
@@ -116,7 +116,7 @@ if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);  // 把 [CDP-Guard
 ## 已知边界
 
 - MV3 SW 空闲约 30s 被杀：`chrome.alarms` 每 30s 唤醒重连 + bridge 每 25s 双心跳（协议 ping/pong 探死连接、应用层 ka 帧给 SW 续命，S212）+ CONNECTING 卡死 15s 强制重连——SW 死透时用 `xbrowser chrome-bridge revive` 一键唤醒
-- click 是合成事件（isTrusted=false）——需要 trusted 事件的场景后续走 `chrome.debugger` 通道
+- `click` 已是受信任点击（不再转发扩展的合成 click 执行器）；`exec --cmd evaluate` 里手写的合成事件（`el.click()`、`dispatchEvent(new InputEvent)`…）仍只有「拒绝 + 替代指引」——整段恰好一次 click 的表达式在 `--session … --bridge` 会话里才会被自动改造成受信任点击（主通道同款）
 - Chromium 137+ 必须手动装扩展（见上）；装好后 Secure Preferences 正确签名，不会被清除
 
 
