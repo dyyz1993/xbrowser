@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import jsQR from 'jsqr';
@@ -16,9 +16,11 @@ vi.mock('../../src/daemon/daemon.js', () => ({
   getDaemonProcessStatus: vi.fn(),
 }));
 
-const chromiumExecutablePath = '/Applications/Chromium.app/Contents/MacOS/Chromium';
-const e2eAvailable = process.env.XBROWSER_RUN_REAL_E2E === '1' && fs.existsSync(chromiumExecutablePath);
-const describeE2E = e2eAvailable ? describe : describe.skip;
+import { localChromePath, optInLocalChromeOnlyDescribe } from './helpers/cloud-or-chrome.js';
+
+// Opt-in (XBROWSER_RUN_REAL_E2E=1) and local Chrome only: the session opens a file:// page, which
+// exists only on this machine's disk — a browser on 极云浏览器 cannot see it.
+const describeE2E = optInLocalChromeOnlyDescribe();
 
 import {
   closeSessionByName,
@@ -331,7 +333,7 @@ describeE2E('E2E: viewer image and QR regions', () => {
     await writeQrPng(path.join(outputDir, 'offscreen.png'), 'should-not-capture');
 
     const session = await createSession(sessionName, `file://${path.join(outputDir, 'fixture.html')}`, {
-      executablePath: chromiumExecutablePath,
+      executablePath: localChromePath(),
       headless: true,
     });
     page = session.page;

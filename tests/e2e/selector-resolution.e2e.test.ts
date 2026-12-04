@@ -1,11 +1,12 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import type { Browser, Page } from '../../src/browser-shim.js';
-import { launch } from '../../src/browser-shim.js';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Page } from '../../src/browser-shim.js';
 import { transformSync } from 'esbuild';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
+import { closeSessionByName, createSession, destroyBrowser, resetForTesting } from '../../src/index.js';
+import { realBrowserDescribe } from './helpers/cloud-or-chrome.js';
+import { htmlDataUrl } from './helpers/fixture-server.js';
 
-let browser: Browser;
 let page: Page;
 
 function extractFn(): string {
@@ -122,30 +123,29 @@ const TEST_HTML = `<!DOCTYPE html>
   </div>
 </body></html>`;
 
-// This E2E test uses Playwright-compatible API pattern (page.setContent, etc.)
-// that our CDP driver doesn't fully support yet. Skip on CI.
-// Run locally with `npm run test:e2e` when Chrome is available.
-const isCI = process.env.CI === 'true' || process.env.XBROWSER_CHROMIUM_PATH === '';
-const describeOrSkip = isCI ? describe.skip : describe;
+// The page is one createSession away, so the same file runs on a Chrome here and on 极云浏览器
+// (XBROWSER_CLOUD=1, see helpers/cloud-or-chrome.ts): the session is registered, and closing it
+// releases it. launch() + newContext() would not be, and a session made that way on the cloud
+// would outlive the test. It used to skip whenever CI was set or XBROWSER_CHROMIUM_PATH was empty.
+const describeE2E = realBrowserDescribe();
 
-describeOrSkip('buildElementSelector e2e', () => {
+describeE2E('buildElementSelector e2e', () => {
+  let sessionName: string;
+
   beforeAll(async () => {
     fnSource = extractFn();
-    try {
-      const launched = await launch({ headless: true });
-      browser = launched.browser;
-      const ctx = await browser.newContext();
-      page = await ctx.newPage();
-      await (page as unknown as { setContent: (h: string) => Promise<unknown> }).setContent(TEST_HTML);
-    } catch (e) {
-      // CI environment may not have Chromium installed — skip all tests
-      console.warn('Skipping selector-resolution E2E: no Chromium available');
-      throw e;
-    }
+    sessionName = `selector-resolution-${Date.now()}`;
+    page = (await createSession(sessionName, undefined, { headless: true })).page;
+    // The driver's Page has no setContent(): the markup is loaded from a data: URL instead, which
+    // needs no server and no network. (Through setContent this file never got past beforeAll.)
+    await page.goto(htmlDataUrl(TEST_HTML), { waitUntil: 'load' });
+    await page.waitForSelector('#username', { state: 'attached' });
   }, 30000);
 
   afterAll(async () => {
-    if (browser) await browser.close();
+    await closeSessionByName(sessionName).catch(() => false);
+    await destroyBrowser();
+    resetForTesting();
   });
 
   describe('ID selector', () => {

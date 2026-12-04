@@ -17,8 +17,9 @@ import { createServer, type Server, type IncomingMessage, type ServerResponse } 
 import { existsSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findChrome, launchChrome, type BrowserProcess } from '../../src/cdp-driver/launcher.js';
+import { launchChrome, type BrowserProcess } from '../../src/cdp-driver/launcher.js';
 import { killAllDaemonProcesses } from '../../src/daemon/daemon.js';
+import { isCloudRun, localChromePath } from './helpers/cloud-or-chrome.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CLI = join(__dirname, '../../dist/cli.js');
@@ -123,7 +124,11 @@ const CLI_READY = existsSync(CLI);
 // （frame-oopif-acceptance，7/7）承担，本文件补的是"真 CLI 二进制"一层。
 const CI = Boolean(process.env.CI);
 
-describe.skipIf(!CLI_READY || CI)('OOPIF --frame CLI 冒烟（dist/cli.js 端到端）', { timeout: 420_000, hookTimeout: 120_000 } as never, () => {
+// Local Chrome only: it launches Chromium itself with --isolate-origins / site-per-process, flags
+// the session API does not take, so there is no 极云浏览器 form of this file — and a cloud run
+// (XBROWSER_CLOUD=1) must not start a browser here.
+const localChrome = localChromePath() ?? findCIPackagedChromium();
+describe.skipIf(!CLI_READY || CI || isCloudRun() || !localChrome)('OOPIF --frame CLI 冒烟（dist/cli.js 端到端）', { timeout: 420_000, hookTimeout: 120_000 } as never, () => {
   let p1 = 0;
   let p2 = 0;
   let server1: Server;
@@ -164,7 +169,7 @@ describe.skipIf(!CLI_READY || CI)('OOPIF --frame CLI 冒烟（dist/cli.js 端到
       `http://c.localhost:${p2}`, `http://d.localhost:${p2}`,
     ].join(',');
     const r = await launchChrome({
-      executablePath: findCIPackagedChromium() ?? findChrome() ?? undefined,
+      executablePath: findCIPackagedChromium() ?? localChromePath(),
       headless: true,
       args: [
         '--no-sandbox',
