@@ -10,7 +10,7 @@ export {
   handleFilter,
 } from './record-routes.js';
 export { handleRun } from './run-routes.js';
-export { handleViewer } from './viewer-routes.js';
+export { handleViewer, handleOverview } from './viewer-routes.js';
 export { handleSiteMemory } from '../site-memory/cli.js';
 export { handleNetCommand } from './net-routes.js';
 export { handleTest } from './test-routes.js';

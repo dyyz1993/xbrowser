@@ -24,7 +24,7 @@ These options apply to all commands:
 
 - No window appears on any desktop and your frontmost application never changes, from launch to close. The browser is started hidden and never activated.
 - It is a real headed browser: normal user agent, real rendering, and clicks and keys arrive as trusted events. Pages are told they are focused, so editors, captchas and media behave as if someone were watching.
-- Watch it or take over through the Viewer: `xbrowser viewer --session <name>`. To bring the real window out (this one action does take the focus): `xbrowser session show --session <name>`; `xbrowser session hide --session <name>` puts it away again. Both act on that session's browser process only, so another instance of the same browser you have open is left alone.
+- Watch it or take over through the Viewer: `xbrowser viewer --session <name>`, or view all parallel sessions with live thumbnails and running/idle/needs-human counts at `http://localhost:9224/sessions` (`xbrowser overview` prints the URL without opening a window). To bring the real window out (this one action does take the focus): `xbrowser session show --session <name>`; `xbrowser session hide --session <name>` puts it away again. Both act on that session's browser process only, so another instance of the same browser you have open is left alone.
 - `xbrowser session list` shows the session with `"mode": "hidden"`.
 
 ```bash

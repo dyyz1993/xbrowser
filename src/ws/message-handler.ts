@@ -89,8 +89,15 @@ class InputMouseHandler implements IMessageHandler {
     const y = msg.y + ctx.cropOffset.oy;
     switch (msg.action) {
       case 'move': await ctx.page.mouse.move(x, y); break;
-      case 'down': await ctx.page.mouse.down({ button: msg.button || 'left' }); break;
-      case 'up': await ctx.page.mouse.up({ button: msg.button || 'left' }); break;
+      case 'down':
+        // Viewer throttles hover moves (50ms), so a fast click can arrive before a move at (x, y).
+        await ctx.page.mouse.move(x, y);
+        await ctx.page.mouse.down({ button: msg.button || 'left' });
+        break;
+      case 'up':
+        await ctx.page.mouse.move(x, y);
+        await ctx.page.mouse.up({ button: msg.button || 'left' });
+        break;
       case 'click': await ctx.page.mouse.click(x, y, { button: msg.button || 'left' }); break;
     }
   }

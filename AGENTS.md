@@ -174,6 +174,9 @@ viewer 会在需要时**自动启动 daemon 并打开浏览器**（无需手动�
 # 自动打开 viewer（daemon 缺失时自动拉起）
 xbrowser viewer
 
+# 打印所有并行会话的可视化总览地址（http://localhost:9224/sessions，不自动弹窗）
+xbrowser overview
+
 # 或指定 session
 xbrowser preview --session my-sess
 ```

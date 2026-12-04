@@ -36,3 +36,41 @@ export async function handleViewer(
 
   outputResult({ url, name, focused: !!selector && url.includes('#focus=') }, mode);
 }
+
+/**
+ * Print the daemon's visual session overview URL (`/sessions`) without ever
+ * opening a browser window itself (never steals focus).
+ */
+export async function handleOverview(
+  _args: string[],
+  options: Record<string, unknown>,
+  mode: string,
+): Promise<void> {
+  const envPort = process.env.XBROWSER_DAEMON_PORT ? Number(process.env.XBROWSER_DAEMON_PORT) : undefined;
+  const userPort = options.port ? Number(options.port) : envPort;
+
+  let status = getDaemonProcessStatus();
+  if (!status.running) {
+    await startDaemonProcess(userPort || 9224);
+    status = getDaemonProcessStatus();
+  }
+
+  const port = userPort || status.port || getDaemonConfig().basePort;
+  const url = `http://localhost:${port}/sessions`;
+  let counts: { total: number; running: number; idle: number; needsHuman: number } | undefined;
+  try {
+    const resp = await fetch(`http://127.0.0.1:${port}/api/sessions`, {
+      signal: AbortSignal.timeout(1500),
+    });
+    if (resp.ok) {
+      const body = (await resp.json()) as {
+        counts?: { total: number; running: number; idle: number; needsHuman: number };
+      };
+      if (body && body.counts) counts = body.counts;
+    }
+  } catch {
+    /* best-effort count lookup; still print the URL */
+  }
+
+  outputResult({ url, port, ...(counts ? { counts } : {}) }, mode);
+}
