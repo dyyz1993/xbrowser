@@ -137,6 +137,17 @@ function belongsToSite(cookieDomain: string, site: string): boolean {
   return host === site || host.endsWith(`.${site}`);
 }
 
+/**
+ * The cookies a browser will still hold. Chrome goes on listing a cookie whose
+ * expiry has passed, and the browser drops it on the way in (measured on GitHub,
+ * 2026-12-04: 20 read, 19 set) — so leaving those out is what makes a count say
+ * what the session really got. A cookie without an expiry is a session cookie.
+ */
+export function liveCookies(cookies: ExportedCookie[], now: Date): ExportedCookie[] {
+  const nowSec = now.getTime() / 1000;
+  return cookies.filter((cookie) => typeof cookie.expirationDate !== 'number' || cookie.expirationDate > nowSec);
+}
+
 function isExportedCookie(value: unknown): value is ExportedCookie {
   if (!value || typeof value !== 'object') return false;
   const c = value as Record<string, unknown>;
@@ -268,7 +279,8 @@ export interface SyncDependencies extends BridgeReadDependencies, LoginStateDepe
  * Read the sites' cookies and set them all in the session; a copy of each
  * site's cookies is kept for when Chrome cannot be read. One site that cannot
  * be read does not stop the others; never throws — the outcome says what
- * happened for each site.
+ * happened for each site. A cookie that has already expired is neither set nor
+ * kept, so the count is what the session holds.
  */
 export async function syncCloudLogins(
   context: Pick<XBContext, 'addCookies'>,
@@ -285,7 +297,7 @@ export async function syncCloudLogins(
     let savedAt: string | undefined;
     let chromeError: string | undefined;
     try {
-      exported = (await read(domain, deps)).filter((c) => belongsToSite(c.domain, domain));
+      exported = liveCookies((await read(domain, deps)).filter((c) => belongsToSite(c.domain, domain)), now);
       try {
         saveLoginState(domain, exported, { stateDir: deps.stateDir, now });
       } catch { /* the copy is a convenience; the session does not depend on it */ }
@@ -296,7 +308,8 @@ export async function syncCloudLogins(
         outcomes.push({ domain, error: chromeError });
         continue;
       }
-      exported = saved.cookies;
+      // Taken up to a day ago: what expired since then is not a login any more
+      exported = liveCookies(saved.cookies, now);
       source = 'saved';
       savedAt = saved.savedAt;
     }

@@ -196,6 +196,30 @@ describe('--cloud on a built-in command', () => {
   });
 });
 
+// ── 云端会话没带上登录态：只读 --json 信封的 agent 也看得见这条警告 ──
+describe('a cloud session that did not get a login, in the --json envelope', () => {
+  const warning = 'Login not carried into the cloud session: juejin.cn (no extension connected) — see cloud.logins in `xbrowser session list`';
+
+  it('carries the warning in meta.warnings, not on stderr alone', async () => {
+    // 信封在本文件里是 mock；这里换成真实现，断言的是真正写出的内容
+    const actual = await vi.importActual<typeof import('../../src/cli/output.js')>('../../src/cli/output.js');
+    mockOutputEnvelope.mockImplementationOnce(actual.outputEnvelope);
+    mockExecuteCommand.mockResolvedValue({ success: true, data: { ok: true, url: 'https://github.com' }, tips: [{ level: 'warn', message: warning }], duration: 12 });
+
+    await handleBrowserCommand('goto', ['https://github.com'], { cloud: true }, 'work', 'json');
+
+    expect(consoleSpies[0].mock.calls.map((call) => String(call[0]))).toHaveLength(1);
+    expect(JSON.parse(String(consoleSpies[0].mock.calls[0][0]))).toEqual({
+      success: true,
+      command: 'goto',
+      data: { ok: true, url: 'https://github.com' },
+      error: null,
+      meta: { duration: 12, warnings: [warning] },
+    });
+    expect(consoleSpies[1].mock.calls.map((call) => String(call[0])).join('\n')).toBe(`  ⚠️ ${warning}`);
+  });
+});
+
 // ── RPC 载荷：只有设置了的路由选项才随行 ──
 describe('--cloud on the RPC payload', () => {
   it('travels only when set, like the other routing options', () => {

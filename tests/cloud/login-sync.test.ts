@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   fetchSiteCookies,
+  liveCookies,
   loadLoginState,
   LOGIN_STATE_TTL_MS,
   resolveCloudLoginDomains,
@@ -167,6 +168,23 @@ describe('toCdpCookie', () => {
 
   it('defaults the path', () => {
     expect(toCdpCookie(cookie({ path: undefined })).path).toBe('/');
+  });
+});
+
+describe('liveCookies', () => {
+  const T10 = new Date('2026-12-04T10:00:00.000Z');
+  const secondsFrom = (date: Date, seconds: number): number => date.getTime() / 1000 + seconds;
+
+  it('leaves out the cookie whose expiry has passed, and keeps the others as they are', () => {
+    const session = cookie({ name: '_gh_sess' });
+    const lasting = cookie({ name: 'token', expirationDate: secondsFrom(T10, 3600) });
+    const gone = cookie({ name: '_dd_s_v2', expirationDate: secondsFrom(T10, -1) });
+
+    expect(liveCookies([session, gone, lasting], T10)).toEqual([session, lasting]);
+  });
+
+  it('counts a cookie expiring this very second as gone', () => {
+    expect(liveCookies([cookie({ expirationDate: T10.getTime() / 1000 })], T10)).toEqual([]);
   });
 });
 
@@ -389,6 +407,55 @@ describe('syncCloudLogins', () => {
 
       expect(outcomes).toEqual([{ domain: 'github.com', cookies: 0, source: 'chrome' }]);
       expect(loadLoginState('github.com', { stateDir: dir, now: T10 })).toMatchObject({ cookies: [] });
+    });
+  });
+
+  describe('a cookie that has already expired', () => {
+    const T9 = new Date('2026-12-04T09:00:00.000Z');
+    const T10 = new Date('2026-12-04T10:00:00.000Z');
+    /** The browser drops it on the way in, though Chrome still lists it (GitHub, 2026-12-04: 20 read, 19 set) */
+    const gone = cookie({ name: '_dd_s_v2', expirationDate: T9.getTime() / 1000 });
+
+    it('is neither set nor counted: the count is what the session holds', async () => {
+      const context = { addCookies: vi.fn().mockResolvedValue(undefined) };
+
+      const outcomes = await syncCloudLogins(context, ['github.com'], { stateDir: dir, now: T10, fetchSiteCookies: read({ 'github.com': [cookie(), gone] }) });
+
+      expect(context.addCookies).toHaveBeenCalledWith([toCdpCookie(cookie())]);
+      expect(outcomes).toEqual([{ domain: 'github.com', cookies: 1, source: 'chrome' }]);
+    });
+
+    it('is left out of the copy kept, which holds what was carried', async () => {
+      const context = { addCookies: vi.fn().mockResolvedValue(undefined) };
+
+      await syncCloudLogins(context, ['github.com'], { stateDir: dir, now: T10, fetchSiteCookies: read({ 'github.com': [cookie(), gone] }) });
+
+      expect(loadLoginState('github.com', { stateDir: dir, now: T10 })).toMatchObject({ cookies: [cookie()] });
+    });
+
+    it('leaves a site with nothing to carry when it was the only cookie', async () => {
+      const context = { addCookies: vi.fn().mockResolvedValue(undefined) };
+
+      const outcomes = await syncCloudLogins(context, ['github.com'], { stateDir: dir, now: T10, fetchSiteCookies: read({ 'github.com': [gone] }) });
+
+      expect(context.addCookies).not.toHaveBeenCalled();
+      expect(outcomes).toEqual([{ domain: 'github.com', cookies: 0, source: 'chrome' }]);
+    });
+
+    it('is not set from the copy kept either, when it expired after the copy was taken', async () => {
+      const context = { addCookies: vi.fn().mockResolvedValue(undefined) };
+      saveLoginState('github.com', [cookie(), cookie({ name: 'short-lived', expirationDate: T9.getTime() / 1000 + 30 * 60 })], { stateDir: dir, now: T9 });
+
+      const outcomes = await syncCloudLogins(context, ['github.com'], {
+        stateDir: dir,
+        now: T10,
+        fetchSiteCookies: read({ 'github.com': new Error('no extension connected') }),
+      });
+
+      expect(context.addCookies).toHaveBeenCalledWith([toCdpCookie(cookie())]);
+      expect(outcomes).toEqual([{
+        domain: 'github.com', cookies: 1, source: 'saved', savedAt: T9.toISOString(), chromeError: 'no extension connected',
+      }]);
     });
   });
 });

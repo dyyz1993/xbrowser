@@ -40,7 +40,9 @@ vi.mock('../../src/cloud/manager.js', () => ({
 }));
 vi.mock('../../src/cloud/lifecycle.js', () => ({ releaseOrphanedCloudSessions: mockReleaseOrphanedCloudSessions }));
 vi.mock('../../src/cloud/registry.js', () => ({ readCloudRegistry: mockReadCloudRegistry }));
-vi.mock('../../src/cloud/login-sync.js', () => ({
+// The helpers that only sort data (liveCookies) are the real ones; the ones that reach the config or Chrome are stand-ins
+vi.mock('../../src/cloud/login-sync.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/cloud/login-sync.js')>()),
   resolveCloudLoginDomains: mockResolveCloudLoginDomains,
   resolveCloudProxy: mockResolveCloudProxy,
   fetchSiteCookies: mockFetchSiteCookies,
@@ -168,6 +170,27 @@ describe('xbrowser cloud', () => {
       await handleCloud(['login'], {}, 'json');
 
       expect(lastEnvelope()[0]).toMatchObject({ success: true, data: { proxy: null, sites: [] } });
+    });
+
+    it('counts a cookie that has already expired neither in Chrome nor in the copy: a session would not get it', async () => {
+      mockResolveCloudLoginDomains.mockReturnValue(['github.com']);
+      const expiryOneHourAgo = Date.now() / 1000 - 3600;
+      mockFetchSiteCookies.mockResolvedValue([
+        { domain: '.github.com', name: 'user_session', value: 's3cret' },
+        { domain: '.github.com', name: '_dd_s_v2', value: 'x', expirationDate: expiryOneHourAgo },
+      ]);
+      mockLoadLoginState.mockReturnValue({
+        cookies: [{ domain: '.github.com', name: 'user_session', value: 's3cret' }, { domain: '.github.com', name: '_dd_s_v2', value: 'x', expirationDate: expiryOneHourAgo }],
+        savedAt: '2026-12-04T06:00:00.000Z',
+        ageMs: 2 * 60 * 60 * 1000,
+      });
+
+      await handleCloud(['login'], {}, 'json');
+
+      expect(lastEnvelope()[0].data).toEqual({
+        proxy: null,
+        sites: [{ domain: 'github.com', chrome: { cookies: 1 }, keptCopy: { cookies: 1, savedAt: '2026-12-04T06:00:00.000Z', ageSec: 7200 } }],
+      });
     });
   });
 
