@@ -16,6 +16,7 @@ import {
   handleSiteMemory,
   handleTest,
   handleViewer,
+  handleOverview,
   handleConsoleServe,
 } from '../cli/index.js';
 import { handleRemote, handleServe, startMcpServer } from './services.js';
@@ -99,6 +100,9 @@ export async function dispatchSubcommand(request: SubcommandRequest): Promise<bo
       return true;
     case 'viewer':
       await handleViewer(cmdArgs, options, mode, cdpEndpoint);
+      return true;
+    case 'overview':
+      await handleOverview(cmdArgs, options, mode);
       return true;
     case 'help':
       showMainHelp();

@@ -22,8 +22,10 @@ import { DEFAULT_DAEMON_PORT, daemonConfigDir } from './registry.js';
 import { version, buildId } from '../version.js';
 import { WSServer } from '../websocket-server.js';
 import { previewHTML, alignHTML } from './preview-templates.js';
+import { createOverviewRequestHandler } from './overview-api.js';
+import { setAppProcessVisibility } from '../utils/app-visibility.js';
 import { getPluginLoader } from '../utils/plugin-singleton.js';
-import { findSession, setActivePage } from '../browser.js';
+import { findSession, getAllSessions, setActivePage } from '../browser.js';
 import { isHumanWaitActive } from '../human-interaction.js';
 
 const CONFIG_DIR = join(homedir(), '.xbrowser');
@@ -79,8 +81,19 @@ async function main() {
     process.exit(1);
   });
 
-  // ── Preview viewer HTTP routing ──
+  // ── Preview viewer & session overview HTTP routing ──
   // Must intercept BEFORE xcli-core's handler (which returns 404 for unknown routes)
+  let previewWSRef: WSServer | null = null;
+  const handleOverviewRequest = createOverviewRequestHandler({
+    getSessions: () => getAllSessions(),
+    findSession: (name) => findSession(name),
+    activity: rpcHandler.getActivity(),
+    isHumanWaitActive: (name) => (previewWSRef ? isHumanWaitActive(previewWSRef, name) : false),
+    isManagedBusy: (name) => rpcHandler.isManagedBusy(name),
+    closeSession: (name) => rpcHandler.closeSession(name),
+    setVisibility: (pid, visible) => setAppProcessVisibility(pid, visible),
+  });
+
   const originalListeners = server.listeners('request').slice();
   server.removeAllListeners('request');
   server.on('request', (req: IncomingMessage, res: ServerResponse) => {
@@ -97,14 +110,23 @@ async function main() {
       res.end(alignHTML(sessionId, req.headers.host || `localhost:${daemonPort}`));
       return;
     }
-    // Delegate to original xcli-core handlers
-    for (const listener of originalListeners) {
-      (listener as (req: IncomingMessage, res: ServerResponse) => void).call(server, req, res);
-    }
+    void handleOverviewRequest(req, res).then((handled) => {
+      if (handled) return;
+      // Delegate to original xcli-core handlers
+      for (const listener of originalListeners) {
+        (listener as (req: IncomingMessage, res: ServerResponse) => void).call(server, req, res);
+      }
+    }).catch((err: unknown) => {
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+      }
+    });
   });
 
   // ── Preview WebSocket ──
   const previewWS = new WSServer();
+  previewWSRef = previewWS;
   await previewWS.attachToServer(server, '/preview');
   log(`Preview WS attached to HTTP server on /preview`);
 

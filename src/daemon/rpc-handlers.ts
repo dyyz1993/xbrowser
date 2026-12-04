@@ -43,6 +43,7 @@ import { resolveCDPEndpoint } from '../utils/cdp.js';
 import { getPluginStorage } from '../executor.js';
 import { attachDetectAntiBot } from '../context.js';
 import { HumanInteractionManager } from '../human-interaction.js';
+import { SessionActivityTracker, extractNeedsHumanReason } from './session-activity.js';
 import { sanitizeSessionName, saveLoginSessionByName, restoreLoginSessionByName } from '../browser/session-persistence.js';
 import {
   requestHumanWait,
@@ -102,9 +103,13 @@ export function describeCliCommandForRecording(command: string, params: Record<s
 export function createRPCHandler(): RPCHandler & {
   setPreviewWS: (ws: WSServer) => void;
   handleReconnect: (sessionId: string) => Promise<void>;
+  getActivity: () => SessionActivityTracker;
+  isManagedBusy: (sessionName: string) => boolean;
+  closeSession: (sessionName: string) => Promise<void>;
 } {
   let previewWS: WSServer | null = null;
   const managedRuns = new Set<string>();
+  const activity = new SessionActivityTracker();
   const INTERACTION_COMMANDS = new Set([
     'click', 'fill', 'type', 'press', 'select', 'check', 'hover', 'dblclick', 'scroll',
   ]);
@@ -112,6 +117,9 @@ export function createRPCHandler(): RPCHandler & {
   const handler: RPCHandler & {
     setPreviewWS: (ws: WSServer) => void;
     handleReconnect: (sessionId: string) => Promise<void>;
+    getActivity: () => SessionActivityTracker;
+    isManagedBusy: (sessionName: string) => boolean;
+    closeSession: (sessionName: string) => Promise<void>;
   } = Object.assign(
     async (method: string, params: Record<string, unknown>): Promise<unknown> => {
       switch (method) {
@@ -213,6 +221,15 @@ export function createRPCHandler(): RPCHandler & {
           await previewWS.reconnectSession(sessionId);
         }
       },
+      getActivity() {
+        return activity;
+      },
+      isManagedBusy(sessionName: string) {
+        return managedRuns.has(sessionName);
+      },
+      async closeSession(sessionName: string) {
+        await handleSessionClose({ name: sessionName });
+      },
     },
   );
 
@@ -313,10 +330,14 @@ export function createRPCHandler(): RPCHandler & {
     }
 
     // Execute plugin handler
+    const finishActivity = activity.beginCommand(sessionName, `${pluginName}.${subCommand}`);
+    let finishedNeedsHuman: string | undefined;
+    let finishedOk = false;
     try {
       const result = await cmdEntry.handler(cmdParams, ctx as unknown as CommandContext);
       if (humanWaitRequested) {
         const reason = humanWaitReason || '需要人工协助';
+        finishedNeedsHuman = reason;
         // 插件把 HumanWaitRequiredError 吞掉后继续执行：不能报成功
         if (!result || typeof result !== 'object' || (result as { success?: boolean }).success !== false) {
           await markTaskNeedsHuman(session, reason);
@@ -338,10 +359,14 @@ export function createRPCHandler(): RPCHandler & {
           tip.warn(`需要人工协助：${reason}`),
         ]);
         await markTaskNeedsHuman(session, reason);
+      } else {
+        finishedNeedsHuman = extractNeedsHumanReason(result);
+        finishedOk = !finishedNeedsHuman && (result as { success?: boolean } | null)?.success !== false;
       }
       return result;
     } catch (err) {
       if (isHumanWaitRequiredError(err)) {
+        finishedNeedsHuman = err.reason;
         await markTaskNeedsHuman(session, err.reason);
         return buildNeedsHumanResult(err.reason, {
           taskName: err.taskName ?? session?.bridge?.taskName,
@@ -361,12 +386,19 @@ export function createRPCHandler(): RPCHandler & {
       if (recovery.recovered) {
         try {
           const retryResult = await cmdEntry.handler(cmdParams, ctx as unknown as CommandContext);
+          finishedNeedsHuman = extractNeedsHumanReason(retryResult);
+          finishedOk = !finishedNeedsHuman && (retryResult as { success?: boolean } | null)?.success !== false;
           return retryResult;
         } catch (retryErr) {
           return { success: false, data: null, message: `Retry failed: ${errMsg(retryErr)}` };
         }
       }
       return { success: false, data: null, message: errorMessage };
+    } finally {
+      finishActivity({
+        ...(finishedNeedsHuman ? { needsHumanReason: finishedNeedsHuman } : {}),
+        ...(finishedOk ? { clearNeedsHuman: true } : {}),
+      });
     }
   }
 
@@ -459,6 +491,7 @@ export function createRPCHandler(): RPCHandler & {
     if (!inMemory) await closeDetachedBridgeSession(name);
     await closeSessionByName(name);
     removeSession(name);
+    activity.clear(name);
     return { ok: true };
   }
 
@@ -528,7 +561,10 @@ export function createRPCHandler(): RPCHandler & {
     // both sides only wrote their entry after their awaited captures — so the
     // signal found no 'command' entry and recorded itself next to the cdp-click.
     const releaseReservation = reserveCommandAction(sessionName, command, cmdParams, preElement);
+    const finishActivity = activity.beginCommand(sessionName, command);
     let recorded = false;
+    let execNeedsHuman: string | undefined;
+    let execOk = false;
     try {
       const result = await executeCommand(command, cmdParams, sessionName, {
         cdpEndpoint: endpoint,
@@ -536,6 +572,8 @@ export function createRPCHandler(): RPCHandler & {
         headed: params.headed === true,
       });
       registerSessionIfNew(sessionName);
+      execNeedsHuman = extractNeedsHumanReason(result);
+      execOk = !execNeedsHuman && result.success === true;
       // Inject CDP command into active recorder if recording — only for a command
       // that succeeded: a failed one must not be replayed as if it had happened.
       if (result.success) {
@@ -544,6 +582,10 @@ export function createRPCHandler(): RPCHandler & {
       }
       return result;
     } finally {
+      finishActivity({
+        ...(execNeedsHuman ? { needsHumanReason: execNeedsHuman } : {}),
+        ...(execOk ? { clearNeedsHuman: true } : {}),
+      });
       // Nothing recorded for the command: drop its reservation, otherwise it
       // would swallow a later real action on the same element.
       if (!recorded) releaseReservation();
@@ -580,19 +622,24 @@ export function createRPCHandler(): RPCHandler & {
     const input = params.chain;
     if (typeof input !== 'string' || !input.trim()) throw new Error('A command chain is required');
     return withManagedSession(name, async () => {
-      const session = await getManagedSession(name);
-      return executeChain(input, {
-        sessionName: name,
-        fileMode: params.fileMode === true,
-        fixedSession: true,
-        handoff: async () => {
-          if (!previewWS) throw new Error('Viewer is unavailable');
-          const activeSession = findSession(name) ?? session;
-          const manager = new HumanInteractionManager(previewWS, activeSession.page, name);
-          const result = await manager.waitForHuman({ autoDetect: false, reason: 'Manual handoff' });
-          return result.solved;
-        },
-      });
+      const finishActivity = activity.beginCommand(name, 'run');
+      try {
+        const session = await getManagedSession(name);
+        return await executeChain(input, {
+          sessionName: name,
+          fileMode: params.fileMode === true,
+          fixedSession: true,
+          handoff: async () => {
+            if (!previewWS) throw new Error('Viewer is unavailable');
+            const activeSession = findSession(name) ?? session;
+            const manager = new HumanInteractionManager(previewWS, activeSession.page, name);
+            const result = await manager.waitForHuman({ autoDetect: false, reason: 'Manual handoff' });
+            return result.solved;
+          },
+        });
+      } finally {
+        finishActivity({ clearNeedsHuman: true });
+      }
     });
   }
 
@@ -614,9 +661,16 @@ export function createRPCHandler(): RPCHandler & {
     const input = params.chain as string;
     const sessionName = (params.session as string) || 'default';
     const cdp = params.cdpEndpoint as string | undefined;
-    const result = await executeChain(input, { cdpEndpoint: cdp, sessionName, headed: params.headed === true });
-    registerSessionIfNew(sessionName);
-    return result;
+    const finishActivity = activity.beginCommand(sessionName, 'chain');
+    let chainOk = false;
+    try {
+      const result = await executeChain(input, { cdpEndpoint: cdp, sessionName, headed: params.headed === true });
+      registerSessionIfNew(sessionName);
+      chainOk = result.success === true;
+      return result;
+    } finally {
+      finishActivity({ ...(chainOk ? { clearNeedsHuman: true } : {}) });
+    }
   }
 
   async function handlePluginsReload(): Promise<{ ok: boolean; plugins: number }> {

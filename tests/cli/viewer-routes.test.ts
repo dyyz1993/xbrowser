@@ -32,7 +32,7 @@ vi.mock('../../src/client/daemon-client.js', () => ({
   forwardViewerCheckSelector: mockForwardViewerCheckSelector,
 }));
 
-import { handleViewer } from '../../src/cli/viewer-routes.js';
+import { handleViewer, handleOverview } from '../../src/cli/viewer-routes.js';
 
 describe('viewer-routes', () => {
   beforeEach(() => {
@@ -151,5 +151,47 @@ describe('viewer-routes', () => {
       expect.objectContaining({ url: 'http://localhost:8080/preview/test' }),
       'json',
     );
+  });
+});
+
+describe('handleOverview', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetDaemonProcessStatus.mockReturnValue({ running: true, pid: 123, port: 9224, info: null });
+    delete process.env.XBROWSER_DAEMON_PORT;
+  });
+
+  it('prints the /sessions overview URL and includes live counts when daemon answers', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ counts: { total: 3, running: 1, idle: 1, needsHuman: 1 } }), { status: 200 }),
+    );
+    try {
+      await handleOverview([], {}, 'json');
+      expect(mockOutputResult).toHaveBeenCalledWith(
+        {
+          url: 'http://localhost:9224/sessions',
+          port: 9224,
+          counts: { total: 3, running: 1, idle: 1, needsHuman: 1 },
+        },
+        'json',
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('starts the daemon when stopped and still returns the URL if count fetch fails', async () => {
+    mockGetDaemonProcessStatus.mockReturnValue({ running: false, pid: 0, port: 0, info: null });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('timeout'));
+    try {
+      await handleOverview([], { port: '9330' }, 'json');
+      expect(mockStartDaemonProcess).toHaveBeenCalledWith(9330);
+      expect(mockOutputResult).toHaveBeenCalledWith(
+        { url: 'http://localhost:9330/sessions', port: 9330 },
+        'json',
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

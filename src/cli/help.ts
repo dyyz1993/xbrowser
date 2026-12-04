@@ -101,6 +101,7 @@ Commands:
   run <file> [--headless]           Execute commands from a text file
   run <jobs.json> [--parallel N]    Run named headless jobs concurrently
   viewer [--name <n>]               Generate viewer URL
+  overview [--port <n>]             Print the visual session overview URL (/sessions)
   console-panel [--port <n>]       Readonly Console Facade overview
   site-memory run <workflow.json> [--cold]  Run declared workflow in a fresh headless browser
   site-memory report --output <path>        Write HTML run dashboard (never overwrites)

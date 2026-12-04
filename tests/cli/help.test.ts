@@ -33,6 +33,7 @@ describe('help', () => {
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('session list'));
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('session show'));
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('session hide'));
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('overview [--port <n>]'));
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('--session'));
   });
 

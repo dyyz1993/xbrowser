@@ -13,7 +13,7 @@ function icon(name: keyof typeof glyphs): string {
 export const workspaceHeader = `
 <header class="workspace-header">
   <div class="workspace-top">
-    <span class="workspace-brand">xbrowser</span>
+    <a class="workspace-brand" href="/sessions" title="查看全部会话总览">xbrowser</a>
     <div id="workspace-tabs" class="workspace-tabs" aria-label="浏览器标签页"></div>
     <button type="button" class="workspace-icon" id="workspace-new" disabled aria-label="新建标签页" title="新建标签页">${icon('plus')}</button>
     <div class="workspace-status" id="workspace-status" role="status"><span class="workspace-dot"></span><span id="workspace-status-text">连接中</span></div>
@@ -36,7 +36,8 @@ html,body{background:var(--work-base);color:var(--work-text);font-family:Geist,"
 .workspace-header{flex:none;background:var(--work-panel);color:var(--work-text)}
 .workspace-top,.workspace-navigation{display:flex;align-items:center;gap:6px;padding:6px 12px;border-bottom:1px solid var(--work-line);min-width:0}
 .workspace-top{min-height:43px;background:#141b1d}
-.workspace-brand{font:700 12px/1.2 "IBM Plex Mono",monospace;color:var(--work-accent);margin-right:8px;flex:none}
+.workspace-brand{font:700 12px/1.2 "IBM Plex Mono",monospace;color:var(--work-accent);margin-right:8px;flex:none;text-decoration:none}
+.workspace-brand:hover{text-decoration:underline}
 .workspace-tabs{display:flex;align-items:center;gap:3px;min-width:0;overflow-x:auto;scrollbar-width:thin}
 .workspace-tab{display:flex;align-items:center;border:1px solid transparent;border-radius:8px;max-width:205px;min-width:78px;background:var(--work-base)}
 .workspace-tab.active{background:var(--work-press);border-color:var(--work-line)}
