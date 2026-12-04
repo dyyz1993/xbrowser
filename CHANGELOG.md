@@ -2,6 +2,20 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；由 `npm run lint:changelog` 约束（版本条目齐全、格式、去重、降序）。
 
+## [1.41.0] - 2026-12-04
+
+### Added
+- **`--cloud`：浏览器跑在极云浏览器上**（jkj playwright-sys，agent-cloud 账号）——`xbrowser --cloud …`、引号链、heredoc、`-e`、插件命令都路由到云端浏览器，本机一个进程都不起。会话按分钟计费，释放记账齐全：`session close` / daemon 退出 / 下次启动 `gc` 都会释放，别的工具建的会话一律不碰。云端浏览器被回收后下一条命令自动重建会话。`xbrowser cloud status|sessions|release|gc` 管账户与会话；`session list` 与 `/sessions` 总览页标 `mode: cloud`。凭证走本机配置（`cloud.manager` + 密钥文件），仓库不写地址，密钥不进日志。
+- **云端会话自动带上 Chrome 的登录态**（`cloud.login` + `cloud.proxy`，默认全关）：清单内站点的 cookie 经 chrome-bridge 只读读出（扩展 `chrome.cookies` 权限，不开 tab、不挂调试器），在首次导航前注入，`xbrowser --cloud goto https://github.com` 到站即已登录。**出口必须和 Chrome 一致**（`cloud.proxy`）：实测同一会话出现在两个出口会被站点判盗用、连 Chrome 一起登出（GitHub 实录）；出口一致时 GitHub / 掘金真实验证通过。Chrome 读不到时退回本机副本（`~/.xbrowser/cloud-logins/`，0600，一天内）。每站结果在 `session list` 的 `cloud.logins`，`xbrowser cloud login` 只读巡检。
+- **隐藏有头会话 `--headed` 与 `session show|hide`**：真有头浏览器以隐藏方式启动（macOS 不抢焦点），需要人看真实窗口时 `session show` 拉出、`session hide` 收回（#509）。
+- **会话总览页 `/sessions` 与 `xbrowser overview`**：并行会话的可视化总览，标注会话类别（headless / hidden / cdp / bridge / cloud）；viewer 的鼠标点击修复（#511）。
+
+### Fixed
+- **命令链不再先起一个用不上的本机浏览器**：此前每条带引号的链都会在第一步之前用默认选项建好会话，而每步其实都转发给 daemon——机器一忙先卡在这里超时；`--headed` / `--cloud` 也到不了链与 stdin 模式。会话改为用到才建，启动选项随之透传（#512 顺带修复）。
+- **`set-cookie` 在云端恒失败**：极云报的 `browserContextId` 不是 Storage 域认识的上下文（`Failed to find browser context`），旧代码吞错后走浏览器级 `Network.setCookies`（不存在）。现在带 id 失败即去掉 id 重试，再退页面会话的 `Network.*`，两层都有测试钉住。
+- **卡死的隐藏启动按 PID 清理**：隐藏启动若始终没开出 DevTools 端口，此前会无限等；现在到时按 PID 终止并报错，`XBROWSER_LAUNCH_TIMEOUT` 可调（#510）。
+- **viewer 里点击无效**：总览页 / viewer 的点击落点修正（#511）。
+
 ## [1.40.0] - 2026-12-04
 
 ### Added
