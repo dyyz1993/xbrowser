@@ -8,6 +8,7 @@
 import { EventEmitter } from 'node:events';
 import { WebSocket } from 'ws';
 import { createRuleEngine, type RuleEngine } from '../cdp-interceptor/rules-engine.js';
+import { recordGuardAudit } from '../cdp-interceptor/logger.js';
 
 // ── Types ──────────────────────────────────────────────────────
 
@@ -195,12 +196,15 @@ export class CDPConnection extends EventEmitter {
     // CDP Guard：全命令面过滤（第二十五季）。危险指令在发往浏览器前被
     // block（含 errorCode + 替代方案提示）；XBROWSER_CDP_GUARD=off 跳过。
     if (this.guard && !skipSequence) {
-      const decision = this.guard.evaluate({
+      const guardCtx = {
         method,
         params: params ?? {},
         sessionId: sessionId ?? this.defaultSessionId ?? '',
-        direction: 'client→browser',
-      });
+        direction: 'client→browser' as const,
+      };
+      // The audit hook only receives pass decisions of audit-only rules (the smart series' P2
+      // framework-direct call today). Recording one changes nothing about what is sent.
+      const decision = this.guard.evaluate(guardCtx, (audited) => { recordGuardAudit(guardCtx.method, guardCtx.sessionId, audited); });
       if (decision && decision.action === 'block') {
         throw new CDPGuardError(decision.ruleId, decision.reason, decision.suggestion);
       }

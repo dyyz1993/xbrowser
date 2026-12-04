@@ -13,6 +13,10 @@
  *   P1 定位辅助      —— 懒加载（目标不存在时先点容器）、滚进视口、等可见
  *   P2 框架直调      —— 按指纹找 React/Vue 注册的处理器直接调用
  *   全部失败 → 结构化诊断（tried 列表即诊断）
+ *
+ * P2 是可审计的合法兜底：它绕过事件系统，页面上零事件流（状态变了，一个 DOM 事件都没有），
+ * 做了行为埋点的站点能发现。所以 P2 真的发生时，结果里带 `detail`（以 FRAMEWORK_DIRECT_NOTE
+ * 结尾），命令层据此出 warn tip；守卫侧由规则 framework-direct 记一条 warn 审计。
  */
 
 import type { XBPage } from '../cdp-driver/types.js';
@@ -46,7 +50,21 @@ export interface SmartResult {
   value?: string;
   /** smartType：P0 键流后 value 回弹（受控组件），已降级 */
   controlledRevert?: boolean;
+  /**
+   * 框架直调（P2）真的发生时才有：调了哪个处理器，以 FRAMEWORK_DIRECT_NOTE 结尾。
+   * P0 成功的结果没有这个字段——调用方按「有没有 detail」区分真实事件与框架直调。
+   */
+  detail?: string;
 }
+
+/**
+ * P2 的审计标记：SmartResult.detail 以它结尾（页面零事件流，站点行为埋点可发现）。
+ * 与守卫规则 framework-direct（src/cdp-interceptor/rules/framework-direct.ts）是同一件事的
+ * 两端：规则守着发往浏览器的脚本，这里告诉调用方结果是怎么来的。
+ */
+export const FRAMEWORK_DIRECT_NOTE = 'no event flow (framework-direct)';
+
+const frameworkDirectDetail = (what: string): string => `${what} — ${FRAMEWORK_DIRECT_NOTE}`;
 
 /** smartClick / smartType 的目标 */
 export interface SmartTarget {
@@ -248,7 +266,9 @@ export async function smartClick(page: LadderPage, target: SmartTarget): Promise
   } else {
     const r = await frameworkClick(scope, target.selector);
     tried.push({ strategy: 'P2-framework-call', action: r.ok ? r.detail : 'call framework onClick', ok: r.ok, reason: r.ok ? undefined : r.detail });
-    if (r.ok) return { ok: true, strategy: 'P2-framework-call', tried, point, profile: label, profileMs: profile.ms };
+    if (r.ok) {
+      return { ok: true, strategy: 'P2-framework-call', tried, point, profile: label, profileMs: profile.ms, detail: frameworkDirectDetail(r.detail) };
+    }
   }
   return { ok: false, strategy: null, tried, point, profile: label, profileMs: profile.ms };
 }
@@ -294,6 +314,8 @@ export async function smartType(
   const first = await resolve(scope, selector, { focus: true });
   let strategy: Strategy | null = null;
   let controlledRevert: boolean | undefined;
+  /** 发生过的框架直调（setter + onChange，或回车键被挡后的 onKeyDown）——每一条都是页面零事件流 */
+  const frameworkDirect: string[] = [];
   if (!first.found || !first.focused) {
     tried.push({ strategy: 'P0-real-event', action: 'focus input', ok: false, reason: first.found ? 'element could not be focused' : 'element vanished after locate' });
   } else {
@@ -318,6 +340,7 @@ export async function smartType(
       if (res.ok) {
         tried.push({ strategy: 'P2-framework-call', action: `native value setter + ${res.called?.join('/') ?? 'no framework'} change handler`, ok: true });
         strategy = 'P2-framework-call';
+        frameworkDirect.push(`native value setter + ${res.called?.length ? res.called.join('/') : 'no framework'} change handler`);
       } else {
         tried.push({ strategy: 'P2-framework-call', action: 'native value setter + change handler', ok: false, reason: res.error });
       }
@@ -336,11 +359,16 @@ export async function smartType(
       }));
       const res = unwrap<{ ok: boolean; style?: string; error?: string }>(raw);
       tried.push({ strategy: 'P2-framework-call', action: res.ok ? `called ${res.style} onKeyDown Enter` : 'call framework onKeyDown Enter', ok: res.ok, reason: res.ok ? undefined : String((e as Error)?.message ?? e) });
+      // 文字是 P0 键流进来的、只有回车走了框架直调——strategy 仍是 P0，但直调照样要留痕
+      if (res.ok) frameworkDirect.push(`called ${res.style} onKeyDown Enter`);
     }
   }
 
   const value = (await resolve(scope, selector)).value;
-  return { ok: strategy !== null, strategy, tried, profile: label, profileMs: profile.ms, value, controlledRevert };
+  return {
+    ok: strategy !== null, strategy, tried, profile: label, profileMs: profile.ms, value, controlledRevert,
+    ...(frameworkDirect.length > 0 ? { detail: frameworkDirectDetail(frameworkDirect.join('; ')) } : {}),
+  };
 }
 
 export { describeProfile, reactHandlerStyle, type PageProfile };

@@ -331,6 +331,8 @@ xbrowser smart-click --selector '#agree' --frame captcha.example.com     # 跨�
 
 三通道同源：主通道（CLI）与桥接通道（`POST /exec {"cmd":"smartClick","args":{"tabId":…,"selector":…}}`，另有 `smartType` / `profile`）跑同一份策略代码。受控输入键流被回弹时自动降级「原生 value setter + 框架 onChange」。实战校准：CF dash = react-dom 18.3.1（devtools hook 权威），QQ 邮箱搜索框 = React 16 懒加载受控（smart 系列一梯到底自动处理）。
 
+P2 框架直调是可审计的合法兜底，规则引擎以 warn 记录（rule `framework-direct`），页面零事件流，站点行为埋点可发现。Such a result carries `detail` (ending in `no event flow (framework-direct)`) and a warning tip: the real event was blocked and the page state was changed by calling the framework's handler directly, with no event on the page.
+
 See [references/cdp-pitfalls.md](references/cdp-pitfalls.md) for detailed explanations, and **[file-upload/SKILL.md](file-upload/SKILL.md)** for the full file-upload decision tree (5 patterns, 豆包 reference-image 实战, helper function, recorder integration, debugger checklist).
 
 ---

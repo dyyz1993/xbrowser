@@ -10,6 +10,11 @@
  * CDP Guard 的 event-simulation 规则会拦（这正是设计意图：不走合成事件，
  * 改为直接调用框架注册在 fiber/props 上的处理器函数）。
  *
+ * 正因为脚本里没有这些字面量，守卫的 event-simulation 看不见 P2：CALL_HANDLER_SCRIPT 和
+ * SET_VALUE_SCRIPT 顶部带固定注释 FRAMEWORK_DIRECT_MARKER，守卫的 framework-direct 规则
+ * （src/cdp-interceptor/rules/framework-direct.ts）按它把「框架直调」记成可审计的 warn。
+ * 页面上零事件流（状态变了，一个 DOM 事件都没有），做了行为埋点的站点能发现。
+ *
  * 元素查找统一走 FIND_EL_HELPER（顶层文档 → open shadow root → 同源 iframe，深度 ≤ 3）。
  * 同源 iframe 内的目标，坐标由 topRect 换算到顶层视口，所以 P0 真实鼠标点的是顶层坐标，
  * 主通道 / 桥接通道都适用。跨域 iframe（OOPIF）同源策略进不去，要走 --frame（frame 会话）。
@@ -207,10 +212,17 @@ export const FIND_HANDLER_SCRIPT = `JSON.stringify((function (target) {${FIND_EL
 })())`;
 
 /**
+ * P2 脚本的审计标记：CALL_HANDLER_SCRIPT / SET_VALUE_SCRIPT 顶部的固定注释。
+ * CDP Guard 的 framework-direct 规则按「标记 + 处理器名」识别框架直调并记一条 warn
+ * （只审计不拦——阶梯依赖 P2）。改这串字符前先改规则，两边的测试都钉着它。
+ */
+export const FRAMEWORK_DIRECT_MARKER = '/* xb-framework-direct */';
+
+/**
  * 调用找到的处理器。事件对象是按 React SyntheticEvent 最小契约造的普通对象——
  * 这是直接调用框架注册的回调函数，不是派发 DOM 事件，页面收不到任何 isTrusted=false 的 DOM 事件。
  */
-export const CALL_HANDLER_SCRIPT = `JSON.stringify((function (target) {${FIND_EL_HELPER}
+export const CALL_HANDLER_SCRIPT = `JSON.stringify((function (target) {${FRAMEWORK_DIRECT_MARKER}${FIND_EL_HELPER}
   var found = findEl(target.selector);
   if (!found) return { ok: false, error: 'element not found' };
   var el = found.el;
@@ -271,7 +283,7 @@ export const CALL_HANDLER_SCRIPT = `JSON.stringify((function (target) {${FIND_EL
  * 受控输入的降级通道：原生 value setter 写值（绕过 React 的 value tracker），
  * 再调框架的 change/input 处理器。只对 input/textarea 有效。
  */
-export const SET_VALUE_SCRIPT = `JSON.stringify((function (target) {${FIND_EL_HELPER}
+export const SET_VALUE_SCRIPT = `JSON.stringify((function (target) {${FRAMEWORK_DIRECT_MARKER}${FIND_EL_HELPER}
   var found = findEl(target.selector);
   if (!found) return { ok: false, error: 'element not found' };
   var el = found.el;

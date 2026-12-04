@@ -7,7 +7,9 @@
  */
 import { describe, it, expect } from 'vitest';
 import { bridgeProfile, bridgeSmartClick, bridgeSmartType, createBridgePage, type ExecFn } from '../../src/interaction/bridge-entry.js';
+import { FRAMEWORK_DIRECT_NOTE } from '../../src/interaction/ladder.js';
 import { PROFILE_PROBE } from '../../src/interaction/profiler.js';
+import { FRAMEWORK_DIRECT_MARKER } from '../../src/interaction/page-scripts.js';
 
 interface FakeScript {
   profile?: Record<string, unknown>;
@@ -135,6 +137,7 @@ describe('bridge smart commands (command sequences over /exec)', () => {
     expect(seq.filter((c) => c === 'evaluate').length).toBeGreaterThanOrEqual(2);
     expect(seq[seq.length - 1]).toBe('trustedClick');
     expect(seq).not.toContain('tab-activate');
+    expect(r.detail).toBeUndefined();
   });
 
   it('smartClick from a background tab: tab-activate happens before trustedClick', async () => {
@@ -163,6 +166,24 @@ describe('bridge smart commands (command sequences over /exec)', () => {
     expect(r.tried.find((s) => s.strategy === 'P2-framework-call')?.action).toContain('react17plus');
   });
 
+  it('the P2 audit marker reaches the bridge caller (handleSmart replies with { ok, data: { ...result } })', async () => {
+    const base = makeExec({ profile: { reactVer: '18.3.1', isReact: true, react17plus: true }, callHandler: { ok: true, style: 'react17plus', depth: 3 } });
+    const exec: ExecFn = async (cmd, args) => {
+      base.calls.push({ cmd, args });
+      if (cmd === 'trustedClick') return { ok: false, error: '[bridge-input] tab 在后台' };
+      return base.exec(cmd, args);
+    };
+    const r = await bridgeSmartClick(exec, 7, { selector: '#btn' });
+    expect(r.detail).toBe(`called react17plus onClick (fiber depth 3) — ${FRAMEWORK_DIRECT_NOTE}`);
+    // server.mjs handleSmart 的回应体就是这一步展开——标记原样进 HTTP body
+    const body = JSON.parse(JSON.stringify({ ok: true, data: { ...r } })) as { data: { strategy: string; detail?: string } };
+    expect(body.data.strategy).toBe('P2-framework-call');
+    expect(body.data.detail).toContain('(framework-direct)');
+    // 桥接通道上发给守卫的脚本与主通道同源：带审计标记，framework-direct 规则认得它
+    const call = base.calls.find((c) => c.cmd === 'evaluate' && String(c.args.expression).includes(MARK.callHandler));
+    expect(String(call?.args.expression)).toContain(FRAMEWORK_DIRECT_MARKER);
+  });
+
   it('smartType P0 + Enter: focus/select resolves, cdp keystrokes, insertText, Enter', async () => {
     const { exec, calls } = makeExec({
       profile: {},
@@ -173,6 +194,7 @@ describe('bridge smart commands (command sequences over /exec)', () => {
     expect(r.ok).toBe(true);
     expect(r.strategy).toBe('P0-real-event');
     expect(r.value).toBe('typed');
+    expect(r.detail).toBeUndefined();
     const methods = calls.filter((c) => c.cmd === 'cdp').map((c) => String(c.args.method));
     expect(methods).toContain('Input.insertText');
     expect(calls.filter((c) => c.cmd === 'evaluate').some((c) => String(c.args.expression).includes(MARK.resolve)));
@@ -194,6 +216,7 @@ describe('bridge smart commands (command sequences over /exec)', () => {
     expect(r.controlledRevert).toBe(true);
     expect(calls.some((c) => c.cmd === 'evaluate' && String(c.args.expression).includes(MARK.setValue))).toBe(true);
     expect(r.tried.find((s) => s.strategy === 'P2-framework-call')?.action).toContain('onChange');
+    expect(r.detail).toBe(`native value setter + onChange change handler — ${FRAMEWORK_DIRECT_NOTE}`);
   });
 
   it('evaluate failure on locate is recorded as a diagnosis, not a crash', async () => {

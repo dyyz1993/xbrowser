@@ -120,6 +120,12 @@ export interface CDPInterceptorRule {
    */
   canHandle?(ctx: RuleContext): boolean;
   /**
+   * Audit-only rule: its `pass` decisions change nothing about what is sent, but they are
+   * not silent either — the engine reports them to the audit hook `evaluate()` was given.
+   * Without that hook a pass decision is invisible, as it always was.
+   */
+  audit?: boolean;
+  /**
    * Evaluate the message and return a decision.
    * Return null to pass (no match).
    */
