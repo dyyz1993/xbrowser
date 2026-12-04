@@ -58,6 +58,7 @@ describeE2E('M5 human-gate drill (escalation ladder)', () => {
   const payloads: Array<Record<string, unknown>> = [];
   let prevNotifyUrl: string | undefined;
   let prevAutoOpen: string | undefined;
+  let prevLaunchTimeout: string | undefined;
 
   beforeAll(async () => {
     receiver = http.createServer((req, res) => {
@@ -75,6 +76,10 @@ describeE2E('M5 human-gate drill (escalation ladder)', () => {
     prevAutoOpen = process.env.XBROWSER_AUTO_OPEN;
     process.env.XBROWSER_NOTIFY_URL = `http://127.0.0.1:${receiverPort}/drel.app/sim`;
     process.env.XBROWSER_AUTO_OPEN = 'false';
+    // CI 的 2 核 runner 上几个 e2e 文件并行起 Chrome，30 秒内开不出 DevTools 端口是常态化的偶发
+    // （2026-12-04 一天三次：发版 run、发版 PR、#511）。只给这一条用例的启动 60 秒，本用例总限时 90 秒。
+    prevLaunchTimeout = process.env.XBROWSER_LAUNCH_TIMEOUT;
+    process.env.XBROWSER_LAUNCH_TIMEOUT ??= '60000';
   });
 
   afterAll(async () => {
@@ -82,6 +87,8 @@ describeE2E('M5 human-gate drill (escalation ladder)', () => {
     else process.env.XBROWSER_NOTIFY_URL = prevNotifyUrl;
     if (prevAutoOpen === undefined) delete process.env.XBROWSER_AUTO_OPEN;
     else process.env.XBROWSER_AUTO_OPEN = prevAutoOpen;
+    if (prevLaunchTimeout === undefined) delete process.env.XBROWSER_LAUNCH_TIMEOUT;
+    else process.env.XBROWSER_LAUNCH_TIMEOUT = prevLaunchTimeout;
     await new Promise<void>((r) => { receiver.close(() => r()); });
     await closeSessionByName('m5-drill').catch(() => {});
     await destroyBrowser().catch(() => {});
