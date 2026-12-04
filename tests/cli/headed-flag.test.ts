@@ -133,9 +133,18 @@ describe('--headed on the RPC payload', () => {
 });
 
 describe('session show / session hide', () => {
+  const originalPlatform = process.platform;
   const HIDDEN = { id: 'b', name: 'work', url: 'https://example.com', mode: 'hidden', appBundle: BUNDLE, pid: 5853 };
   /** the JavaScript handed to osascript: execFile(file, args, callback) → args[3] after -l JavaScript -e */
   const osascriptScript = (): string => String(mockExecFile.mock.calls[0][1][3]);
+
+  beforeEach(() => {
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+  });
 
   it('show brings the hidden session\'s window to the front by its process — the one action that takes the focus on purpose', async () => {
     mockForwardSessionList.mockResolvedValue([{ id: 'a', name: 'plain', url: null, mode: 'headless' }, HIDDEN]);
@@ -220,15 +229,17 @@ describe('session show / session hide', () => {
 describe('setAppProcessVisibility', () => {
   it('refuses outside macOS and without a usable process id, before starting anything', async () => {
     const { setAppProcessVisibility } = await import('../../src/utils/app-visibility.js');
+    const originalPlatform = process.platform;
 
-    await expect(setAppProcessVisibility(0, true)).rejects.toThrow(/without a browser process id/);
-    await expect(setAppProcessVisibility(-5, false)).rejects.toThrow(/without a browser process id/);
-
-    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
     try {
+      Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+      await expect(setAppProcessVisibility(0, true)).rejects.toThrow(/without a browser process id/);
+      await expect(setAppProcessVisibility(-5, false)).rejects.toThrow(/without a browser process id/);
+
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
       await expect(setAppProcessVisibility(5853, true)).rejects.toThrow(/only available on macOS/);
     } finally {
-      Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
     }
     expect(mockExecFile).not.toHaveBeenCalled();
   });
