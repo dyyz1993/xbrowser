@@ -271,4 +271,32 @@ describe('a --cloud session', () => {
       expect(context.close).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('with XBROWSER_CLOUD=1 in the environment (the CLI routes read it as --cloud)', () => {
+    afterEach(() => {
+      delete process.env.XBROWSER_CLOUD;
+    });
+
+    it('sends a createSession() that asked for nothing in particular to 极云浏览器, registered as with --cloud', async () => {
+      process.env.XBROWSER_CLOUD = '1';
+
+      const session = await createSession('by-env');
+
+      expect(mockLaunch).toHaveBeenCalledWith({ cloud: true });
+      expect(session.cloud).toBe(CLOUD);
+      expect(registerCloudSession).toHaveBeenCalledWith(CLOUD, OWNER);
+      expect(browser.newContext).not.toHaveBeenCalled();
+    });
+
+    it('does not take over a call that asked for a CDP endpoint', async () => {
+      process.env.XBROWSER_CLOUD = '1';
+      mockLaunch.mockResolvedValue({ browser: { ...browser, cloud: undefined }, wsEndpoint: 'ws://127.0.0.1:9222/devtools/browser/1' });
+
+      const session = await createSession('by-cdp', 'https://other.example/', { cdpEndpoint: 'ws://127.0.0.1:9222/devtools/browser/1' });
+
+      expect(mockLaunch).toHaveBeenCalledWith({ cdpEndpoint: 'ws://127.0.0.1:9222/devtools/browser/1' });
+      expect(session.cloud).toBeUndefined();
+      expect(registerCloudSession).not.toHaveBeenCalled();
+    });
+  });
 });
