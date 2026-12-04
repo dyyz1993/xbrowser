@@ -6,7 +6,8 @@
  * 会话——两个浏览器，注入的 cookie 对后续 eval 不可见。
  * 修复后（绿）：浏览器态插件步统一转发 daemon，同链所有步骤共享一个会话。
  *
- * 运行前置：npm run build（dist 必须新）+ 本机可寻 Chrome。
+ * 运行前置：npm run build（dist 必须新）+ 本机可寻 Chrome，或 XBROWSER_CLOUD=1（浏览器在极云浏览器上；
+ * 那时夹具页要经 XBROWSER_TEST_HOST 指向本机的局域网地址，见 helpers/fixture-server.ts）。
  * 运行：npm run build && npx vitest run --config vitest.e2e.config.ts tests/e2e/chain-plugin-session.e2e.test.ts
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -16,14 +17,16 @@ import { existsSync, writeFileSync, unlinkSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findChrome } from '../../src/cdp-driver/launcher.js';
 import { killAllDaemonProcesses } from '../../src/daemon/daemon.js';
+import { canRunRealBrowser } from './helpers/cloud-or-chrome.js';
+import { testHost } from './helpers/fixture-server.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CLI = join(__dirname, '../../dist/cli.js');
 
 let server: Server | undefined;
 let serverPort = 0;
+let fixtureUrl = '';
 let statePath = '';
 
 function runCliChain(chain: string, timeoutMs = 120_000): Promise<{ code: number | null; out: string; err: string }> {
@@ -42,12 +45,13 @@ function runCliChain(chain: string, timeoutMs = 120_000): Promise<{ code: number
   });
 }
 
-const hasChrome = findChrome() !== null;
+// Chrome on this machine, or 极云浏览器 with XBROWSER_CLOUD=1 (helpers/cloud-or-chrome.ts)
 const hasDist = existsSync(CLI);
-const maybeIt = hasChrome && hasDist ? it : it.skip;
+const runnable = canRunRealBrowser() && hasDist;
+const maybeIt = runnable ? it : it.skip;
 
 beforeAll(async () => {
-  if (!hasChrome || !hasDist) return;
+  if (!runnable) return;
   // xcli-core killAllDaemon 对不存在的 ~/.xbrowser 裸 scandir（ENOENT），全新环境必须自保
   await killAllDaemonProcesses().catch(() => {});
 
@@ -55,14 +59,17 @@ beforeAll(async () => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     res.end('<!doctype html><html><body><h1>chain-split-smoke</h1></body></html>');
   });
-  await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+  // Every interface: the browser may be on another machine (极云浏览器), reaching this page by
+  // XBROWSER_TEST_HOST; the URL and the cookie's domain are built from the same host.
+  await new Promise<void>((resolve) => server!.listen(0, '0.0.0.0', resolve));
   serverPort = (server!.address() as { port: number }).port;
+  fixtureUrl = `http://${testHost()}:${serverPort}/`;
 
   const tmpDir = mkdtempSync(join(tmpdir(), 'xb-chain-e2e-'));
   statePath = join(tmpDir, 'state.json');
   writeFileSync(statePath, JSON.stringify({
     cookies: [
-      { name: 'xb_e2e', value: 'hello-chain', domain: '127.0.0.1', path: '/', expires: -1, httpOnly: false, secure: false, sameSite: 'Lax' },
+      { name: 'xb_e2e', value: 'hello-chain', domain: testHost(), path: '/', expires: -1, httpOnly: false, secure: false, sameSite: 'Lax' },
     ],
     origins: [],
   }));
@@ -71,13 +78,13 @@ beforeAll(async () => {
 afterAll(async () => {
   server?.close();
   if (statePath && existsSync(statePath)) unlinkSync(statePath);
-  if (hasChrome && hasDist) await killAllDaemonProcesses().catch(() => {});
+  if (runnable) await killAllDaemonProcesses().catch(() => {});
 });
 
 describe('#453 链会话分裂端到端', () => {
   maybeIt('插件注入 + goto + eval 同链可见（default 会话）', async () => {
     const { code, out } = await runCliChain(
-      `login-state run --state ${statePath} && goto http://127.0.0.1:${serverPort}/ && waitForTimeout 800 && eval 'document.cookie'`,
+      `login-state run --state ${statePath} && goto ${fixtureUrl} && waitForTimeout 800 && eval 'document.cookie'`,
     );
     // stderr 的 [SESSION]/daemon banner 是正常运营日志，不作为断言对象
     expect(code).toBe(0);
@@ -86,7 +93,7 @@ describe('#453 链会话分裂端到端', () => {
 
   maybeIt('--session 写在链内被提升为链级会话（不再吞掉）', async () => {
     const { code, out } = await runCliChain(
-      `login-state run --state ${statePath} --session split-sess && goto http://127.0.0.1:${serverPort}/ --session split-sess && waitForTimeout 800 && eval 'document.cookie' --session split-sess`,
+      `login-state run --state ${statePath} --session split-sess && goto ${fixtureUrl} --session split-sess && waitForTimeout 800 && eval 'document.cookie' --session split-sess`,
     );
     expect(code).toBe(0);
     expect(out).toContain('xb_e2e=hello-chain');

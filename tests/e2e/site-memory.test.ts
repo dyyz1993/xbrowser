@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import type { MemoryRun } from '../../src/site-memory/types.js';
+import { testHost } from './helpers/fixture-server.js';
 
 const cli = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
 function execute(args: string[], env: NodeJS.ProcessEnv, timeout: number): Promise<string> {
@@ -65,13 +66,15 @@ it.runIf(process.env.XBROWSER_SITE_MEMORY_E2E === '1')('reuses verified hints an
   });
 
   try {
+    // Every interface: with XBROWSER_TEST_HOST the browser can be on another machine (极云浏览器),
+    // reaching this fixture — and posting /proof to it — through this machine's LAN address
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
+      server.listen(0, '0.0.0.0', resolve);
     });
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Fixture URL unavailable');
-    const origin = `http://127.0.0.1:${address.port}`;
+    const origin = `http://${testHost()}:${address.port}`;
     const workflowPath = join(root, 'workflow.json');
     await writeFile(workflowPath, JSON.stringify({
       origin,
