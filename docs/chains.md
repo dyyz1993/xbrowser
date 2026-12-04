@@ -185,6 +185,8 @@ xbrowser fill '#input' 'a + b' '&&' title
 
 ### JSON Output for Chain
 
+A quoted chain prints one envelope for the whole chain — the same envelope a single command prints, with the steps under `data`:
+
 ```bash
 xbrowser --json "goto https://example.com && title"
 ```
@@ -193,23 +195,29 @@ xbrowser --json "goto https://example.com && title"
 ```json
 {
   "success": true,
-  "steps": [
-    {
-      "command": "goto",
-      "success": true,
-      "duration": 523,
-      "result": { "ok": true }
-    },
-    {
-      "command": "title",
-      "success": true,
-      "duration": 12,
-      "result": { "ok": true, "title": "Example Domain" }
-    }
-  ],
-  "totalDuration": 535
+  "command": "chain",
+  "data": {
+    "steps": [
+      {
+        "command": "goto https://example.com",
+        "success": true,
+        "data": { "ok": true, "url": "https://example.com/" },
+        "duration": 523
+      },
+      {
+        "command": "title",
+        "success": true,
+        "data": { "ok": true, "title": "Example Domain" },
+        "duration": 12
+      }
+    ]
+  },
+  "error": null,
+  "meta": { "duration": 535, "totalSteps": 2 }
 }
 ```
+
+Commands read from stdin (a heredoc) are not a quoted chain: with `--json` each of them prints an envelope of its own, a line each — see [JSON Lines from stdin](./commands.md#json-lines-from-stdin-heredoc-pipe).
 
 ### YAML Output for Chain
 

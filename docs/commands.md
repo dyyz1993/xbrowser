@@ -59,7 +59,7 @@ What to know:
 - **A cloud session is billed per minute while its connection is up.** `session close` releases it at once, and so does the daemon when it stops or when the session has been idle for `XBROWSER_IDLE_TIMEOUT` minutes (30 by default). If the daemon is killed, the manager stops billing the moment the connection drops, and the machine closes the browser ten minutes later; the sessions xbrowser created are registered in `~/.xbrowser/cloud-sessions.json` and the next daemon start (or `xbrowser cloud gc`) releases what is left, which frees the machine's slot right away. Sessions other tools created on the same account are never touched.
 - **A cloud browser that carries no traffic for 30 minutes is closed by the machine** (the same idle time after which xbrowser closes idle sessions). When that happens to a session that is still wanted, the next command starts a fresh cloud session by itself, at `about:blank`; what was open on the page is gone with the old browser, so anything long-running should not sit silent for half an hour.
 - **The manager and the key are configured once per machine.** The manager's address goes in `xbrowser config set cloud.manager <url>` (or `XBROWSER_CLOUD_MANAGER`); there is no built-in address. The key comes from `XBROWSER_CLOUD_API_KEY`, or from the notes file named by `XBROWSER_CLOUD_KEY_FILE` / `cloud.keyFile` (default `~/.agents/private/playwright-manager/agent-cloud.md`). Without them the first `--cloud` command says what is missing and starts nothing locally. The key is never written to logs or output. The environment variables are read by the daemon process, which keeps the environment it was started with — a variable set on one command reaches it only if that command is what starts it — so on a machine with a daemon that is already running, the config file and the key file are the reliable way (they are read on every use). When a `--cloud` command fails over a variable that is set on the command, the error says so.
-- **The logins of your own Chrome come along** for the sites named in `cloud.login`: `xbrowser config set cloud.login github.com`, once per machine. Their cookies are read through the chrome-bridge channel (`xbrowser chrome-bridge serve`; the extension's cookie permission — no debugger, no tab opened, nothing changed in Chrome) and set in the cloud session before its first navigation, so `xbrowser --cloud goto https://github.com` arrives signed in. Nothing configured means nothing is read. A copy of each site's cookies is kept under `~/.xbrowser/cloud-logins/` (owner-readable only, a day old at most) for sessions started while Chrome cannot be read — the outcome then says so. What became of each site is on the session (`xbrowser session list` → `cloud.logins`: a cookie count, or the reason it was not carried) and the command that started the session warns when a login is missing or came from the copy. `xbrowser cloud login` shows, per site, whether Chrome can be read now and whether a copy is kept.
+- **The logins of your own Chrome come along** for the sites named in `cloud.login`: `xbrowser config set cloud.login github.com`, once per machine. Their cookies are read through the chrome-bridge channel (`xbrowser chrome-bridge serve`; the extension's cookie permission — no debugger, no tab opened, nothing changed in Chrome) and set in the cloud session before its first navigation, so `xbrowser --cloud goto https://github.com` arrives signed in. Nothing configured means nothing is read. A copy of each site's cookies is kept under `~/.xbrowser/cloud-logins/` (owner-readable only, a day old at most) for sessions started while Chrome cannot be read — the outcome then says so. A cookie that has already expired in Chrome is left out, so the count is what the session really holds. What became of each site is on the session (`xbrowser session list` → `cloud.logins`: a cookie count, or the reason it was not carried), and the command that started the session warns when a login is missing or came from the copy — in `meta.warnings` of its `--json` / `--yaml` envelope, and as `⚠️` on stderr. `xbrowser cloud login` shows, per site, whether Chrome can be read now and whether a copy is kept.
 - **Set `cloud.proxy` to the route that Chrome takes** (`xbrowser config set cloud.proxy http://192.168.0.4:7890` — the Mac's own proxy as the NAS reaches it). This is not optional when logins are carried: a session copied from a Chrome that leaves through one country and used from a cloud browser that leaves through another is treated as stolen and **revoked — in the Chrome too** (measured 2026-12-04 on GitHub: Chrome via a Tokyo exit, the cloud browser direct from Guangzhou, the session dead within a minute). With the proxy set, the cloud browser has the Chrome's exit address (measured: a foreign site saw `212.87.193.54` either way) and the cloud login behaves like a second browser on the same connection. The route is rule-based like the Chrome's: China sites still go direct. Cookies only — a site that keeps its login in localStorage is not covered — and a site that binds its sessions to the device (ByteDance sites such as 掘金 / 豆包) may still reject a carried login.
 - The browser is the cloud machine's own: a fixed spoofed identity (Windows, Chrome 142) with the machine's anti-detection setup. A page xbrowser opens itself waits for that setup to land before it navigates.
 - `set-cookie`, `get-cookies` and `session restore` work there; cookies go in through the browser's default storage.
@@ -698,15 +698,64 @@ xbrowser title
 
 ```bash
 xbrowser title --json
-# Output: {"ok": true, "title": "Example Domain"}
 ```
+
+Every `--json` command prints one envelope on stdout (the shape is shared by all xcli-core based CLIs):
+
+```json
+{
+  "success": true,
+  "command": "title",
+  "data": { "ok": true, "title": "Example Domain" },
+  "error": null,
+  "meta": { "duration": 1234 }
+}
+```
+
+`meta` carries whatever the command adds to it (`viewerUrl`, `totalSteps`, …). **Warnings are part of the envelope**: warn- and error-level tips are listed under `meta.warnings`, an array of message strings that is absent when there is nothing to warn about. An agent that only reads stdout therefore sees that a command succeeded with something missing — for example a cloud session that did not get one of the logins listed in `cloud.login`:
+
+```json
+{
+  "success": true,
+  "command": "goto",
+  "data": { "ok": true, "url": "https://github.com" },
+  "error": null,
+  "meta": {
+    "duration": 8421,
+    "warnings": ["Login not carried into the cloud session: juejin.cn (no extension connected) — see cloud.logins in `xbrowser session list`"]
+  }
+}
+```
+
+Tips also go to stderr, `⚠️` for warn and error, `💡` for info-level tips (those are not in the envelope). A warning changes neither `success` nor the exit code.
 
 ### YAML Format
 
+The same envelope in YAML:
+
 ```bash
 xbrowser title --yaml
-# Output: ok: true\n  title: Example Domain
 ```
+
+### JSON Lines from stdin (heredoc, pipe)
+
+Commands read from stdin run one after the other, whatever happens to the one before. With `--json` each of them prints its own envelope on stdout, compact, on a line of its own — so a script can read the run as it goes:
+
+```bash
+xbrowser --json <<'EOF'
+goto https://example.com
+title
+EOF
+```
+
+```jsonl
+{"success":true,"command":"goto","data":{"ok":true,"url":"https://example.com/"},"error":null,"meta":{"duration":523,"raw":"goto https://example.com"}}
+{"success":true,"command":"title","data":{"ok":true,"title":"Example Domain"},"error":null,"meta":{"duration":12,"raw":"title"}}
+```
+
+The envelopes are the ones the commands print one at a time; `meta.raw` is the line of input an envelope answers to, and `meta.warnings` is there as described above. Tips and the reason a chain stopped (`&&`, `||`) go to stderr, so stdout is nothing but envelopes. A failed command is an envelope with `success: false` and the reason under `error`, and the run still exits with code 1. Without `--json` the output is the text run it always was.
+
+A quoted chain is different — it prints one envelope for the whole chain (`xbrowser --json "goto https://example.com && title"`, see [Chains](./chains.md#json-output-for-chain)).
 
 ## Scope System
 

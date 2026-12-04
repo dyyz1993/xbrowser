@@ -1,4 +1,4 @@
-import { outputFormatter, OutputFormatter, type Tip } from '@dyyz1993/xcli-core';
+import { outputFormatter, OutputFormatter, type Tip, type TipLevel } from '@dyyz1993/xcli-core';
 
 const formatter = new OutputFormatter();
 
@@ -60,6 +60,38 @@ export interface OutputEnvelopeMeta {
   [key: string]: unknown;
 }
 
+/** A tip's message, whether it arrived as a Tip object or as a plain string */
+function tipMessage(tip: Tip | string): string {
+  return typeof tip === 'string' ? tip : tip.message;
+}
+
+/** A plain string is an info tip: it carries no level of its own */
+function tipLevel(tip: Tip | string): TipLevel {
+  return typeof tip === 'string' ? 'info' : tip.level;
+}
+
+/**
+ * The messages of the warn- and error-level tips — what an agent that only
+ * reads the envelope has to see. Info tips stay on stderr alone.
+ */
+function warningMessages(tips: Array<Tip | string> | undefined): string[] {
+  const messages: string[] = [];
+  for (const tip of tips ?? []) {
+    if (tipLevel(tip) === 'info') continue;
+    const message = tipMessage(tip);
+    if (message) messages.push(message);
+  }
+  return messages;
+}
+
+export interface OutputEnvelopeOptions {
+  /**
+   * One line instead of the indented document (json only): for a stream of
+   * envelopes where a line is a command, as stdin mode prints them.
+   */
+  compact?: boolean;
+}
+
 /**
  * 统一 JSON 信封输出——所有 --json / --yaml 输出的唯一入口。
  *
@@ -73,13 +105,17 @@ export interface OutputEnvelopeMeta {
  *   "command": "goto",
  *   "data": { ... },
  *   "error": null,
- *   "meta": { "duration": 1234 }
+ *   "meta": { "duration": 1234, "warnings": ["..."] }
  * }
  * ```
  *
  * - text 模式：退化为当前 behavior（成功输出 data，失败输出 error）
  * - json/yaml 模式：包装成统一信封后输出
- * - tips 始终输出到 stderr（不混入 stdout）
+ * - tips 始终输出到 stderr（不混入 stdout）：info 用 💡，warn / error 用 ⚠️
+ * - json/yaml 模式下 warn / error 级的 tip 还进 `meta.warnings`（消息字符串数组，
+ *   没有这类 tip 时没有这个键）：只读信封的 agent 不必去 stderr 里找，也能看见
+ *   「命令成功，但有件事没办成」——例如云端会话没带上某个站点的登录态
+ * - `compact`（仅 json）：同一个信封打成一行，给「一行一个命令」的流用（stdin 模式）
  */
 export function outputEnvelope(
   result: {
@@ -92,6 +128,7 @@ export function outputEnvelope(
   },
   meta: OutputEnvelopeMeta,
   mode: string,
+  options: OutputEnvelopeOptions = {},
 ): void {
   if (mode !== 'json' && mode !== 'yaml') {
     // Text mode: current behavior (data on success, error on failure)
@@ -107,6 +144,9 @@ export function outputEnvelope(
   // xbrowser's ExecutionResult has top-level `duration`, but CommandResult.meta
   // expects it under `meta`. Map it here.
   const { command, ...extraMeta } = meta;
+  // The envelope is the machine-readable channel: a warning that only ever
+  // reached stderr made a command with something missing look like a clean success.
+  const warnings = warningMessages(result.tips);
   const commandResult = {
     success: result.success,
     data: result.data,
@@ -120,16 +160,19 @@ export function outputEnvelope(
 
   const formatted = outputFormatter.formatEnvelope(commandResult, {
     command,
-    extraMeta,
+    // Only present when there is something to say: an empty list is not a warning
+    extraMeta: warnings.length > 0 ? { ...extraMeta, warnings } : extraMeta,
     mode: mode as 'json' | 'yaml',
   });
-  console.log(formatted);
+  // The compact form is the same envelope without the indentation — taken from
+  // the formatted one, so the shape stays whatever xcli-core makes it
+  console.log(options.compact && mode === 'json' ? JSON.stringify(JSON.parse(formatted)) : formatted);
 
   // Tips always go to stderr in JSON/YAML mode
-  if (result.tips?.length) {
-    for (const tip of result.tips) {
-      const text = typeof tip === 'string' ? tip : (tip as { message?: string }).message;
-      if (text) console.error(`  \u{1F4A1} ${text}`);
-    }
+  for (const tip of result.tips ?? []) {
+    const text = tipMessage(tip);
+    if (!text) continue;
+    const marker = tipLevel(tip) === 'info' ? '\u{1F4A1}' : '\u{26A0}\u{FE0F}';
+    console.error(`  ${marker} ${text}`);
   }
 }

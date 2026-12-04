@@ -1,9 +1,22 @@
 import { executeChain } from '../executor.js';
 import { forwardExec } from '../client/daemon-client.js';
 import { getCommandNames } from '../commands/command-registry.js';
-import { printChainResult } from '../cli/chain-output.js';
+import { printChainResult, printChainResultJsonLines } from '../cli/chain-output.js';
 import { outputEnvelope } from '../cli/output.js';
 import { showMainHelp } from '../cli/help.js';
+
+/**
+ * The output mode the global flags on the command line ask for. Shared by the
+ * entry points whose commands are not in argv (a quoted chain, stdin), so that
+ * `--json` means the same whichever way the commands came in.
+ */
+function outputModeFromArgv(argv?: string[]): 'json' | 'yaml' | 'text' {
+  const hasJson = argv
+    ? argv.some((a) => a === '--json' || a.startsWith('--json=') || a.includes(' --json') || a.startsWith('--json')) || argv.includes('-j')
+    : false;
+  const hasYaml = argv ? argv.some((a) => a === '--yaml' || a.startsWith('--yaml=')) : false;
+  return hasJson ? 'json' : hasYaml ? 'yaml' : 'text';
+}
 
 export function parseEvalFlags(argv: string[]): string[] {
   const commands: string[] = [];
@@ -59,7 +72,12 @@ export async function handleStdinMode(stdinCommands: string[], argv?: string[]):
     // --cloud 优先于 --headed：两个都给时只有 cloud 生效
     ...(cloud ? { cloud: true } : headed ? { headed: true } : {}),
   });
-  printChainResult(chainResult);
+  // `--json` used to be ignored here: the run came out as text however it was asked for
+  if (outputModeFromArgv(argv) === 'json') {
+    printChainResultJsonLines(chainResult);
+  } else {
+    printChainResult(chainResult);
+  }
   if (!chainResult.success) throw new Error('Command failed');
 }
 
@@ -193,11 +211,7 @@ export async function handleEvalScript(parts: string[], argv: string[]): Promise
 }
 
 export async function handleChainInput(input: string, argv?: string[]): Promise<void> {
-  const hasJson = argv
-    ? argv.some((a) => a === '--json' || a.startsWith('--json=') || a.includes(' --json') || a.startsWith('--json')) || argv.includes('-j')
-    : false;
-  const hasYaml = argv ? argv.some((a) => a === '--yaml' || a.startsWith('--yaml=')) : false;
-  const mode = hasJson ? 'json' : hasYaml ? 'yaml' : 'text';
+  const mode = outputModeFromArgv(argv);
   // --cloud 优先于 --headed：两个都给时只有 cloud 生效
   const cloud = extractCloudFromArgv(argv);
   const headed = extractHeadedFromArgv(argv);

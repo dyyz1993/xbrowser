@@ -292,6 +292,8 @@ text --selector ".result"
 EOF
 ```
 
+The lines run one after the other, whether or not the one before succeeded. With `--json` each command prints its own envelope on a line of its own (`xbrowser --json <<EOF …`) — see [JSON Lines from stdin](./commands.md#json-lines-from-stdin-heredoc-pipe).
+
 ## Pipeline Support
 
 Execute commands from stdin:
