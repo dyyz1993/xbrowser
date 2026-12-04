@@ -2,6 +2,22 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；由 `npm run lint:changelog` 约束（版本条目齐全、格式、去重、降序）。
 
+## [1.42.0] - 2026-12-05
+
+### Added
+- **`el.click()` 自动转成可信点击**：`eval` / `page.evaluate` 里的整段代码恰好一次 click（`X.click()` / `X?.click()` / `X.dispatchEvent(new MouseEvent('click', …))`）时，守卫不再拒绝，而是求值目标、检查可达（未遮挡、可见、非 file input），用与内置 click 同款的真实鼠标点击——`isTrusted=true`，反检测站点认。多语句、其他事件类型、iframe 里的元素照旧拒绝并给替代写法；`XBROWSER_TRUSTED_CLICK_CONVERSION=off` 恢复纯拦截（#518，关 #445 第 1 条）。
+- **chrome-bridge 的 `click` 命令改走受信任路径**：`exec --cmd click` 由 server 编排定位→检查→`trustedClick`，不再下发扩展的合成点击（`isTrusted=false`，React/Google 后台全忽略）——表单自动化的「最后一击」不再死（#445 实证矩阵）。
+- **`XBROWSER_CLOUD=1` 对库调用生效**：`createSession()` / `launch()` 不带选项时也跟 CLI 一样读这个环境变量，进程内脚本和测试的会话同样落到极云（#517）。
+- **真浏览器 e2e 可跑在极云浏览器上**：门控统一（本机 Chrome 或 `XBROWSER_CLOUD=1`），93 个此前在 CI 恒跳过的用例中 79 个可在云端跑通（极云实测 98/98）；`browser` / `real-world` 的腐烂基线重写到自托管夹具页，`XBROWSER_TEST_HOST` 让 loopback 夹具可被云端访问；`recording-e2e`（调用的 daemon 命令早已删除）移除；`tests/e2e/helpers/run-on-cloud.sh` 是标准跑法（#517）。
+
+### Fixed
+- **掘金插件把登录态误判为未登录**：`isLogin` 读 `textContent` 前 200 字符，正撞上页面刚加载时的内联 SPA 路由脚本源码，`fetch-articles` 等命令被 LOGIN_REQUIRED 错拦。改为正向信号（头像可见 + 无登录入口 + 非登录页），不再搜任何文本（#516）。
+- **`goto` 对瞬时导航失败自动重试**：极云实测掘金有低概率「150ms 内零响应」的网络抖动（链路 curl 全通、机器空载），现在最多补试 2 次，成功路径零开销，重试会在 tip 里注明（#516）。
+- **`--json` 输出丢失警告**：登录没带上、从副本带的等警告此前只走 stderr，agent 只读信封会当成干净成功。现在 warn/error 级 tip 同时进信封 `meta.warnings`（无警告时无此键），stderr 上 warn 用 ⚠️、info 用 💡（#515）。
+- **stdin（heredoc）模式忽略 `--json`**：现在每条命令输出一行紧凑信封（JSON Lines），`meta.raw` 标明对应的输入行；文本输出不变（#515）。
+- **过期的 cookie 不再搬运**：Chrome 里的过期 cookie 此前会计数、写入副本，然后被云端浏览器拒收（实测 20 进 19 出）；现在读取和副本都过滤，计数即实得（#515）。
+- **`xbrowser login-bridge import-from-chrome` 无法无人值守运行**：`hack-browser-data` 1.1.0 无 TTY 时只导出元数据。改为优先走 chrome-bridge 的只读 `get-site-cookies`（`XBROWSER_BRIDGE_HTTP` 隔离开关生效），桥不可达时回退原路径（#515）。
+
 ## [1.41.0] - 2026-12-04
 
 ### Added
