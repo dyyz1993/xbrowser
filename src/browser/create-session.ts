@@ -1,6 +1,7 @@
 import type { BrowserContext, Page } from '../browser-shim.js';
 import { createBrowser } from './connection.js';
 import { findSession } from './lifecycle.js';
+import { waitForFingerprintToSettle } from '../cloud/page-ready.js';
 import { sessions, type BrowserLaunchOptions, type ManagedSession } from './state.js';
 
 interface CreateSessionDependencies {
@@ -193,6 +194,17 @@ export async function createSessionImpl(
 
     // Note: auto-attach for new tab detection is only enabled for self-launched Chromium
     // (via newContext -> _enableAutoAttach). CDP tunnels may not support it reliably.
+  } else if (b.cloud) {
+    // 极云浏览器: the machine already opened a page and set it up (fingerprint,
+    // timezone, storage state). That page is the session's page — a page created
+    // here would start without that setup.
+    await b.discoverContexts();
+    const cloudContexts = b.contexts();
+    context = cloudContexts.find((c) => c.pages().some((p) => p.url() === 'about:blank')) ?? cloudContexts[0];
+    const cloudPage = context?.pages().find((p) => p.url() === 'about:blank') ?? context?.pages()[0];
+    if (!context || !cloudPage) throw new Error('极云浏览器 session has no page to work with');
+    page = cloudPage;
+    await waitForFingerprintToSettle(page);
   } else {
     context = await b.newContext({ viewport: { width: 1920, height: 1080 } });
     page = await context.newPage();
@@ -211,6 +223,7 @@ export async function createSessionImpl(
     cdpEndpoint: options?.cdpEndpoint,
     ...(isCDP ? { reusedExistingPage } : {}),
     ...(!isCDP && b.appBundle ? { appBundle: b.appBundle, browserPid: b.processId } : {}),
+    ...(b.cloud ? { cloud: b.cloud } : {}),
   });
   deps.logSessionEvent('create_session', `name="${name}" id="${session.id}" url="${url || '(no url)'}" isCDP=${isCDP} cdpEndpoint=${options?.cdpEndpoint || '(none)'}`);
   await deps.installNetworkCapture(page, name);

@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { SessionStore } from '@dyyz1993/xcli-core';
 import type { Browser, BrowserContext, Page } from '../browser-shim.js';
 import type { CDPInterceptorConfig } from '../cdp-interceptor/types.js';
+import type { CloudSessionInfo } from '../cloud/types.js';
 
 export interface ManagedSession {
   id: string;
@@ -24,6 +25,8 @@ export interface ManagedSession {
   appBundle?: string;
   /** PID of that browser process — `session show` / `session hide` act on exactly this process */
   browserPid?: number;
+  /** --cloud: the browser is a 极云浏览器 session xbrowser created; closing the session releases it */
+  cloud?: CloudSessionInfo;
 }
 
 export interface SessionDiskMeta {
@@ -45,6 +48,8 @@ export interface BrowserLaunchOptions {
   headless?: boolean;
   /** --headed: a real (headed) browser, started hidden on macOS so it never takes the focus */
   headed?: boolean;
+  /** --cloud: the browser runs on 极云浏览器 (the NAS) instead of this machine; nothing is launched locally */
+  cloud?: boolean;
   executablePath?: string;
   cdpEndpoint?: string;
   intercept?: boolean | CDPInterceptorConfig;

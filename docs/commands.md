@@ -13,6 +13,7 @@ These options apply to all commands:
 | `--session <name>` | Use specific session (default: `default`) |
 | `--bridge` | Route the session to your own browser via the chrome-bridge extension (first use; later calls stick automatically) |
 | `--headed` | Start a real (headed) browser for the session, hidden: it renders and takes input but never shows a window or takes your focus (macOS; see [Hidden headed sessions](#hidden-headed-sessions)) |
+| `--cloud` | Run the session's browser on 极云浏览器 (the cloud browser on the NAS) instead of this machine: nothing is launched locally (see [Cloud sessions](#cloud-sessions)) |
 | `--cdp <endpoint>` | Connect to CDP endpoint |
 | `-e, --eval <cmd>` | Execute command (repeatable) |
 | `-h, --help` | Show help |
@@ -38,6 +39,30 @@ xbrowser session close --session work
 Requirements and limits: macOS only, and the configured browser must be an app in `/Applications` (Chrome, Chromium, Edge, Brave). Elsewhere, or with a bare binary, `--headed` starts the browser visibly. With `--cdp` or `--bridge` there is no browser to start, so the flag has no effect. `XBROWSER_HEADED=1` is the environment-variable form.
 
 A browser that does not open its DevTools port within 30 s is reported as failed and terminated — a hidden one is found and stopped by PID, so nothing is left behind. On a loaded machine (swap almost full, display server busy) a launch can take minutes: set `XBROWSER_LAUNCH_TIMEOUT` (ms) instead of retrying.
+
+### Cloud sessions
+
+`--cloud` puts the session's browser on 极云浏览器 — real Chromium instances running on the NAS — so this machine launches no browser at all: no window, no focus, no local CPU or memory. Use it for tests, screenshots and page debugging, especially on a machine that is a remote desktop or a CI builder, or to run several browsers in parallel. `XBROWSER_CLOUD=1` is the environment-variable form.
+
+```bash
+xbrowser --cloud --session work goto https://example.com
+xbrowser --cloud --session work screenshot --output output/shot.png
+xbrowser session close --session work        # releases the cloud session — do not skip this
+xbrowser cloud status                        # credits, live sessions on the account
+xbrowser cloud sessions                      # what is alive right now
+xbrowser cloud release <id>                  # release one by id
+xbrowser cloud gc                            # release sessions whose xbrowser process is gone
+```
+
+What to know:
+
+- **A cloud session is billed per minute while its connection is up.** `session close` releases it at once, and so does the daemon when it stops or when the session has been idle for `XBROWSER_IDLE_TIMEOUT` minutes (30 by default). If the daemon is killed, the manager stops billing the moment the connection drops, and the machine closes the browser ten minutes later; the sessions xbrowser created are registered in `~/.xbrowser/cloud-sessions.json` and the next daemon start (or `xbrowser cloud gc`) releases what is left, which frees the machine's slot right away. Sessions other tools created on the same account are never touched.
+- **A cloud browser that carries no traffic for 30 minutes is closed by the machine** (the same idle time after which xbrowser closes idle sessions). When that happens to a session that is still wanted, the next command starts a fresh cloud session by itself, at `about:blank`; what was open on the page is gone with the old browser, so anything long-running should not sit silent for half an hour.
+- **The manager and the key are configured once per machine.** The manager's address goes in `xbrowser config set cloud.manager <url>` (or `XBROWSER_CLOUD_MANAGER`); there is no built-in address. The key comes from `XBROWSER_CLOUD_API_KEY`, or from the notes file named by `XBROWSER_CLOUD_KEY_FILE` / `cloud.keyFile` (default `~/.agents/private/playwright-manager/agent-cloud.md`). Without them the first `--cloud` command says what is missing and starts nothing locally. The key is never written to logs or output. The environment variables are read by the daemon process, which keeps the environment it was started with — a variable set on one command reaches it only if that command is what starts it — so on a machine with a daemon that is already running, the config file and the key file are the reliable way (they are read on every use). When a `--cloud` command fails over a variable that is set on the command, the error says so.
+- The browser is the cloud machine's own: a fixed spoofed identity (Windows, Chrome 142) with the machine's anti-detection setup. A page xbrowser opens itself waits for that setup to land before it navigates.
+- `set-cookie`, `get-cookies` and `session restore` work there; cookies go in through the browser's default storage.
+- Pages on this machine are not reachable from the NAS: to test a local server, listen on `0.0.0.0` and use this machine's LAN address.
+- With `--cdp` or `--bridge` there is no browser to start, so the flag has no effect; it takes precedence over `--headed`.
 
 ## Navigation Commands
 

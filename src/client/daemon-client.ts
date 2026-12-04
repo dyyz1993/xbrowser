@@ -13,6 +13,25 @@ const DAEMON_BASE = `http://127.0.0.1:${DAEMON_PORT}`;
 
 let _ensurePromise: Promise<void> | null = null;
 
+const CLOUD_ENV_VARS = ['XBROWSER_CLOUD_MANAGER', 'XBROWSER_CLOUD_API_KEY', 'XBROWSER_CLOUD_KEY_FILE'];
+
+/**
+ * A missing cloud setting, as the daemon reports it, can be confusing when the
+ * variable *is* set — on this command. The daemon reads the cloud settings from
+ * its own environment, which it keeps from the moment it was started; the config
+ * file and the key file are the settings it reads on every use.
+ */
+export function explainCloudSettings(message: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (!/No 极云浏览器 (manager configured|API key)/.test(message)) return message;
+  const setHere = CLOUD_ENV_VARS.filter((name) => env[name]?.trim());
+  if (setHere.length === 0) return message;
+  return (
+    `${message} (${setHere.join(', ')} ${setHere.length > 1 ? 'are' : 'is'} set on this command, but the running daemon keeps the environment it was ` +
+    'started with and reads the cloud settings from there; put them in ~/.xbrowser/config.json (cloud.manager) ' +
+    'and in the key file, which are read on every use)'
+  );
+}
+
 export interface DaemonHealth {
   status?: string;
   version?: string;
@@ -197,12 +216,12 @@ async function rpcCall<T = unknown>(
                 const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { error?: string };
                 if (body?.error) detail = body.error;
               } catch { /* body 非 JSON */ }
-              reject(new Error(`Daemon error: ${detail}`));
+              reject(new Error(explainCloudSettings(`Daemon error: ${detail}`)));
               return;
             }
             const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as T & { error?: string };
             if (parsed && typeof parsed.error === 'string' && Object.keys(parsed).length === 1) {
-              reject(new Error(`Daemon error: ${parsed.error}`));
+              reject(new Error(explainCloudSettings(`Daemon error: ${parsed.error}`)));
             } else {
               resolve(parsed);
             }
@@ -283,12 +302,13 @@ export function buildExecRpcParams(
   command: string,
   params: Record<string, unknown>,
   session: string,
-  routing: { cdpEndpoint?: string; bridge?: boolean; headed?: boolean },
+  routing: { cdpEndpoint?: string; bridge?: boolean; headed?: boolean; cloud?: boolean },
 ): Record<string, unknown> {
   const rpcParams: Record<string, unknown> = { command, params, session };
   if (routing.cdpEndpoint) rpcParams.cdpEndpoint = routing.cdpEndpoint;
   if (routing.bridge) rpcParams.bridge = true;
   if (routing.headed) rpcParams.headed = true;
+  if (routing.cloud) rpcParams.cloud = true;
   return rpcParams;
 }
 
@@ -300,8 +320,9 @@ export async function forwardExec(
   timeoutMs?: number,
   bridge?: boolean,
   headed?: boolean,
+  cloud?: boolean,
 ): Promise<ExecutionResult> {
-  const rpcParams = buildExecRpcParams(command, params, session, { cdpEndpoint, bridge, headed });
+  const rpcParams = buildExecRpcParams(command, params, session, { cdpEndpoint, bridge, headed, cloud });
   try {
     // The first command of a session may include a browser launch: the default wait follows the launch timeout
     return await rpcCall<ExecutionResult>('exec', rpcParams, withLaunchTimeout(timeoutMs ?? 120_000));
@@ -318,8 +339,9 @@ export async function forwardPluginExec(
   timeoutMs?: number,
   bridge?: boolean,
   headed?: boolean,
+  cloud?: boolean,
 ): Promise<ExecutionResult> {
-  const rpcParams = buildExecRpcParams(command, params, session, { cdpEndpoint, bridge, headed });
+  const rpcParams = buildExecRpcParams(command, params, session, { cdpEndpoint, bridge, headed, cloud });
   try {
     return await rpcCall<ExecutionResult>('plugin:exec', rpcParams, withLaunchTimeout(timeoutMs ?? 120_000));
   } catch (e) {
@@ -332,10 +354,12 @@ export async function forwardChain(
   session: string = 'default',
   cdpEndpoint?: string,
   headed?: boolean,
+  cloud?: boolean,
 ): Promise<unknown> {
   const params: Record<string, unknown> = { chain: input, session };
   if (cdpEndpoint) params.cdpEndpoint = cdpEndpoint;
   if (headed) params.headed = true;
+  if (cloud) params.cloud = true;
   try {
     return await rpcCall('chain', params, withLaunchTimeout(120_000));
   } catch (e) {

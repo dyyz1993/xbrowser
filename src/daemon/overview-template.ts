@@ -127,6 +127,7 @@ export function overviewHTML(): string {
     .tag.mode-hidden { background: #1b332d; color: var(--accent); }
     .tag.mode-bridge { background: #272740; color: #b8beff; }
     .tag.mode-cdp { background: #2d291d; color: var(--warn); }
+    .tag.mode-cloud { background: #16283a; color: #8fc7ff; }
     .state-label { margin-left: auto; font-size: 11px; flex: none; color: var(--muted); }
     .card[data-state="running"] .state-label { color: var(--running); }
     .card[data-state="needs-human"] .state-label { color: var(--danger); font-weight: 600; }
@@ -221,7 +222,7 @@ export function overviewHTML(): string {
       let thumbTick = 0;
       const confirmingClose = new Map();
 
-      const MODE_LABELS = { hidden: '隐藏有头', headless: '无头', cdp: 'CDP', bridge: '桥接' };
+      const MODE_LABELS = { hidden: '隐藏有头', headless: '无头', cdp: 'CDP', bridge: '桥接', cloud: '极云' };
       const STATE_LABELS = { running: '运行中', 'needs-human': '需要人工', idle: '空闲' };
 
       function showError(msg) {

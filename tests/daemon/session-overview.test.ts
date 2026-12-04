@@ -28,6 +28,7 @@ function fakeSession(overrides: Partial<ManagedSession> & { name: string; pagesC
     isCDP: overrides.isCDP,
     bridge: overrides.bridge,
     appBundle: overrides.appBundle,
+    cloud: overrides.cloud,
     browserPid: overrides.browserPid,
   };
 }
@@ -100,6 +101,26 @@ describe('buildOverviewPayload', () => {
     expect(hiddenItem.pid).toBe(4242);
     expect(payload.sessions.find((s) => s.name === 'worker')!.canShow).toBe(false);
     expect(payload.sessions.find((s) => s.name === 'captcha')!.needsHumanReason).toBe('请在 viewer 中完成登录');
+  });
+
+  it('a cloud session is labelled as such, with the 极云浏览器 session behind it, and has no window to show', () => {
+    const inCloud = fakeSession({
+      name: 'cloudy',
+      cloud: { id: 'cloud-1', wsEndpoint: 'ws://192.0.2.10:8083?sessionId=cloud-1', machinePort: 8083, manager: 'http://192.0.2.10:3011', createdAt: '2026-12-04T04:15:35.000Z' },
+    });
+    const payload = buildOverviewPayload({
+      getSessions: () => [inCloud],
+      findSession: () => inCloud,
+      activity: new SessionActivityTracker(),
+      isHumanWaitActive: () => false,
+      isManagedBusy: () => false,
+      closeSession: vi.fn(),
+      setVisibility: vi.fn(),
+      platform: 'darwin',
+    });
+    expect(payload.counts).toEqual({ total: 1, running: 0, idle: 1, needsHuman: 0 });
+    expect(payload.sessions[0]).toMatchObject({ name: 'cloudy', mode: 'cloud', state: 'idle', cloudSession: 'cloud-1', canShow: false });
+    expect(payload.sessions[0]).not.toHaveProperty('appBundle');
   });
 
   it('sets canShow to false outside macOS even for hidden sessions', () => {

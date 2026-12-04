@@ -16,6 +16,7 @@ export const configBuiltin: BuiltinCommand = {
         cmd: 'xbrowser config set browser.executablePath /usr/bin/chromium',
         description: 'Set config value',
       },
+      { cmd: 'xbrowser config set cloud.manager http://192.0.2.10:3011', description: 'Point --cloud sessions at a cloud browser manager' },
     ],
   },
   execute: async (args, _options, _ctx: BuiltinContext) => {
@@ -73,12 +74,14 @@ export const configBuiltin: BuiltinCommand = {
         'browser.executablePath', 'browser.headless', 'browser.args',
         'captcha.notifyUrl', 'captcha.autoOpen', 'captcha.timeout', 'captcha.strategy',
         'preview.port', 'preview.quality', 'preview.fps',
+        'cloud.manager', 'cloud.keyFile',
       ]);
-      const isKnownNamespace = key.startsWith('browser.') || key.startsWith('captcha.') || key.startsWith('preview.');
+      const isKnownNamespace =
+        key.startsWith('browser.') || key.startsWith('captcha.') || key.startsWith('preview.') || key.startsWith('cloud.');
       if (!knownKeys.has(key) && !isKnownNamespace) {
         console.error(
           `Unknown config key: "${key}".\n` +
-          `Known namespaces: browser.*, captcha.*, preview.*\n` +
+          `Known namespaces: browser.*, captcha.*, preview.*, cloud.*\n` +
           `Run "xbrowser config list" to see current keys.`
         );
         process.exit(1);

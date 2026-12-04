@@ -18,6 +18,7 @@ import {
   handleViewer,
   handleOverview,
   handleConsoleServe,
+  handleCloud,
 } from '../cli/index.js';
 import { handleRemote, handleServe, startMcpServer } from './services.js';
 
@@ -118,6 +119,9 @@ export async function dispatchSubcommand(request: SubcommandRequest): Promise<bo
       return true;
     case 'console-panel':
       await handleConsoleServe(cmdArgs, options, mode);
+      return true;
+    case 'cloud':
+      await handleCloud(cmdArgs, options, mode);
       return true;
     default:
       return false;

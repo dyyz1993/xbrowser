@@ -49,11 +49,15 @@ export function extractFrameFromArgv(argv: string[]): string | undefined {
 export async function handleStdinMode(stdinCommands: string[], argv?: string[]): Promise<void> {
   // Each stdin line is independent; use sequence mode instead of short-circuiting.
   const chain = stdinCommands.join(' ; ');
+  const cloud = extractCloudFromArgv(argv);
+  const headed = extractHeadedFromArgv(argv);
   const chainResult = await executeChain(chain, {
     fileMode: true,
     cdpEndpoint: argv ? extractCdpFromArgv(argv) : undefined,
     sessionName: argv ? extractSessionNameFromArgv(argv) : 'default',
     frame: argv ? extractFrameFromArgv(argv) : undefined,
+    // --cloud 优先于 --headed：两个都给时只有 cloud 生效
+    ...(cloud ? { cloud: true } : headed ? { headed: true } : {}),
   });
   printChainResult(chainResult);
   if (!chainResult.success) throw new Error('Command failed');
@@ -76,9 +80,13 @@ export async function handleEvalMode(argv: string[]): Promise<void> {
     const scriptB64 = Buffer.from(value, 'utf8').toString('base64url');
     return `eval --script-b64 ${scriptB64}`;
   });
+  const cloud = extractCloudFromArgv(argv);
+  const headed = extractHeadedFromArgv(argv);
   const chainResult = await executeChain(chainParts.join(' ; '), {
     cdpEndpoint: extractCdpFromArgv(argv),
     sessionName: extractSessionNameFromArgv(argv),
+    // --cloud 优先于 --headed：两个都给时只有 cloud 生效
+    ...(cloud ? { cloud: true } : headed ? { headed: true } : {}),
   });
   printChainResult(chainResult);
   if (!chainResult.success) throw new Error('Command failed');
@@ -106,10 +114,17 @@ export function extractHeadedFromArgv(argv?: string[]): boolean {
   return (!!argv && argv.includes('--headed')) || process.env.XBROWSER_HEADED === '1';
 }
 
+/** --cloud / XBROWSER_CLOUD=1：远程云浏览器会话（无值布尔 flag，优先于 --headed） */
+export function extractCloudFromArgv(argv?: string[]): boolean {
+  return (!!argv && argv.includes('--cloud')) || process.env.XBROWSER_CLOUD === '1';
+}
+
 export async function handleEvalScript(parts: string[], argv: string[]): Promise<void> {
   const cdpEndpoint = extractCdpFromArgv(argv);
   const sessionName = extractSessionNameFromArgv(argv);
   const headed = extractHeadedFromArgv(argv);
+  // --cloud 优先于 --headed：两个都给时只有 cloud 生效
+  const cloud = extractCloudFromArgv(argv);
   // 输出模式 flag 不能混进表达式（曾把 --json 拼进脚本尾部造成语法错）
   const mode = argv.some((a) => a === '--json' || a.startsWith('--json=') || a === '-j') ? 'json'
     : argv.some((a) => a === '--yaml' || a.startsWith('--yaml=')) ? 'yaml' : 'text';
@@ -127,7 +142,7 @@ export async function handleEvalScript(parts: string[], argv: string[]): Promise
   };
 
   if (parts[0] === '--script-b64' && parts[1]) {
-    const chainResult = await executeChain(`eval --script-b64 ${parts[1]}`, { cdpEndpoint, sessionName, frame: extractFrameFromArgv(argv), ...(headed ? { headed: true } : {}) });
+    const chainResult = await executeChain(`eval --script-b64 ${parts[1]}`, { cdpEndpoint, sessionName, frame: extractFrameFromArgv(argv), ...(cloud ? { cloud: true } : headed ? { headed: true } : {}) });
     emit({ success: chainResult.success, data: chainResult.steps[chainResult.steps.length - 1]?.data ?? null, message: chainResult.steps[chainResult.steps.length - 1]?.message }, chainResult.totalDuration);
     if (!chainResult.success) throw new Error('Command failed');
     return;
@@ -146,9 +161,9 @@ export async function handleEvalScript(parts: string[], argv: string[]): Promise
       i++;
       continue;
     }
-    // --bridge 是无值布尔 flag：不跳过就会被当成脚本的第 2 行（`document.title\n--bridge`
+    // --bridge/--headed/--cloud 是无值布尔 flag：不跳过就会被当成脚本的第 2 行（`document.title\n--bridge`
     // 解析成 `document.title-- bridge` → ReferenceError: bridge is not defined）
-    if (part === '--json' || part === '--yaml' || part === '-j' || part === '--bridge' || part === '--headed') continue;
+    if (part === '--json' || part === '--yaml' || part === '-j' || part === '--bridge' || part === '--headed' || part === '--cloud') continue;
     scriptLines.push(part);
   }
   const script = scriptLines.join('\n');
@@ -158,9 +173,12 @@ export async function handleEvalScript(parts: string[], argv: string[]): Promise
   }
   const b64 = Buffer.from(script, 'utf8').toString('base64url');
   // 优先转发 daemon（与 goto/frames 共享同一浏览器 session）；daemon 不可达再本地
-  const forwarded = headed
-    ? await forwardExec('eval', { ...(frame ? { frame } : {}), 'script-b64': b64 }, sessionName, cdpEndpoint, undefined, undefined, true).catch(() => null)
-    : await forwardExec('eval', { ...(frame ? { frame } : {}), 'script-b64': b64 }, sessionName, cdpEndpoint).catch(() => null);
+  // --cloud 是第 8 个参数且优先于 --headed（第 7 个）：只在带各自旗标时多传
+  const forwarded = cloud
+    ? await forwardExec('eval', { ...(frame ? { frame } : {}), 'script-b64': b64 }, sessionName, cdpEndpoint, undefined, undefined, undefined, true).catch(() => null)
+    : headed
+      ? await forwardExec('eval', { ...(frame ? { frame } : {}), 'script-b64': b64 }, sessionName, cdpEndpoint, undefined, undefined, true).catch(() => null)
+      : await forwardExec('eval', { ...(frame ? { frame } : {}), 'script-b64': b64 }, sessionName, cdpEndpoint).catch(() => null);
   if (forwarded) {
     emit({ success: forwarded.success, data: forwarded.data, message: forwarded.message }, 0);
     if (!forwarded.success) throw new Error('Command failed');
@@ -169,7 +187,7 @@ export async function handleEvalScript(parts: string[], argv: string[]): Promise
   const chain = frame
     ? `eval --frame ${frame} --script-b64 ${b64}`
     : `eval --script-b64 ${b64}`;
-  const chainResult = await executeChain(chain, { cdpEndpoint, sessionName, ...(headed ? { headed: true } : {}) });
+  const chainResult = await executeChain(chain, { cdpEndpoint, sessionName, ...(cloud ? { cloud: true } : headed ? { headed: true } : {}) });
   emit({ success: chainResult.success, data: chainResult.steps[chainResult.steps.length - 1]?.data ?? null, message: chainResult.steps[chainResult.steps.length - 1]?.message }, chainResult.totalDuration);
   if (!chainResult.success) throw new Error('Command failed');
 }
@@ -180,11 +198,14 @@ export async function handleChainInput(input: string, argv?: string[]): Promise<
     : false;
   const hasYaml = argv ? argv.some((a) => a === '--yaml' || a.startsWith('--yaml=')) : false;
   const mode = hasJson ? 'json' : hasYaml ? 'yaml' : 'text';
+  // --cloud 优先于 --headed：两个都给时只有 cloud 生效
+  const cloud = extractCloudFromArgv(argv);
+  const headed = extractHeadedFromArgv(argv);
   const chainResult = await executeChain(input, {
     cdpEndpoint: extractCdpFromArgv(argv ?? []),
     sessionName: extractSessionNameFromArgv(argv ?? []),
     frame: argv ? extractFrameFromArgv(argv) : undefined,
-    ...(extractHeadedFromArgv(argv) ? { headed: true } : {}),
+    ...(cloud ? { cloud: true } : headed ? { headed: true } : {}),
   });
   if (mode === 'json' || mode === 'yaml') {
     outputEnvelope(

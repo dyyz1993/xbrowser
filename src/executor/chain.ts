@@ -27,7 +27,7 @@ import type { ChainExecutionResult, ChainStepResult, HookOutput } from './types.
 export async function executeChain(
   input: string,
   options?: ChainOptions,
-  executeCommand?: (name: string, params: Record<string, unknown>, session: string, opts?: { cdpEndpoint?: string; skipCleanup?: boolean; headed?: boolean }) => Promise<{ success: boolean; data: unknown; message?: string; tips?: ChainStepResult['tips']; hookOutputs?: HookOutput[] }>
+  executeCommand?: (name: string, params: Record<string, unknown>, session: string, opts?: { cdpEndpoint?: string; skipCleanup?: boolean; headed?: boolean; cloud?: boolean }) => Promise<{ success: boolean; data: unknown; message?: string; tips?: ChainStepResult['tips']; hookOutputs?: HookOutput[] }>
 ): Promise<ChainExecutionResult> {
   const pipelines = parseCommandChain(input, { fileMode: options?.fileMode });
 
@@ -66,19 +66,34 @@ export async function executeChain(
   const results: ChainStepResult[] = [];
   const totalStart = Date.now();
 
-  let session = await findOrRestoreSession(sessionName, options?.cdpEndpoint);
-  if (!session) {
-    const launchOpts: BrowserLaunchOptions = {};
-    if (options?.cdpEndpoint) launchOpts.cdpEndpoint = options.cdpEndpoint;
-    session = await createSession(sessionName, undefined, launchOpts);
-    saveSessionDiskMeta(sessionName, {
-      id: session.id,
-      name: sessionName,
-      url: session.page.url(),
-      createdAt: session.createdAt,
-      cdpEndpoint: session.cdpEndpoint,
-    });
-  }
+  let session: ManagedSession | undefined = await findOrRestoreSession(sessionName, options?.cdpEndpoint);
+
+  /**
+   * The session for the steps that run in this process — a plugin step when the
+   * daemon cannot be reached, or the whole chain inside the daemon. It is
+   * created on first use: when every step is forwarded, this process needs no
+   * browser at all. (It used to be created before the first step with the
+   * default options, so every quoted chain launched a local headless browser it
+   * never used, and neither --headed nor --cloud reached it.)
+   */
+  const sessionForInProcess = async (): Promise<ManagedSession> => {
+    session ??= await findOrRestoreSession(sessionName, options?.cdpEndpoint);
+    if (!session) {
+      const launchOpts: BrowserLaunchOptions = { cdpEndpoint: options?.cdpEndpoint };
+      // --cloud 优先于 --headed：两个都给时只有 cloud 生效
+      if (options?.cloud) launchOpts.cloud = true;
+      else if (options?.headed) launchOpts.headed = true;
+      session = await createSession(sessionName, undefined, launchOpts);
+      saveSessionDiskMeta(sessionName, {
+        id: session.id,
+        name: sessionName,
+        url: session.page.url(),
+        createdAt: session.createdAt,
+        cdpEndpoint: session.cdpEndpoint,
+      });
+    }
+    return session;
+  };
 
   try {
     for (const pipeline of pipelines) {
@@ -113,8 +128,10 @@ export async function executeChain(
             type,
             results,
             totalStart,
-            session,
+            session: sessionForInProcess,
             sessionName,
+            // --cloud（链级）：插件步转发 daemon 时也带上云路由（仅设置时多传第 8 个参数）
+            cloud: options?.cloud === true,
           });
           if (pluginHandled) return pluginHandled;
           continue;
@@ -133,20 +150,13 @@ export async function executeChain(
         if (options?.frame && params._frame === undefined && params.frame === undefined) {
           params._frame = options.frame;
         }
-        if (cmdName === 'goto' && params.url) {
-          const existing = await findOrRestoreSession(sessionName, options?.cdpEndpoint);
-          if (!existing) {
-            session = await createSession(sessionName, params.url as string, {
-              cdpEndpoint: options?.cdpEndpoint,
-              ...(options?.headed ? { headed: true } : {}),
-            });
-          }
-        }
+        // A goto step creates the session where it runs, with the step's routing
+        // options (see executeCommand) — nothing to create ahead of it here.
 
         const result = await executeCommand!(cmdName, params, sessionName, {
           cdpEndpoint: options?.cdpEndpoint,
           skipCleanup: true,
-          ...(options?.headed ? { headed: true } : {}),
+          ...(options?.cloud ? { cloud: true } : options?.headed ? { headed: true } : {}),
         });
         results.push({
           command: cmdName,
@@ -200,12 +210,15 @@ interface PluginChainContext {
   type: string;
   results: ChainStepResult[];
   totalStart: number;
-  session: ManagedSession;
+  /** The session for in-process execution, created on first use (see executeChain) */
+  session: () => Promise<ManagedSession>;
   sessionName: string;
+  /** --cloud（链级）：转发 daemon 的插件步带上云路由（仅设置时多传，不改变既有调用形状） */
+  cloud?: boolean;
 }
 
 async function executePluginChainStep(context: PluginChainContext): Promise<ChainExecutionResult | undefined> {
-  const { site, cmdName, cmdArgs, cmdStr, type, results, totalStart, session, sessionName } = context;
+  const { site, cmdName, cmdArgs, cmdStr, type, results, totalStart, sessionName, cloud } = context;
   const subCommand = cmdArgs[0];
   if (!subCommand) {
     results.push({ command: cmdName, raw: cmdStr, ...fail(`Plugin "${cmdName}" requires a sub-command`), duration: 0 });
@@ -244,12 +257,10 @@ async function executePluginChainStep(context: PluginChainContext): Promise<Chai
       ? pluginParams.timeout * 1000 + 30000
       : undefined;
     const startFwd = Date.now();
-    const fwd = await forwardPluginExec(
-      `${cmdName}.${subCommand}`,
-      pluginParams,
-      sessionName,
-      undefined,
-      userTimeout,
+    // --cloud 是第 8 个参数：只在链级设置了它时多传，其余调用的参数形状不变
+    const fwd = (cloud === true
+      ? await forwardPluginExec(`${cmdName}.${subCommand}`, pluginParams, sessionName, undefined, userTimeout, undefined, undefined, true)
+      : await forwardPluginExec(`${cmdName}.${subCommand}`, pluginParams, sessionName, undefined, userTimeout)
     ) as unknown as { success?: boolean; data?: unknown; message?: string; tips?: unknown } | null | undefined;
     if (fwd != null) {
       const fwdOk = fwd.success !== false;
@@ -273,6 +284,7 @@ async function executePluginChainStep(context: PluginChainContext): Promise<Chai
     // null → daemon 不可达：落到下方 in-process 路径（与 plugin-routing 独立调用一致）
   }
 
+  const session = await context.session();
   const pluginCtx = {
     args: pluginArgs,
     options: pluginParams,

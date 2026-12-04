@@ -6,6 +6,7 @@ import type { Browser } from '../browser-shim.js';
 import type { BrowserCommandContext } from '../context.js';
 import { resolveCDPEndpoint } from '../utils/cdp.js';
 import { errMsg } from '../utils/error.js';
+import { currentCloudOwner, registerCloudSession } from '../cloud/registry.js';
 import type { BrowserLaunchOptions } from './state.js';
 
 export async function getCDPTargets(
@@ -100,6 +101,14 @@ export async function createBrowser(options?: BrowserLaunchOptions): Promise<Bro
       console.error(`[browser] discoverContexts failed: ${errMsg(error)}`);
     });
     browserPool.set(realEndpoint, browser);
+    return browser;
+  }
+
+  // --cloud: the browser runs on 极云浏览器. Nothing is started on this machine, and
+  // the session is registered so a crash cannot leave it billing forever.
+  if (options?.cloud === true) {
+    const { browser, cloud } = await launch({ cloud: true });
+    if (cloud) registerCloudSession(cloud, currentCloudOwner());
     return browser;
   }
 

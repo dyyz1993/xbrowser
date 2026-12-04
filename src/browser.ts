@@ -2,6 +2,7 @@ import { readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser, BrowserContext, Page } from './browser-shim.js';
 import { resolveCDPEndpoint } from './utils/cdp.js';
+import { errMsg } from './utils/error.js';
 import { launch } from './cdp-driver/index.js';
 import { createBrowser, getCDPTargets, getSharedCdpProxy, setSharedCdpProxy } from './browser/connection.js';
 import {
@@ -15,6 +16,9 @@ import {
 import { findOrRestoreSession as findOrRestoreSessionImpl } from './browser/restore.js';
 import { createSessionImpl } from './browser/create-session.js';
 import { registerSession } from './browser/lifecycle.js';
+import { releaseCloudSession, resolveCloudConfig } from './cloud/manager.js';
+import { unregisterCloudSession } from './cloud/registry.js';
+import type { CloudSessionInfo } from './cloud/types.js';
 export type { BrowserLaunchOptions, ManagedSession, SessionDiskMeta } from './browser/state.js';
 export * from './browser/index.js';
 
@@ -398,6 +402,42 @@ export async function createSession(
 }
 
 /**
+ * Hang up from a 极云浏览器 session and tell the manager it is over. The manager
+ * bills a credit a minute for as long as the session exists, so the release is
+ * what "closing" means here; if it fails the registry entry stays and the next
+ * daemon start releases it.
+ */
+async function releaseCloudBrowserSession(session: ManagedSession): Promise<void> {
+  const cloud = session.cloud as CloudSessionInfo;
+  await session.browser.disconnect().catch(() => { /* the socket may already be gone */ });
+  try {
+    const cfg = resolveCloudConfig();
+    await releaseCloudSession(cloud.manager === cfg.manager ? cfg : { manager: cloud.manager, apiKey: cfg.apiKey }, cloud.id);
+    logSessionEvent('cloud_release', `name="${session.name}" cloud session ${cloud.id} released`);
+  } catch (err) {
+    logSessionEvent('cloud_release_failed', `name="${session.name}" cloud session ${cloud.id}: ${errMsg(err)} — left registered for the next start`);
+    return;
+  }
+  unregisterCloudSession(cloud.id, cloud.manager);
+}
+
+/**
+ * Retire a cloud session whose browser the machine has closed. 极云浏览器 closes
+ * a browser whose connection dropped, or that carried no traffic for 30 minutes
+ * (DISCONNECTION_TIMEOUT / SESSION_ACTIVITY_TIMEOUT on the machine); the session
+ * left behind points at nothing. The next command then starts a fresh one
+ * instead of failing on the dead connection.
+ *
+ * @returns `true` when the session was retired, `false` when it can still be used.
+ */
+export async function retireCloudSessionIfGone(session: ManagedSession): Promise<boolean> {
+  if (!session.cloud || !session.browser.disconnected) return false;
+  logSessionEvent('cloud_session_gone', `name="${session.name}" cloud session ${session.cloud.id}: browser closed by the machine, retiring the session`);
+  await closeSessionByName(session.name);
+  return true;
+}
+
+/**
  * Close a session by its name or ID.
  *
  * @param name - Session name or UUID to close.
@@ -410,6 +450,8 @@ export async function closeSessionByName(name: string): Promise<boolean> {
       if (session.bridge) {
         // bridge 会话：page.close() 即 task-close 收任务组（用户 tab 脱组保留由扩展侧语义保证）
         await session.page.close().catch(() => {});
+      } else if (session.cloud) {
+        await releaseCloudBrowserSession(session);
       } else if (session.isCDP) {
         if (session.reusedExistingPage) {
           // Attached to an existing user tab: only hang up the CDP WebSocket.
@@ -471,7 +513,10 @@ export async function closeAllSessions(): Promise<void> {
   if (names) logSessionEvent('close_all_sessions', `Closing ${sessions.size} sessions: ${names}`);
   for (const session of sessions.list()) {
     try {
-      if (session.isCDP) {
+      if (session.cloud) {
+        // 极云浏览器: releasing ends the browser; nothing to close page by page.
+        await releaseCloudBrowserSession(session);
+      } else if (session.isCDP) {
         // CDP mode: do NOT close page or context. Only disconnect WebSocket.
         // The user's tabs and login state must be preserved.
         if (session.browser) {

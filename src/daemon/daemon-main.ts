@@ -27,6 +27,7 @@ import { setAppProcessVisibility } from '../utils/app-visibility.js';
 import { getPluginLoader } from '../utils/plugin-singleton.js';
 import { findSession, getAllSessions, setActivePage } from '../browser.js';
 import { isHumanWaitActive } from '../human-interaction.js';
+import { releaseOrphanedCloudSessions, releaseOwnCloudSessions } from '../cloud/lifecycle.js';
 
 const CONFIG_DIR = join(homedir(), '.xbrowser');
 const LOG_FILE = join(CONFIG_DIR, 'daemon.log');
@@ -193,16 +194,41 @@ async function main() {
   // 之前崩溃 / 被杀的进程留下的临时目录（pid 已不存在才删）在后台分批清，不阻塞启动
   void sweepStaleTmpStorageDirsAsync({ log }).catch(() => { /* 清理失败不影响 daemon */ });
 
+  // 极云浏览器会话按分钟计费，上一个 daemon 没释放就退出的话会一直扣：把它登记过的、
+  // 归属进程已经不在的会话补释放掉。只动 xbrowser 自己登记的，同账号上别的工具的会话不碰。
+  void releaseOrphanedCloudSessions()
+    .then((swept) => {
+      if (swept.released.length > 0 || swept.failed.length > 0) {
+        log(`cloud sessions released after dead owners: ${swept.released.length}, failed: ${swept.failed.length}` +
+          (swept.failed.length > 0 ? ` (${swept.failed.map((f) => `${f.id}: ${f.error}`).join('; ')})` : ''));
+      }
+    })
+    .catch((e: unknown) => log(`cloud session sweep failed: ${e instanceof Error ? e.message : String(e)}`));
+
   // ── Signal handling ──
-  const shutdown = () => {
-    log('Received shutdown signal, stopping');
+  let shuttingDown = false;
+  const shutdown = (signal = 'shutdown signal') => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    log(`Received ${signal}, stopping`);
     previewWS.stop().catch(() => {});
     server.close();
-    process.exit(0);
+    // 极云浏览器会话不随本进程消失：退出前释放掉，否则会一直计费。最多等 4 秒。
+    const giveUp = setTimeout(() => process.exit(0), 4000);
+    giveUp.unref();
+    const owned = getAllSessions()
+      .filter((s) => s.cloud)
+      .map((s) => ({ id: s.cloud!.id, manager: s.cloud!.manager }));
+    releaseOwnCloudSessions({ ids: owned, timeoutMs: 3000 })
+      .then((result) => {
+        if (result.failed.length > 0) log(`cloud sessions left unreleased at shutdown: ${result.failed.length} (the next start retries)`);
+      })
+      .catch(() => { /* the registry keeps them for the next start */ })
+      .finally(() => process.exit(0));
   };
 
-  process.on('SIGTERM', shutdown);
-  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 
   process.on('uncaughtException', (err) => {
     const msg = err instanceof Error ? err.message : String(err);

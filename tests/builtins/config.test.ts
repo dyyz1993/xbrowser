@@ -151,6 +151,19 @@ describe('config builtin', () => {
     expect(logs[0]).toContain('browser.customArg = --foo');
   });
 
+  it('config set accepts the cloud browser manager and its key file', async () => {
+    const { configBuiltin } = await import('../../src/builtins/config.js');
+    const logs: string[] = [];
+    const origLog = console.log;
+    console.log = (...args: unknown[]) => logs.push(args.join(' '));
+    await configBuiltin.execute(['set', 'cloud.manager', 'http://192.0.2.10:3011'], {}, { cwd: process.cwd() });
+    console.log = origLog;
+    expect(logs[0]).toContain('cloud.manager = http://192.0.2.10:3011');
+
+    const { getConfigValue } = await import('../../src/config.js');
+    expect(getConfigValue('cloud.manager')).toBe('http://192.0.2.10:3011');
+  });
+
   it('config get shows (not set) for missing key', async () => {
     const { configBuiltin } = await import('../../src/builtins/config.js');
     const logs: string[] = [];

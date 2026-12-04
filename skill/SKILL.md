@@ -148,7 +148,13 @@ xbrowser --headed --session work goto https://example.com  # Real headed browser
 xbrowser session show --session work                    # Bring that hidden window out when needed (and `session hide` to tuck back)
 xbrowser --cdp 9222 title                               # Connect existing browser
 xbrowser --cdp auto title                               # Auto-discover
+xbrowser --cloud --session work goto https://example.com  # Browser on 极云浏览器 (NAS): nothing launched locally; always `session close` (billed per minute)
+xbrowser cloud status                                   # Credits and live sessions of the cloud account
 ```
+
+**`--cloud` lifecycle**: billed per minute while connected; `session close` releases at once; a killed daemon stops the billing the moment the connection drops (the machine closes the browser 10 min later, the next daemon start releases what is left); a cloud browser with no traffic for 30 min is closed by the machine and the next command starts a fresh session (page state gone).
+
+**When to use `--cloud`**: tests, screenshots and page debugging whenever a local browser is a cost — the machine is a remote desktop or CI builder, several browsers should run in parallel, or `--headed` is not available (not macOS). Do not use it for pages served on this machine (the NAS cannot reach them) or for sites that need the login state of the user's own Chrome.
 
 ### Browser Session Priority (决策顺序，实战经验)
 
@@ -223,6 +229,10 @@ xbrowser chrome-bridge exec --cmd setFiles --args '{"tabId":123,"selector":"inpu
 | `XBROWSER_SESSION` | Default session name (overridden by `--session`) | `export XBROWSER_SESSION=my-task` |
 | `XBROWSER_HEADED` | Start self-launched sessions with a hidden headed browser (`1`) | `export XBROWSER_HEADED=1` |
 | `XBROWSER_LAUNCH_TIMEOUT` | How long a browser gets to open its DevTools port, in ms (default 30000). Raise it on a loaded machine instead of retrying failed launches | `export XBROWSER_LAUNCH_TIMEOUT=240000` |
+| `XBROWSER_CLOUD` | Run self-launched sessions on 极云浏览器 (the cloud browser on the NAS) instead of this machine (`1`); same as `--cloud` | `export XBROWSER_CLOUD=1` |
+| `XBROWSER_CLOUD_API_KEY` | API key for the cloud browser manager; otherwise read from the notes file | `export XBROWSER_CLOUD_API_KEY=…` |
+| `XBROWSER_CLOUD_KEY_FILE` | Notes file holding `X-API-Key` for the cloud browser (default `~/.agents/private/playwright-manager/agent-cloud.md`) | |
+| `XBROWSER_CLOUD_MANAGER` | Cloud browser manager base URL; otherwise `cloud.manager` in `~/.xbrowser/config.json` (`xbrowser config set cloud.manager <url>`). No built-in default | |
 | `XBROWSER_CDP` | Default CDP endpoint (overridden by `--cdp`) | `export XBROWSER_CDP=http://localhost:9221` |
 
 ### Command Chains
