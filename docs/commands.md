@@ -37,6 +37,8 @@ xbrowser session close --session work
 
 Requirements and limits: macOS only, and the configured browser must be an app in `/Applications` (Chrome, Chromium, Edge, Brave). Elsewhere, or with a bare binary, `--headed` starts the browser visibly. With `--cdp` or `--bridge` there is no browser to start, so the flag has no effect. `XBROWSER_HEADED=1` is the environment-variable form.
 
+A browser that does not open its DevTools port within 30 s is reported as failed and terminated — a hidden one is found and stopped by PID, so nothing is left behind. On a loaded machine (swap almost full, display server busy) a launch can take minutes: set `XBROWSER_LAUNCH_TIMEOUT` (ms) instead of retrying.
+
 ## Navigation Commands
 
 ### goto / open
