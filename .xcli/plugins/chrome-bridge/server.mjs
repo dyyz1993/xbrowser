@@ -17,7 +17,7 @@ import { WebSocketServer } from 'ws';
 import { appendFileSync, mkdirSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { checkBridgeCommand } from './guard.mjs';
+import { checkBridgeCommand, setGuardAuditSink } from './guard.mjs';
 
 const PORT = parseInt(process.argv[2] || '9346', 10);
 const LOG_DIR = join(homedir(), '.xbrowser', 'logs');
@@ -36,6 +36,9 @@ function log(event, detail = '') {
   console.log(`[chrome-bridge] ${line}`);
   try { appendFileSync(LOG_FILE, line + '\n'); } catch {}
 }
+// 守卫审计（framework-direct 等「只审计不拦」的规则）走同一个 log：与主通道同一行格式
+// `[CDP-Guard audit] rule=… severity=…`，不含脚本载荷——grep '[CDP-Guard audit]' 两边都能查到。
+setGuardAuditSink((auditLine) => log(auditLine));
 
 const clients = new Map();
 let nextId = 1;

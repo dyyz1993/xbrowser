@@ -9,7 +9,57 @@
  * 引擎不可用时对危险命令（cdp/click/evaluate）熔断拒绝——守卫宁关不裸奔。
  */
 
-/** @typedef {{ evaluate(ctx: { method: string; params: Record<string, unknown>; sessionId: string; direction: string }): { action: string; reason?: string; suggestion?: string; ruleId?: string } | null, start(): void, stop(): void }} RuleEngine */
+/** @typedef {{ evaluate(ctx: { method: string; params: Record<string, unknown>; sessionId: string; direction: string }, onAudit?: (decision: GuardDecision) => void): GuardDecision | null, start(): void, stop(): void }} RuleEngine */
+
+/**
+ * @typedef {{ action: string; reason?: string; suggestion?: string; ruleId?: string; severity?: string }} GuardDecision
+ */
+
+/**
+ * framework-direct（smart 系列 P2 框架直调）是只审计不拦的规则：引擎对它返回 pass + warn，
+ * 决策本身不会从 evaluate() 的返回值出来（pass 不改变发送内容，引擎只返回 block/transform），
+ * 只经 onAudit 回调上报——所以这里必须传回调才看得到。
+ * @param {GuardDecision | null | undefined} decision
+ * @returns {decision is GuardDecision}
+ */
+function isFrameworkDirectAudit(decision) {
+  return !!decision && decision.action === 'pass' && decision.ruleId === 'framework-direct' && decision.severity === 'warn';
+}
+
+/** @type {null | ((line: string) => void)} server.mjs 注入的日志出口（bridge log） */
+let auditSink = null;
+
+/**
+ * 审计行出口（server.mjs 启动时注入自己的 log）。与主通道同一行格式
+ * （src/cdp-interceptor/logger.ts formatGuardAudit），便于 `grep '\[CDP-Guard audit\]'`。
+ * @param {null | ((line: string) => void)} sink
+ */
+export function setGuardAuditSink(sink) {
+  auditSink = typeof sink === 'function' ? sink : null;
+}
+
+/**
+ * 一条 framework-direct 审计行。不含脚本载荷：被审计的表达式可能带着用户输入的文字
+ * （smart-type 的 P2 脚本把文本放在参数里），审计只记「调了什么」，不记内容。
+ * @param {string} method
+ * @param {string} reason
+ * @returns {string}
+ */
+export function formatFrameworkDirectAudit(method, reason) {
+  return `[CDP-Guard audit] rule=framework-direct severity=warn ${method} session=chrome-bridge — ${reason}`;
+}
+
+/**
+ * 记一条审计行。绝不抛错：它在守卫的放行路径上，审计出问题是日志的事，不是通道的事。
+ * @param {GuardDecision | null} decision  null = 这条命令没有可审计的决策
+ * @param {string} method
+ */
+function emitAudit(decision, method) {
+  if (!decision || !auditSink) return;
+  try {
+    auditSink(formatFrameworkDirectAudit(method, String(decision.reason ?? '')));
+  } catch { /* 审计出口的问题不影响守卫决策 */ }
+}
 
 /** @type {RuleEngine | null | undefined} */
 let cachedEngine;
@@ -118,12 +168,18 @@ export async function checkBridgeCommand(cmd, args) {
         + ' | 替代: 设置 XBROWSER_DIST_INDEX 指向 xbrowser 的 dist/index.js 后重启 bridge。 [guard-unavailable]',
     };
   }
+  // 审计回调：只审计的规则（framework-direct）的 pass 决策只从这里出来（见 isFrameworkDirectAudit）
+  let audited = null;
   const decision = engine.evaluate({
     method: shape.method,
     params: shape.params,
     sessionId: 'chrome-bridge',
     direction: 'client→browser',
+  }, (auditDecision) => {
+    if (isFrameworkDirectAudit(auditDecision)) audited = auditDecision;
   });
+  // 也接受引擎把它当返回值给出的实现（测试假引擎 / 旧形态）：两种给法记同一条
+  emitAudit(audited ?? (isFrameworkDirectAudit(decision) ? decision : null), shape.method);
   if (decision && decision.action === 'block') {
     return {
       blocked: true,
