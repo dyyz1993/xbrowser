@@ -60,6 +60,20 @@ export interface OutputEnvelopeMeta {
   [key: string]: unknown;
 }
 
+/**
+ * Text mode: warn- and error-level tips go to stderr with a ⚠️ marker, aligned
+ * with the stderr channel used in --json/--yaml mode. Info tips are not
+ * printed here (a plain string tip counts as info).
+ */
+function outputTextTips(tips: Array<Tip | string> | undefined): void {
+  for (const tip of tips ?? []) {
+    if (tipLevel(tip) === 'info') continue;
+    const message = tipMessage(tip);
+    if (!message) continue;
+    console.error(`  ${'\u{26A0}\u{FE0F}'} ${message}`);
+  }
+}
+
 /** A tip's message, whether it arrived as a Tip object or as a plain string */
 function tipMessage(tip: Tip | string): string {
   return typeof tip === 'string' ? tip : tip.message;
@@ -132,7 +146,11 @@ export function outputEnvelope(
   options: OutputEnvelopeOptions = {},
 ): void {
   if (mode !== 'json' && mode !== 'yaml') {
-    // Text mode: current behavior (data on success, error on failure)
+    // Text mode: data on success, error on failure. Warn- and error-level tips
+    // still reach stderr with ⚠️ (issue #523) so a text-mode caller sees the
+    // same warnings a --json reader gets from meta.warnings; info tips stay
+    // silent to avoid noise.
+    outputTextTips(result.tips);
     if (!result.success) {
       outputError(result.message || 'Unknown error');
       return;
