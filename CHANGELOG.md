@@ -5,6 +5,7 @@
 ## [1.42.0] - 2026-12-05
 
 ### Added
+- **框架直调（smart 系列的 P2 兜底）可审计**：`props.onClick` / `onChange` 直调此前对规则引擎完全不可见（零事件流、零日志）。新增 `framework-direct` 规则（warn 级 pass，不拦）：引擎按脚本顶部的固定标记识别，daemon.log 记一行不含载荷的审计，`smart` 结果的 detail 注明 `no event flow (framework-direct)` 并出 warn tip（#520）。
 - **`el.click()` 自动转成可信点击**：`eval` / `page.evaluate` 里的整段代码恰好一次 click（`X.click()` / `X?.click()` / `X.dispatchEvent(new MouseEvent('click', …))`）时，守卫不再拒绝，而是求值目标、检查可达（未遮挡、可见、非 file input），用与内置 click 同款的真实鼠标点击——`isTrusted=true`，反检测站点认。多语句、其他事件类型、iframe 里的元素照旧拒绝并给替代写法；`XBROWSER_TRUSTED_CLICK_CONVERSION=off` 恢复纯拦截（#518，关 #445 第 1 条）。
 - **chrome-bridge 的 `click` 命令改走受信任路径**：`exec --cmd click` 由 server 编排定位→检查→`trustedClick`，不再下发扩展的合成点击（`isTrusted=false`，React/Google 后台全忽略）——表单自动化的「最后一击」不再死（#445 实证矩阵）。
 - **`XBROWSER_CLOUD=1` 对库调用生效**：`createSession()` / `launch()` 不带选项时也跟 CLI 一样读这个环境变量，进程内脚本和测试的会话同样落到极云（#517）。
