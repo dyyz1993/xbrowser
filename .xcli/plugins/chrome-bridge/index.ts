@@ -160,6 +160,28 @@ export default function (xcli: XCLIAPI): void {
     }).then(r => r.json()).catch(() => null);
   }
 
+  /**
+   * 要 spawn 的 server.mjs：与 daemon 自启同一个解析函数（包入口导出的 resolveBridgeServerPath，
+   * 候选顺序见 src/bridge/server-path.ts）。插件层不能 import src/，所以按包名动态取；
+   * 包名解析不到（仓库里没把 @xbrowser/cli 装进 node_modules）时退回本插件目录旁的薄转发
+   * server.mjs → 仓库 bridge/server.mjs。两条路都断才返回 undefined。
+   */
+  async function resolveServeServerPath(): Promise<{ path: string; deprecated: boolean } | undefined> {
+    try {
+      // 说明符走变量：插件不该静态依赖包（仓库里也没把它装进 node_modules），解析交给运行时
+      const packageName = '@xbrowser/cli';
+      const core = (await import(packageName)) as { findBridgeServerPath?: (s?: Record<string, unknown>) => { path: string; deprecated: boolean } | undefined };
+      if (typeof core.findBridgeServerPath !== 'function') throw new Error('resolveBridgeServerPath unavailable');
+      const found = core.findBridgeServerPath();
+      return found ? { path: found.path, deprecated: found.deprecated } : undefined;
+    } catch {
+      const { fileURLToPath } = await import('url');
+      const { existsSync } = await import('fs');
+      const sibling = fileURLToPath(new URL('./server.mjs', import.meta.url));
+      return existsSync(sibling) ? { path: sibling, deprecated: false } : undefined;
+    }
+  }
+
   site.command('serve', {
     description: '启动 bridge 服务（独立常驻进程：WS 9346 + HTTP 9347）',
     scope: 'project',
@@ -172,17 +194,21 @@ export default function (xcli: XCLIAPI): void {
       if (httpStat) return ok({ running: true, port }, ['bridge 已在运行']);
       // 独立常驻子进程（命令进程退出后服务存活）
       const { spawn } = await import('child_process');
-      const { fileURLToPath } = await import('url');
-      const path = await import('path');
-      const serverPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'server.mjs');
-      const child = spawn(process.execPath, [serverPath, String(port)], {
+      const serverPath = await resolveServeServerPath();
+      if (!serverPath) {
+        return fail('找不到 bridge 服务脚本（server.mjs）', ['重新安装 @xbrowser/cli（服务随包在 dist/bridge/），或设置 XBROWSER_BRIDGE_SERVER 指向 server.mjs']);
+      }
+      const child = spawn(process.execPath, [serverPath.path, String(port)], {
         detached: true, stdio: 'ignore',
       });
       child.unref();
       await new Promise(r => setTimeout(r, 800));
       const ok2 = await fetch(`http://127.0.0.1:${port + 1}/status`).then(r => r.ok).catch(() => false);
       return ok2
-        ? { ok: true, data: { running: true, port, http: port + 1 }, tips: [`bridge 已启动（WS :${port} / HTTP :${port + 1}）`] }
+        ? { ok: true, data: { running: true, port, http: port + 1, serverPath: serverPath.path }, tips: [
+          `bridge 已启动（WS :${port} / HTTP :${port + 1}）`,
+          ...(serverPath.deprecated ? [`${serverPath.path} 是旧位置（已废弃）：重新安装 @xbrowser/cli 或设置 XBROWSER_BRIDGE_SERVER`] : []),
+        ] }
         : { ok: false, error: 'server 启动失败', tips: ['查端口占用'] };
     },
   });
@@ -576,7 +602,7 @@ export default function (xcli: XCLIAPI): void {
 
       probeTaskName = `acceptance-${Date.now()}`;
       const { fileURLToPath } = await import('node:url');
-      const probeUrl = 'file://' + fileURLToPath(new URL('./acceptance-probe.html', import.meta.url));
+      const probeUrl = 'file://' + fileURLToPath(new URL('../../../bridge/acceptance-probe.html', import.meta.url));
       const opened = await execBridgeCommand('task-open', { name: probeTaskName, url: probeUrl });
       if (!opened.ok || typeof (opened.data as { tabId?: number })?.tabId !== 'number') {
         return finish({

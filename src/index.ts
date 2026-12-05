@@ -1,4 +1,13 @@
 export { version } from './version.js';
+export {
+  resolveBridgeServerPath,
+  findBridgeServerPath,
+  locateBridgeServer,
+  BridgeServerNotFoundError,
+  type BridgeServerLocation,
+  type BridgeServerSource,
+  type BridgeServerSources,
+} from './bridge/server-path.js';
 export { executeCommand, executeChain, isChainInput, setWSServer, type ExecutionResult, type ChainStepResult, type ChainExecutionResult } from './executor.js';
 export {
   getBrowser,

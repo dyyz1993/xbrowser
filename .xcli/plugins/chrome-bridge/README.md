@@ -24,6 +24,27 @@ xbrowser CLI ──HTTP──> bridge server（独立进程，WS :9346 / HTTP :9
 3. 点「加载已解压的扩展程序」→ 选择本仓库的 `.xcli/plugins/login-bridge/extension/` 目录
 4. 扩展徽标显示 `ON`（绿）即已连入 bridge
 
+## 服务脚本在哪（2026-12-05 起）
+
+bridge server 的源码只有一份：仓库根的 `bridge/`（`server.mjs` / `guard.mjs` / `paste-image.mjs` / `acceptance-probe.html`），
+`npm run build` 时原样拷进 npm 包的 `dist/bridge/`——**npm 安装的用户不需要仓库检出**。
+本目录下的 `server.mjs` / `guard.mjs` / `paste-image.mjs` 只是薄转发（过渡期兼容旧路径），不要再往这里加实现。
+
+要 spawn 这个服务的地方（daemon 自启、`serve`）都经包入口导出的 `resolveBridgeServerPath()` 解析，顺序：
+
+1. `XBROWSER_BRIDGE_SERVER` —— 显式指定 `server.mjs` 的文件路径（相对路径按 cwd 展开；指向不存在的文件直接报错，不会悄悄换一个）
+2. 正在运行的这份包自己的 `dist/bridge/server.mjs`（由 `import.meta.url` 推导，不看 cwd）
+3. 仓库检出里的 `bridge/server.mjs`（开发态）
+4. 旧的 `<cwd>/.xcli/plugins/chrome-bridge/server.mjs`（兼容；命中时提示已废弃）
+
+```bash
+# 例：让 daemon / serve 用别处的一份服务脚本
+XBROWSER_BRIDGE_SERVER=/opt/xbrowser-bridge/server.mjs xbrowser chrome-bridge serve
+```
+
+服务脚本找同一次构建的交互适配层（`bridge-entry.js`）和规则引擎（`index.js`）：npm 包里是同在 `dist/` 的 `../bridge-entry.js` / `../index.js`，
+仓库里从脚本所在目录向上探测 `dist/`；`XBROWSER_DIST_DIR` / `XBROWSER_DIST_INDEX` 可显式覆盖。
+
 ## 使用
 
 ```bash

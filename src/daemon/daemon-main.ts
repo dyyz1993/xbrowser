@@ -29,6 +29,7 @@ import { getPluginLoader } from '../utils/plugin-singleton.js';
 import { findSession, getAllSessions, setActivePage } from '../browser.js';
 import { isHumanWaitActive } from '../human-interaction.js';
 import { releaseOrphanedCloudSessions, releaseOwnCloudSessions } from '../cloud/lifecycle.js';
+import { locateBridgeServer } from '../bridge/server-path.js';
 
 const CONFIG_DIR = join(homedir(), '.xbrowser');
 const LOG_FILE = join(CONFIG_DIR, 'daemon.log');
@@ -258,12 +259,18 @@ async function main() {
     } else {
     const bridgeUp = await fetch('http://127.0.0.1:9347/status').then(r => r.ok).catch(() => false);
     if (!bridgeUp) {
-      const { spawn } = await import('child_process');
-      const path = await import('path');
-      const serverPath = path.join(process.cwd(), '.xcli', 'plugins', 'chrome-bridge', 'server.mjs');
-      const child = spawn(process.execPath, [serverPath, '9346'], { detached: true, stdio: 'ignore' });
-      child.unref();
-      log('chrome-bridge server auto-started (WS:9346/HTTP:9347)');
+      // 服务脚本经 resolveBridgeServerPath 解析（npm 包的 dist/bridge/ → 仓库 bridge/）；
+      // 以前写死 <cwd>/.xcli/plugins/chrome-bridge/server.mjs，npm 安装的用户永远起不来。
+      const located = locateBridgeServer();
+      if ('error' in located) {
+        log(`chrome-bridge autostart skipped: ${located.error.message}`);
+      } else {
+        const { spawn } = await import('child_process');
+        if (located.deprecated) log(`chrome-bridge server.mjs resolved from the deprecated location ${located.path} — reinstall @xbrowser/cli or set XBROWSER_BRIDGE_SERVER`);
+        const child = spawn(process.execPath, [located.path, '9346'], { detached: true, stdio: 'ignore' });
+        child.unref();
+        log(`chrome-bridge server auto-started (WS:9346/HTTP:9347, ${located.path})`);
+      }
     }
     }
   } catch { /* best-effort */ }
