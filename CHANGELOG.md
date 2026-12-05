@@ -2,6 +2,16 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；由 `npm run lint:changelog` 约束（版本条目齐全、格式、去重、降序）。
 
+## [1.43.0] - 2026-12-05
+
+### Added
+- **`juejin fetch-articles` 改走掘金内容接口**：`POST api.juejin.cn/content_api/v1/article/query_list`（带会话 cookie），不再抓创作中心页面——此前抓的页面已被掘金改版成 404，命令恒返回空。`--cursor` 真正用于翻页。用真实登录态验证过（返回了用户自己的文章列表）。注意接口域名是 `api.juejin.cn`；档案里记的 `content_api.juejin.cn` 已不存在（#536）。
+- **自托管 Chrome 容器作为 e2e 测试目标**：`XBROWSER_TEST_CHROME_CDP` 指向一个带启动参数（`--site-per-process`、`--isolate-origins`）的 Chromium 容器，此前只能本机跑的 frame-oopif / viewer 等 14 个真浏览器用例可在无本机 Chrome 的机器（NAS runner）上跑。优先级：容器 > 极云 > 本机。附 compose 样例与 `docs/e2e-self-hosted-chrome.md`；容器路线本身尚未实跑（#540）。
+
+### Fixed
+- **chrome-bridge 扩展重连风暴**：MV3 Service Worker 每次 alarm 唤醒都新开一条 WebSocket、不关旧的，累积到 153 个"心跳正常但不干活"的连接，所有依赖桥的能力随机超时。两侧修复——server 在同一扩展 hello 时清掉旧连接、默认路由优先选最近完成过命令的连接；扩展在 socket 已连上时不重连、旧 socket 迟到的 onclose 不再误清新 socket（扩展 1.5.6 → 1.5.7，**需在 chrome://extensions 里 reload 一次**）（#542）。
+- **`--bridge` 会话的 `getByRole` name 过滤**：与主通道同一语义（accessible name，aria-label 优先；不分大小写子串，`exact` 全等；无匹配报错不点错）（#539）。
+
 ## [1.42.0] - 2026-12-05
 
 ### Added
