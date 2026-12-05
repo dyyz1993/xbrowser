@@ -6,7 +6,7 @@
  * optional file-based persistent logging.
  */
 
-import type { CDPLogEntry, DecisionResult } from './types.js';
+import type { CDPLogEntry, DecisionResult, ViolationSeverity } from './types.js';
 
 export interface CDPLogger {
   info(message: string, meta?: Record<string, unknown>): void;
@@ -18,6 +18,73 @@ export interface CDPLogger {
 interface LoggerConfig {
   enableLogging: boolean;
   logDir?: string;
+}
+
+// ── Guard audit trail (main channel) ───────────────────────────────────────
+//
+// The proxy above logs every message through a CDPLogger. The driver's own channel
+// (CDPConnection.send) has no such logger and must not grow one: it prints a console line per
+// message, which would end up in the CLI's output. What that channel needs is only the rare
+// record — an audit-only rule (CDPInterceptorRule.audit) reporting a `pass` decision that is
+// still worth a trail. Those go through here.
+
+/** One audited guard decision: what it was about and why it is worth a record. */
+export interface GuardAuditEntry {
+  /** Unix timestamp in ms */
+  timestamp: number;
+  /** CDP method the decision was about */
+  method: string;
+  sessionId: string;
+  /** Matched rule id */
+  ruleId: string;
+  severity: ViolationSeverity;
+  /** The rule's own explanation */
+  reason: string;
+}
+
+/**
+ * Where audit lines go. The daemon tees them into its log (daemon.log); with no sink the
+ * records are simply dropped — which is what happened to every pass decision before.
+ */
+export type GuardAuditSink = (line: string) => void;
+
+let guardAuditSink: GuardAuditSink | null = null;
+
+export function setGuardAuditSink(sink: GuardAuditSink | null): void {
+  guardAuditSink = sink;
+}
+
+/** One line per audit record, greppable in daemon.log. */
+export function formatGuardAudit(entry: GuardAuditEntry): string {
+  const session = entry.sessionId ? ` session=${entry.sessionId}` : '';
+  return `[CDP-Guard audit] rule=${entry.ruleId} severity=${entry.severity} ${entry.method}${session} — ${entry.reason}`;
+}
+
+/**
+ * Record an audited guard decision through the sink, if one is set.
+ *
+ * Deliberately takes no payload. An audited expression can carry what a user typed — the
+ * smart series' P2 script has the text in its argument — and an audit trail is not the place
+ * for it. Same discipline as the trusted-click notes: the call, never the content.
+ * Never throws: this runs inline in CDPConnection.send, on the way to the browser.
+ */
+export function recordGuardAudit(method: string, sessionId: string, decision: DecisionResult): GuardAuditEntry {
+  const entry: GuardAuditEntry = {
+    timestamp: Date.now(),
+    method,
+    sessionId,
+    ruleId: decision.ruleId,
+    severity: decision.severity,
+    reason: decision.reason,
+  };
+  if (guardAuditSink) {
+    try {
+      guardAuditSink(formatGuardAudit(entry));
+    } catch {
+      // a broken sink must not reach the send path
+    }
+  }
+  return entry;
 }
 
 export function createLogger(config: LoggerConfig): CDPLogger {

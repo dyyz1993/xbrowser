@@ -1361,6 +1361,8 @@ xbrowser smart-click --selector '#agree' --frame captcha.example.com   # OOPIF�
 
 桥接通道等价命令：`POST /exec {"cmd":"smartClick"|"smartType"|"profile","args":{…}}`（server.mjs 加载 `dist/bridge-entry.js`，与主通道同源；每条内部命令逐条过守卫，做完自动切回原 tab）。失败响应带 `tried[]`（试过什么、被什么挡住）。实测校准：CF dash=react-dom 18.3.1（hook 权威），QQ 邮箱搜索框=React 16 懒加载受控。
 
+P2 框架直调是可审计的合法兜底，规则引擎以 warn 记录（rule `framework-direct`），页面零事件流，站点行为埋点可发现。走了 P2 的结果带 `detail`（以 `no event flow (framework-direct)` 结尾）和一条 warn tip（`--json` 下进 `meta.warnings`），daemon 在 `daemon.log` 记一行 `[CDP-Guard audit] rule=framework-direct`。
+
 ### CDP vs Computer Use 分工（必须遵守！）
 
 **所有插件网页操作必须通过 chrome-bridge 扩展暴露的 CDP/WS 通道完成，不允许通过 Computer Use 直接操控网页。**

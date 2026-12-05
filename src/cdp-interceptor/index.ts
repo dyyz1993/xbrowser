@@ -31,6 +31,8 @@ export { eventSimulationRule } from './rules/event-simulation.js';
 export { emulationOverrideRule } from './rules/emulation-override.js';
 export { networkAnomalyRule } from './rules/network-anomaly.js';
 export { pageLifecycleRule } from './rules/page-lifecycle.js';
+// Audit-only (pass + warn): reports the smart series' P2 framework-direct calls to evaluate()'s audit hook
+export { frameworkDirectRule } from './rules/framework-direct.js';
 
 export { advise } from './advisor.js';
 export type { AdvisoryResult } from './advisor.js';

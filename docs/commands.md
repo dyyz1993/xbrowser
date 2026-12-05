@@ -285,6 +285,33 @@ xbrowser dblclick <selector> [options]
 **Options:**
 - `--timeout <ms>` - Element timeout (default: 30000)
 
+### smart-click / smart-type
+
+Click or type on framework pages (React / Vue / Next / Nuxt) through the strategy ladder: the page framework is profiled first, then a real event is tried (P0), then lazy-load / scroll helpers (P1), and only as a fallback the framework's own handler is called directly (P2).
+
+```bash
+xbrowser smart-click [--selector <css>] [--text <text>] [options]
+xbrowser smart-type --selector <css> --text <text> [options]
+```
+
+**Options:**
+- `--selector <css>` - CSS selector (P2 needs it)
+- `--text <text>` - smart-click: find the element by its visible text. smart-type: the text to type
+- `--lazy-container <css>` - click this container first when the target does not exist yet
+- `--frame <url-substring>` - act inside a cross-origin iframe (OOPIF)
+- `--press-enter-after` - smart-type: press Enter after typing; if the real key is refused, the framework's onKeyDown is called instead
+
+**Result:** `strategy` (the rung that landed), `tried[]` (every rung attempted, and why the ones before it were left), `profile`, `value` (smart-type), and `detail` when P2 ran.
+
+**Examples:**
+```bash
+xbrowser smart-click --selector "#submit"
+xbrowser smart-click --text "Connect a domain"
+xbrowser smart-type --selector "#q" --text "hi" --press-enter-after
+```
+
+P2 框架直调是可审计的合法兜底，规则引擎以 warn 记录（rule `framework-direct`），页面零事件流，站点行为埋点可发现。Such a result carries `detail` (ending in `no event flow (framework-direct)`) and a warning tip.
+
 ## Query Commands
 
 ### html

@@ -9,7 +9,7 @@
  * 主通道（cdp-driver）、面板通道（daemon /rpc）、桥接通道（server.mjs）跑同一份代码。
  */
 import { z } from 'zod';
-import { ok, normalizeTips } from '@dyyz1993/xcli-core';
+import { ok, normalizeTips, tip, type Tip } from '@dyyz1993/xcli-core';
 import type { BrowserCommandContext } from '../context.js';
 import { registerCommand } from './command-registry.js';
 import { smartClick, smartType, profilePage, describeProfile, type SmartResult } from '../interaction/ladder.js';
@@ -30,6 +30,7 @@ const resultSchema = z.object({
   point: z.object({ x: z.number(), y: z.number() }).optional(),
   value: z.string().optional(),
   controlledRevert: z.boolean().optional(),
+  detail: z.string().optional(),
 });
 
 const target = {
@@ -39,14 +40,19 @@ const target = {
   frame: z.string().optional().describe('跨域 iframe（OOPIF）的 URL 子串；同源 iframe 不需要（定位脚本自己会穿进去）'),
 };
 
-function tips(r: SmartResult): string[] {
-  const out = [`页面指纹: ${r.profile}（探测 ${r.profileMs}ms）`];
+function tips(r: SmartResult): Array<string | Tip> {
+  const out: Array<string | Tip> = [`页面指纹: ${r.profile}（探测 ${r.profileMs}ms）`];
   if (r.ok) {
     out.push(`策略: ${r.strategy}`);
   } else {
     out.push('全部策略未生效，逐级诊断见 tried');
   }
   if (r.controlledRevert) out.push('检测到受控组件回弹，已降级到原生 setter + onChange');
+  // warn 而不是 info：命令成功了，但页面上零事件流。warn 级 tip 会进 --json 信封的 meta.warnings，
+  // 只读信封的 agent 也能看见
+  if (r.detail) {
+    out.push(tip.warn(`框架直调（P2）：${r.detail}。绕过事件系统直接调用框架处理器，页面无任何事件流，站点的行为埋点可发现（守卫规则 framework-direct 以 warn 记录）`));
+  }
   return out;
 }
 

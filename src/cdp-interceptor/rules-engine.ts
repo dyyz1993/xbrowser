@@ -20,6 +20,7 @@ import { fileInputRule } from './rules/file-input.js';
 import { emulationOverrideRule } from './rules/emulation-override.js';
 import { networkAnomalyRule } from './rules/network-anomaly.js';
 import { pageLifecycleRule } from './rules/page-lifecycle.js';
+import { frameworkDirectRule } from './rules/framework-direct.js';
 
 /** Default built-in rules (always loaded unless overridden)
  *
@@ -29,6 +30,7 @@ import { pageLifecycleRule } from './rules/page-lifecycle.js';
  *    30  Fingerprinting APIs (canvas, WebGL, AudioContext, navigator, 35+)
  *    35  File input synthesis (click/dispatchEvent on input[type=file])
  *    40  Event simulation (dispatchEvent, click/focus/blur, 30+)
+ *    42  Framework direct handler call (audit-only: smart-click/smart-type P2, pass + warn)
  *    45  Humanize transform (trusted mouse/keyboard sequence expansion)
  *    50  Mouse trajectory analysis (stateful)
  *    55  Input keystroke timing (stateful)
@@ -42,6 +44,7 @@ const BUILTIN_RULES: CDPInterceptorRule[] = [
   fingerprintingRule,
   fileInputRule,
   eventSimulationRule,
+  frameworkDirectRule,
   mouseTrajectoryRule,
   inputKeystrokeRule,
   humanizeTransformRule,
@@ -53,7 +56,17 @@ const BUILTIN_RULES: CDPInterceptorRule[] = [
 export interface RuleEngine {
   start(): void;
   stop(): void;
-  evaluate(ctx: Omit<RuleContext, 'sessionState'>): DecisionResult | null;
+  /**
+   * Evaluate the rules in priority order and return the first decision that changes what is
+   * sent (block / transform). A `pass` decision never comes back — evaluation just goes on —
+   * so `onAudit` is the only way to see one: it receives the pass decisions of audit-only
+   * rules (`audit: true`), in priority order. A caller that gives no hook sees exactly what it
+   * always did.
+   */
+  evaluate(
+    ctx: Omit<RuleContext, 'sessionState'>,
+    onAudit?: (decision: DecisionResult) => void,
+  ): DecisionResult | null;
 }
 
 export function createRuleEngine(customRules?: CDPInterceptorRule[]): RuleEngine {
@@ -74,7 +87,7 @@ export function createRuleEngine(customRules?: CDPInterceptorRule[]): RuleEngine
     start() { sessionStates.clear(); },
     stop() { sessionStates.clear(); },
 
-    evaluate(ctx) {
+    evaluate(ctx, onAudit) {
       const fullCtx: RuleContext = {
         ...ctx,
         sessionState: getSessionState(ctx.sessionId),
@@ -100,7 +113,20 @@ export function createRuleEngine(customRules?: CDPInterceptorRule[]): RuleEngine
         const decision = rule.evaluate(fullCtx);
         if (!decision) continue;
         // Only return actionable decisions. 'pass' = log-only, keep checking
-        if (decision.action !== 'pass') return decision;
+        if (decision.action === 'pass') {
+          // …but a pass from an audit-only rule is reported rather than dropped, when the
+          // caller asked to see it. Auditing must never change what is sent: a hook that
+          // throws is ignored, and evaluation goes on exactly as before.
+          if (rule.audit && onAudit) {
+            try {
+              onAudit(decision);
+            } catch {
+              // the audit hook's problem, not the send path's
+            }
+          }
+          continue;
+        }
+        return decision;
       }
 
       return null;

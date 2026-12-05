@@ -116,6 +116,7 @@ export {
   emulationOverrideRule,
   networkAnomalyRule,
   pageLifecycleRule,
+  frameworkDirectRule,
   advise,
 } from './cdp-interceptor/index.js';
 export type {

@@ -3,7 +3,7 @@
  * 真实页面的验收见 tests/e2e 与验收报告（九靶）。
  */
 import { describe, it, expect } from 'vitest';
-import { smartClick, smartType, unwrap, withArg, type LadderPage } from '../../src/interaction/ladder.js';
+import { smartClick, smartType, unwrap, withArg, FRAMEWORK_DIRECT_NOTE, type LadderPage } from '../../src/interaction/ladder.js';
 import { parseProfile, reactHandlerStyle, describeProfile, PROFILE_PROBE } from '../../src/interaction/profiler.js';
 import { LOCATE_SCRIPT, CALL_HANDLER_SCRIPT, SET_VALUE_SCRIPT, RESOLVE_SCRIPT } from '../../src/interaction/page-scripts.js';
 
@@ -140,6 +140,9 @@ describe('smartClick ladder', () => {
     expect(calls).toContain('bringToFront');
     expect(calls).toContain('mouse.click(10,20)');
     expect(r.profile).toBe('react18.3.1');
+    // 真实事件：结果里没有框架直调的审计标记
+    expect(r.detail).toBeUndefined();
+    expect(JSON.stringify(r)).not.toContain('framework-direct');
   });
 
   it('P1: clicks the lazy container first when the target is absent, then clicks the appeared target', async () => {
@@ -168,14 +171,27 @@ describe('smartClick ladder', () => {
     expect(r.tried.at(-1)?.action).toContain('fiber depth 2');
   });
 
+  it('P2 leaves an audit marker: detail names the handler call and says the page saw no event flow', async () => {
+    const { page } = fakePage({
+      profile: { reactVer: '18.3.1', react17plus: true },
+      p0ClickThrows: true,
+      callHandler: { ok: true, style: 'react17plus', depth: 3 },
+    });
+    const r = await smartClick(page, { selector: '#btn' });
+    expect(r.detail).toBe(`called react17plus onClick (fiber depth 3) — ${FRAMEWORK_DIRECT_NOTE}`);
+    expect(r.detail).toContain('(framework-direct)');
+  });
+
   it('reports structured diagnosis when every strategy is blocked', async () => {
     const { page } = fakePage({ profile: vanilla, p0ClickThrows: true });
     const r = await smartClick(page, { selector: '#btn' });
     expect(r.ok).toBe(false);
     expect(r.strategy).toBeNull();
-    // bringToFront 成功不记 tried（只在失败时记）；P0 被拒、P2 无指纹
+    // bringToFront 成功不记 tried（只在失败时）；P0 被拒、P2 无指纹
     expect(r.tried.map((s) => s.strategy)).toEqual(['P0-real-event', 'P2-framework-call']);
     expect(r.tried.at(-1)?.reason).toContain('no framework fingerprint');
+    // 没有处理器被调用，也就没有框架直调可审计
+    expect(r.detail).toBeUndefined();
   });
 
   it('refuses a disabled element without clicking', async () => {
@@ -203,6 +219,7 @@ describe('smartType ladder', () => {
     expect(calls).toEqual(expect.arrayContaining(['key.press(Backspace)', 'key.insertText(hello)']));
     expect(calls).not.toContain('key.press(Meta+A)');
     expect(r.controlledRevert).toBeUndefined();
+    expect(r.detail).toBeUndefined();
   });
 
   it('controlled revert: key stream bounces back → native setter + onChange', async () => {
@@ -218,6 +235,15 @@ describe('smartType ladder', () => {
     expect(calls).toContain('setValue');
     expect(r.tried.find((s) => s.strategy === 'P0-real-event')?.reason).toContain('controlled revert');
     expect(r.tried.find((s) => s.strategy === 'P2-framework-call')?.action).toContain('onChange');
+    // 框架直调的审计标记：setter + onChange，页面零事件流
+    expect(r.detail).toBe(`native value setter + onChange change handler — ${FRAMEWORK_DIRECT_NOTE}`);
+  });
+
+  it('a setter fallback that found no framework handler is still a framework-direct call', async () => {
+    const { page } = fakePage({ profile: vanilla, keyInsertNoop: true, setValue: { ok: true, value: 'typed', called: [] } });
+    const r = await smartType(page, { selector: '#q', text: 'typed' });
+    expect(r.strategy).toBe('P2-framework-call');
+    expect(r.detail).toBe(`native value setter + no framework change handler — ${FRAMEWORK_DIRECT_NOTE}`);
   });
 
   it('lazy input: clicks the container, waits for the input, types, presses Enter', async () => {
@@ -242,6 +268,26 @@ describe('smartType ladder', () => {
     const r = await smartType(page, { selector: '#q', text: 'x', pressEnterAfter: true });
     const enter = r.tried.find((s) => s.action.includes('Enter'));
     expect(enter?.strategy).toBe('P2-framework-call');
+  });
+
+  it('text lands by P0, Enter is refused: the onKeyDown fallback is audited although the strategy stays P0', async () => {
+    const base = fakePage({ profile: { reactVer: '16.8.6', react16: true }, callHandler: { ok: true, style: 'react16', depth: 0 } });
+    const press = base.page.keyboard.press;
+    const page: LadderPage = {
+      ...base.page,
+      keyboard: {
+        ...base.page.keyboard,
+        press: async (key: string) => {
+          if (key === 'Enter') throw new Error('[bridge-input]');
+          await press(key);
+        },
+      },
+    };
+    const r = await smartType(page, { selector: '#q', text: 'x', pressEnterAfter: true });
+    expect(r.ok).toBe(true);
+    expect(r.strategy).toBe('P0-real-event');
+    expect(r.value).toBe('x');
+    expect(r.detail).toBe(`called react16 onKeyDown Enter — ${FRAMEWORK_DIRECT_NOTE}`);
   });
 
   it('requires a selector', async () => {

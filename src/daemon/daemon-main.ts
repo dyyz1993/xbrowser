@@ -15,6 +15,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 
 import { startHttpServer } from '@dyyz1993/xcli-core';
 import { registerTmpStorageCleanup, sweepStaleTmpStorageDirsAsync } from '../plugin/tmp-storage-cleanup.js';
+import { setGuardAuditSink } from '../cdp-interceptor/logger.js';
 
 import { createRPCHandler } from './rpc-handlers.js';
 import { buildHealthPayload } from './health.js';
@@ -49,6 +50,11 @@ async function main() {
   const startedAt = new Date().toISOString();
 
   log(`Daemon main starting (pid=${process.pid} version=${version} build=${buildId})`);
+
+  // Guard audit trail: an audit-only CDP Guard rule (the smart series' P2 framework-direct
+  // call) leaves one line here per occurrence — `[CDP-Guard audit] rule=… severity=…`.
+  // The rule only passes the call, so this log is where the trail lives.
+  setGuardAuditSink((line) => log(line));
 
   // 插件临时目录（os.tmpdir()/xbrowser-<pid>/）：自己退出时删自己那份
   registerTmpStorageCleanup();
