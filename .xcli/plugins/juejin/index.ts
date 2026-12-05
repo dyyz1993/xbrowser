@@ -92,39 +92,16 @@ const TAGS_INPUT_SELECTOR =
   'input[placeholder*="标签"], input[placeholder*="tag"], input[class*="tag-input"], input[placeholder*="添加标签"]';
 
 /**
- * 「我的文章」列表页的地址与结构（2026-12-05 核对）。
+ * 「我的文章」列表：走掘金内容接口，不抓页面（API-first，#532）。
  *
- * - 旧地址 `https://juejin.cn/user/center/articles` 改版后渲染「页面不存在」，命令静默返回 `[]`（#524）。
- * - 现入口是创作中心「内容管理 → 文章」：`https://juejin.cn/creator/center/content?tabtype=Article`
- *   （创作中心 `https://juejin.cn/creator/center` 的文章标签页）。依据：本机命令归档里 2026-09-22 的一次
- *   `goto` 落在这条地址上、HTTP 200；云端登录态下的 DOM 这次没能看到（导航超时，见 PR 说明），
- *   所以结构只放「候选」，运行时先用只读探针数命中数再选。
- * - 顺序：KNOWN 取第一个有命中的 → 都没命中时用 GENERIC（列表里所有 `/post/` 链接，数字取最近的卡片祖先）
- *   → 仍然没有就明确返回空，并在 tip 里列出试过的选择器。
- * - 数字/日期用通用 class 片段匹配（views / like / comment / time），不绑定某一版的 hash class。
+ * - `POST https://api.juejin.cn/content_api/v1/article/query_list`，JSON 体
+ *   `{cursor, limit, sort_type: 2}`，返回 `{err_code, err_msg, data: [{article_id, article_info}], cursor}`。
+ *   cookie `sessionid…` 种在 `.juejin.cn`，所以会话页先落在 `https://juejin.cn/`，再从页面上下文
+ *   `fetch(…, {credentials: 'include'})` 跨子域带上登录态；page 上有 `user_id` cookie 时一并传，
+ *   接口按它返回该用户的文章。
+ * - 接口失败就是失败：`err_code !== 0` / HTTP 非 2xx / 网络异常都原样报出，不退回 DOM 猜测。
  */
-const SELECTORS = {
-  LIST_URL: 'https://juejin.cn/creator/center/content?tabtype=Article',
-  /** 卡片里的标题链接（先后顺序：任意文章链接 → 带 title class 的链接） */
-  TITLE_LINK: 'a[href*="/post/"], [class*="title"] a',
-  /** 卡片选择器（按优先级）。只列「一张卡片」级别的选择器——`[class*="entry"]` 这类会命中整个列表容器，不要加 */
-  KNOWN: [
-    { name: 'article-item', card: '[class*="article-item"]' },
-    { name: 'list-item', card: '[class*="list-item"]' },
-    { name: 'item', card: '.item' },
-  ],
-  /** 兜底：列表里任意文章链接，统计数字取最近的卡片祖先 */
-  GENERIC: { name: 'a[href^="/post/"]', link: 'a[href^="/post/"]', card: 'li, article, tr, [class*="item"]' },
-  STATS: {
-    views: '[class*="view"], [class*="read"]',
-    likes: '[class*="like"], [class*="digg"]',
-    comments: '[class*="comment"]',
-    date: '[class*="date"], [class*="time"]',
-  },
-  /** 风控弹层 / 页面不存在的文案（只读探针用；命中就报告，不重试） */
-  RISK_TEXT: /安全验证|滑动验证|滑块验证|操作频繁|访问过于频繁|异常流量|完成验证|验证码/,
-  NOT_FOUND_TEXT: /页面不存在|页面不存在或已删除|找不到页面|出错了/,
-} as const;
+const ARTICLES_API_URL = 'https://api.juejin.cn/content_api/v1/article/query_list';
 
 interface ArticleRow {
   title: string;
@@ -135,91 +112,47 @@ interface ArticleRow {
   date: string;
 }
 
-/** 相对链接 → 绝对链接（去掉 query/hash） */
-function absoluteJuejinUrl(href: string): string {
-  if (/^https?:\/\//.test(href)) return href.split('?')[0];
-  return `https://juejin.cn${href.startsWith('/') ? '' : '/'}${href.split('?')[0]}`;
+/** 在页面里跑的请求：只发一次 fetch，把 HTTP 状态和原文带回来，解析放在 Node 侧 */
+const QUERY_ARTICLES = async (arg: { url: string; cursor: string; limit: number }): Promise<{
+  status: number;
+  text: string;
+  body: Record<string, unknown>;
+  error?: string;
+}> => {
+  const body: Record<string, unknown> = { cursor: arg.cursor, limit: arg.limit, sort_type: 2 };
+  const uid = document.cookie.split('; ').find((c) => c.startsWith('user_id='));
+  if (uid) body.user_id = decodeURIComponent(uid.slice('user_id='.length));
+  try {
+    const res = await fetch(arg.url, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, text: await res.text(), body };
+  } catch (error) {
+    return { status: 0, text: '', body, error: error instanceof Error ? error.message : String(error) };
+  }
+};
+
+/** 接口一行的 article_info → 命令的行（日期取 UTC 的 YYYY-MM-DD） */
+function articleFromApi(item: unknown): ArticleRow | null {
+  if (!item || typeof item !== 'object') return null;
+  const row = item as { article_id?: unknown; article_info?: unknown };
+  const info = (row.article_info && typeof row.article_info === 'object' ? row.article_info : {}) as Record<string, unknown>;
+  const num = (v: unknown): string => (typeof v === 'number' && Number.isFinite(v) ? String(v) : typeof v === 'string' ? v : '0');
+  const id = row.article_id;
+  const ctime = typeof info.ctime === 'number' ? info.ctime : Number(info.ctime) || 0;
+  return {
+    title: typeof info.title === 'string' ? info.title : '',
+    url: id ? `https://juejin.cn/post/${id}` : '',
+    views: num(info.view_count),
+    likes: num(info.like_count),
+    comments: num(info.comment_count),
+    date: ctime > 0 ? new Date(ctime * 1000).toISOString().slice(0, 10) : '',
+  };
 }
 
-/** 在页面里跑的探针：每个候选选择器数命中数，外加页面状态（风控弹层 / 404 / 空白） */
-const ARTICLE_LIST_PROBE = (candidates: string[]): {
-  url: string;
-  title: string;
-  bodyChars: number;
-  riskDialog: boolean;
-  notFound: boolean;
-  counts: number[];
-} => {
-  const text = (document.body && document.body.innerText) || '';
-  return {
-    url: location.href,
-    title: document.title,
-    bodyChars: text.trim().length,
-    riskDialog: /安全验证|滑动验证|滑块验证|操作频繁|访问过于频繁|异常流量|完成验证|验证码/.test(text.slice(0, 4000)),
-    notFound: /页面不存在|页面不存在或已删除|找不到页面|出错了/.test(text.slice(0, 2000)),
-    counts: candidates.map((c) => document.querySelectorAll(c).length),
-  };
-};
-
-/** 在页面里跑的解析：按已知卡片选择器取行（卡片互相嵌套时只留最外层） */
-const PARSE_KNOWN_CARDS = (arg: { card: string; title: string; stats: Record<string, string>; limit: number }): Array<{
-  title: string; url: string; views: string; likes: string; comments: string; date: string;
-}> => {
-  const all = Array.from(document.querySelectorAll(arg.card));
-  const cards = all.filter((c) => !all.some((o) => o !== c && o.contains(c)));
-  const items: Array<{ title: string; url: string; views: string; likes: string; comments: string; date: string }> = [];
-  for (const card of cards) {
-    if (items.length >= arg.limit) break;
-    // 标题链接必须是文章链接：侧栏 / 菜单里带 title class 的 <a> 不算
-    const links = Array.from(card.querySelectorAll(arg.title));
-    const titleEl = links.find((el) => /\/post\/\d+/.test(el.getAttribute('href') || ''));
-    const title = titleEl && titleEl.textContent ? titleEl.textContent.trim() : '';
-    if (!titleEl || !title) continue;
-    const pick = (sel: string): string => {
-      const el = card.querySelector(sel);
-      return el && el.textContent ? el.textContent.trim() : '';
-    };
-    items.push({
-      title,
-      url: titleEl.getAttribute('href') || '',
-      views: pick(arg.stats.views),
-      likes: pick(arg.stats.likes),
-      comments: pick(arg.stats.comments),
-      date: pick(arg.stats.date),
-    });
-  }
-  return items;
-};
-
-/** 在页面里跑的解析（兜底）：每个 `/post/` 链接一行，统计数字取最近的卡片祖先 */
-const PARSE_GENERIC_LINKS = (arg: { link: string; card: string; stats: Record<string, string>; limit: number }): Array<{
-  title: string; url: string; views: string; likes: string; comments: string; date: string;
-}> => {
-  const items: Array<{ title: string; url: string; views: string; likes: string; comments: string; date: string }> = [];
-  const seen = new Set<string>();
-  for (const a of Array.from(document.querySelectorAll(arg.link))) {
-    if (items.length >= arg.limit) break;
-    const href = a.getAttribute('href') || '';
-    if (!/\/post\/\d+/.test(href)) continue;
-    const title = (a.textContent || '').trim();
-    if (!title || seen.has(href)) continue;
-    seen.add(href);
-    const card = a.closest(arg.card);
-    const pick = (sel: string): string => {
-      const el = card ? card.querySelector(sel) : null;
-      return el && el.textContent ? el.textContent.trim() : '';
-    };
-    items.push({
-      title,
-      url: href,
-      views: pick(arg.stats.views),
-      likes: pick(arg.stats.likes),
-      comments: pick(arg.stats.comments),
-      date: pick(arg.stats.date),
-    });
-  }
-  return items;
-};
 
 /** 从 URL 提取掘金草稿（编辑器自动保存后 URL 从 /editor/drafts/new 落到 /editor/drafts/<id>） */
 function draftFromUrl(url: string): { id: string; url: string } | null {
@@ -953,16 +886,17 @@ export default function (xcli: XCLIAPI): void {
   });
 
   site.command('fetch-articles', {
-    description: '获取当前登录用户的掘金文章列表（创作中心 → 内容管理）',
+    description: '通过掘金内容接口（content_api article/query_list）读取当前登录用户的文章列表',
     loginRequired: 'required',
     scope: 'browser',
     parameters: z.object({
-      limit: z.number().optional().default(20).describe('获取文章数量上限'),
-      cursor: z.string().optional().describe('分页游标（可选；列表页不分页时无效果）'),
+      limit: z.number().optional().default(20).describe('单次获取文章数量上限（接口上限以掘金为准）'),
+      cursor: z.string().optional().describe('分页游标（上一页返回的 cursor；首页不传）'),
     }),
     examples: [
       { cmd: 'xbrowser juejin fetch-articles', description: '获取我的文章列表' },
       { cmd: 'xbrowser juejin fetch-articles --limit 50', description: '获取前50篇文章' },
+      { cmd: 'xbrowser juejin fetch-articles --cursor "20"', description: '按上一页返回的游标取下一页' },
     ],
     result: z.array(z.object({ title: z.string(), url: z.string(), views: z.string(), likes: z.string(), comments: z.string(), date: z.string() })),
     handler: async (params, ctx) => {
@@ -971,61 +905,60 @@ export default function (xcli: XCLIAPI): void {
       const cdpTips = buildCdpTips(ctx as unknown as Record<string, unknown>);
 
       try {
-        await page.goto(SELECTORS.LIST_URL, {
-          waitUntil: 'domcontentloaded',
-          timeout: 15000,
-        });
-        await page.waitForLoadState('domcontentloaded');
-        await randomPause(2100, 3900);
+        // 会话页落在 juejin.cn：cookie 种在 .juejin.cn，页面上下文里的 fetch 才带得上登录态。
+        // 首页偶发瞬时失败（超时 / 连接重置）时重开一次；仍然失败就把错误报出来。
+        let opened = false;
+        for (let attempt = 1; attempt <= 2 && !opened; attempt++) {
+          try {
+            await page.goto('https://juejin.cn/', { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.waitForLoadState('domcontentloaded');
+            opened = true;
+          } catch (error) {
+            if (attempt === 2) throw error;
+            const msg = error instanceof Error ? error.message : String(error);
+            if (!/timeout|timed out|ERR_(CONN|NAME|TIMED|ABORTED|RESET)|ECONN|navigation/i.test(msg)) throw error;
+            await randomPause(1500, 2500);
+          }
+        }
 
-        // 1) 只读探针：每个候选数命中数（已知卡片 → 通用链接），同时看页面状态
-        const probeSelectors = [...SELECTORS.KNOWN.map((k) => k.card), SELECTORS.GENERIC.link];
-        const probe = await page.evaluate(ARTICLE_LIST_PROBE, probeSelectors) as Awaited<ReturnType<typeof ARTICLE_LIST_PROBE>>;
+        const limit = Math.max(1, Math.min(Math.trunc(params.limit ?? 20), 100));
+        const reply = await page.evaluate<unknown, { url: string; cursor: string; limit: number }>(
+          QUERY_ARTICLES,
+          { url: ARTICLES_API_URL, cursor: params.cursor ?? '0', limit },
+        ) as { status: number; text: string; body: Record<string, unknown>; error?: string };
+        const request = `POST ${ARTICLES_API_URL} ${JSON.stringify(reply.body)}`;
 
-        if (probe.riskDialog) {
-          // ERR-20261205-002：掘金 × 云端出口 IP 会弹风控。不重试、不点击，交给人工。
-          return ok([], [
+        if (reply.error) {
+          return fail(`掘金内容接口请求失败：${reply.error}`, [...cdpTips, `已尝试 ${request}`]);
+        }
+
+        let payload: unknown = null;
+        try {
+          payload = JSON.parse(reply.text);
+        } catch {
+          payload = null;
+        }
+        const api = (payload && typeof payload === 'object' ? payload : {}) as { err_code?: unknown; err_msg?: unknown; err_no?: unknown; data?: unknown; cursor?: unknown };
+        const code = typeof api.err_code === 'number' ? api.err_code : typeof api.err_no === 'number' ? api.err_no : NaN;
+        if (reply.status < 200 || reply.status >= 300 || code !== 0 || !Array.isArray(api.data)) {
+          const message = typeof api.err_msg === 'string' && api.err_msg ? api.err_msg : '';
+          const detail = `HTTP ${reply.status}${Number.isFinite(code) ? `，err_code ${code}` : ''}${message ? `，${message}` : ''}`;
+          return fail(`掘金内容接口没有返回文章列表（${detail}）`, [
             ...cdpTips,
-            `掘金弹出了风控验证（页面 ${probe.url}）：请在 viewer 里手动完成验证后重新执行本命令`,
+            `已尝试 ${request}`,
+            `响应片段：${reply.text.slice(0, 200)}`,
+            ...(reply.status === 401 || reply.status === 403 ? ['登录态可能已失效：请重新执行 xbrowser juejin login'] : []),
           ]);
         }
 
-        // 2) 选结构：已知卡片（按顺序，第一个有命中的）→ 通用 /post/ 链接 → 明确的空结果
-        const knownIndex = probe.counts.findIndex((n, i) => i < SELECTORS.KNOWN.length && n > 0);
-        const genericCount = probe.counts[probe.counts.length - 1] || 0;
-        const tried = [
-          ...SELECTORS.KNOWN.map((k, i) => `${k.name}(${probe.counts[i] || 0})`),
-          `${SELECTORS.GENERIC.name}(${genericCount})`,
-        ].join('、');
-
-        let articles: ArticleRow[] = [];
-        let used = '';
-        if (knownIndex >= 0) {
-          const k = SELECTORS.KNOWN[knownIndex];
-          used = k.name;
-          articles = await page.evaluate(PARSE_KNOWN_CARDS, {
-            card: k.card, title: SELECTORS.TITLE_LINK, stats: { ...SELECTORS.STATS }, limit: params.limit,
-          }) as ArticleRow[];
-        } else if (genericCount > 0) {
-          used = SELECTORS.GENERIC.name;
-          articles = await page.evaluate(PARSE_GENERIC_LINKS, {
-            link: SELECTORS.GENERIC.link, card: SELECTORS.GENERIC.card, stats: { ...SELECTORS.STATS }, limit: params.limit,
-          }) as ArticleRow[];
-        }
-        articles = articles.map((row) => ({ ...row, url: row.url ? absoluteJuejinUrl(row.url) : '' }));
-
-        if (articles.length === 0) {
-          // 没有点错任何东西：把试过的选择器和页面状态报出来，由人确认当前结构
-          const state = probe.notFound ? '页面显示「页面不存在」' : probe.bodyChars < 50 ? '页面近乎空白（可能还在加载或被拦截）' : `正文 ${probe.bodyChars} 字`;
-          return ok([], [
-            ...cdpTips,
-            `未找到文章卡片：页面 ${probe.url}（${state}）；已尝试 ${tried}${used ? `，用 ${used} 解析出 0 行` : ''}。请在 viewer 里打开该页确认文章列表的当前地址与结构，再更新 SELECTORS`,
-          ]);
-        }
-
+        const articles = api.data.map(articleFromApi).filter((row): row is ArticleRow => row !== null && row.title !== '').slice(0, limit);
+        const nextCursor = api.cursor === undefined || api.cursor === null ? '' : String(api.cursor);
         return ok(articles, [
           ...cdpTips,
-          `获取 ${articles.length} 篇文章（结构：${used}）`,
+          `获取 ${articles.length} 篇文章（掘金内容接口）`,
+          ...(nextCursor && nextCursor !== '0' && nextCursor !== (params.cursor ?? '0') && articles.length > 0
+            ? [`下一页游标：${nextCursor}（--cursor "${nextCursor}"）`]
+            : []),
         ]);
       } catch (error) {
         return fail(error instanceof Error ? error.message : '未知错误', cdpTips);
