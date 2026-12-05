@@ -1337,7 +1337,7 @@ xbrowser smart-click --selector '.wrap input' --lazy-container '.wrap' # QQ 邮�
 xbrowser smart-click --selector '#agree' --frame captcha.example.com   # OOPIF；同源 iframe 自动穿透
 ```
 
-桥接通道等价命令：`POST /exec {"cmd":"smartClick"|"smartType"|"profile","args":{…}}`（server.mjs 加载 `dist/bridge-entry.js`，与主通道同源；每条内部命令逐条过守卫，做完自动切回原 tab）。失败响应带 `tried[]`（试过什么、被什么挡住）。实测校准：CF dash=react-dom 18.3.1（hook 权威），QQ 邮箱搜索框=React 16 懒加载受控。
+桥接通道等价命令：`POST /exec {"cmd":"smartClick"|"smartType"|"profile","args":{…}}`（server.mjs 加载 `dist/bridge-entry.js`，与主通道同源；server.mjs 的源码在仓库根 `bridge/`，随 npm 包打进 `dist/bridge/`，daemon 自启与 `serve` 都经 `resolveBridgeServerPath()` 找它——顺序 `XBROWSER_BRIDGE_SERVER` → 包内 `dist/bridge/` → 仓库 `bridge/` → 旧的 `<cwd>/.xcli/plugins/chrome-bridge/`；每条内部命令逐条过守卫，做完自动切回原 tab）。失败响应带 `tried[]`（试过什么、被什么挡住）。实测校准：CF dash=react-dom 18.3.1（hook 权威），QQ 邮箱搜索框=React 16 懒加载受控。
 
 P2 框架直调是可审计的合法兜底，规则引擎以 warn 记录（rule `framework-direct`），页面零事件流，站点行为埋点可发现。走了 P2 的结果带 `detail`（以 `no event flow (framework-direct)` 结尾）和一条 warn tip（`--json` 下进 `meta.warnings`），daemon 在 `daemon.log` 记一行 `[CDP-Guard audit] rule=framework-direct`。
 
@@ -1384,7 +1384,7 @@ P2 框架直调是可审计的合法兜底，规则引擎以 warn 记录（rule 
 
 **铁律（2026-10-22 用户定，重犯高发）：所有插件、所有通道的自动化输入必须经过 CDP Guard。**
 chrome-bridge 通道（HTTP 9347 `/exec` → 扩展 → chrome.debugger）同样过同一套
-规则引擎（`.xcli/plugins/chrome-bridge/guard.mjs`）：`cdp`/`evaluate` 命令展开成
+规则引擎（`bridge/guard.mjs`；npm 包里是 `dist/bridge/guard.mjs`，`.xcli/plugins/chrome-bridge/` 下只剩薄转发）：`cdp`/`evaluate` 命令展开成
 CDP 形态喂引擎；`click` 命令（2026-12-05 起，#445 第 1 条）不再转发给扩展——扩展那个执行器是
 content-script 的 `el.click()` 合成（isTrusted=false）——而是由 `server.mjs` 编排成受信任点击：
 `evaluate` 定位 + 检查（同源页内脚本）→ `trustedClick {x, y}`，两条内部命令逐条过
@@ -1623,7 +1623,7 @@ tab 在后台、窗口最小化或被完全遮挡时页面不可见（页面里 
 
 2026-12-05 在 npmjs.com 上踩到的三个坑（标了来源）：
 
-- **带常驻调试器加载时，Cloudflare 人机验证会卡住**（各做过一次的对照，因果是推断）：桥接任务 tab 一创建就常驻挂调试器，带它加载时「请稍候…」转了好几分钟都没过（Ray ID 一直在换、拿不到 `cf_clearance`）；拆掉调试器后用 tabs API 刷新，几秒内加载完。干净加载的做法：`cdp-detach`（tabId 显式传）→ `navigate` / `tab-reload`（tabs API，加载期间没有调试器）→ 页面加载完再发命令，扩展自动重新 attach。「自动重新 attach」只在测试的假 chrome 里验过，真浏览器要等 1.5.8 加载后复核。判断是否加载完看 `tabs` 命令返回的标题（不走调试器），**不要在验证页反复 attach**。
+- **带常驻调试器加载时，Cloudflare 人机验证会卡住**（各做过一次的对照，因果是推断）：桥接任务 tab 一创建就常驻挂调试器，带它加载时「请稍候…」转了好几分钟都没过（Ray ID 一直在换、拿不到 `cf_clearance`）；拆掉调试器后用 tabs API 刷新，几秒内加载完。干净加载的做法：`cdp-detach`（tabId 显式传）→ `navigate` / `tab-reload`（tabs API，加载期间没有调试器）→ 页面加载完再发命令，扩展自动重新 attach——这一步 2026-12-05 已在真实浏览器里验过（扩展 1.5.8：`cdp-detach` → `navigate` → `evaluate` 返回正常）。判断是否加载完看 `tabs` 命令返回的标题（不走调试器），**不要在验证页反复 attach**。
 - **开干净 tab 用 `Target.createTarget`**：经 `chrome.debugger` 发它可以开一个加载期不带调试器的 tab（之后用 `Target.getTargetInfo` 拿 targetId）。`Target.getTargets` / `Target.closeTarget` 在这条通道上报 `Not allowed`，关 tab 用 `Page.close`。
 - **密码确认页上调试命令全被拒**（实测，原因未查明）：npm 点「Use password」进到「Confirm Password to Continue」后，这个 tab 上的每条 `chrome.debugger` 命令都报 `Cannot access a chrome-extension:// URL of different extension`（`tabs` API 看到的 URL 仍是原页面）；`tab-reload` 后恢复。这种页面只能人工输入。另外 `trustedClick` 的坐标落在视口外（y > `innerHeight`）时什么都不点、也不报错——先 `scrollIntoView` 再取新 rect。
 

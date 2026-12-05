@@ -169,6 +169,10 @@ jobs:
           node dist/cli.js --version
           node dist/cli.js --help > /dev/null
           node -e "import('./dist/index.js').then(() => console.log('module import OK')).catch(e => { console.error(e); process.exit(1); })"
+          # chrome-bridge 服务随包分发（npm 用户没有仓库检出的 .xcli/plugins/）：产物里必须有、且语法可加载
+          test -f dist/bridge/server.mjs
+          test -f dist/bridge/guard.mjs
+          node --check dist/bridge/server.mjs
           echo "✅ smoke passed"
       # 溯源证据（GitHub Releases 挂附件）：测试完整输出 + 覆盖率摘要
       - name: Extract coverage summary
