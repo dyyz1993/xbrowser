@@ -28,7 +28,13 @@ export interface PluginLoaderOptions {
   globalDir?: string;
 }
 
-const DEFAULT_PLUGIN_DIRS = ['.xcli/plugins', '../.xcli/plugins'];
+/**
+ * The plugin roots below the working directory. `./.xcli/plugins` is this
+ * repository's own plugin directory (the site plugins' source lives there);
+ * `~/.xcli/plugins` and the parent directory's `.xcli/plugins` are no longer
+ * looked at — nothing is loaded from a `.xcli` directory outside the checkout.
+ */
+const DEFAULT_PLUGIN_DIRS = ['.xcli/plugins'];
 
 /**
  * Plugin loader for discovering and managing xbrowser plugins.
@@ -151,8 +157,7 @@ export class XBrowserPluginLoader {
     }
     const dirs = [
       resolve(cwd, '.xcli/plugins'),
-      resolve(cwd, '../.xcli/plugins'),
-      this.options.userDir || resolve(homedir(), '.xcli/plugins'),
+      ...(this.options.userDir ? [this.options.userDir] : []),
       globalDir,
     ];
     // Built-in packs ship inside the package; last, so anything the user
