@@ -1337,7 +1337,7 @@ xbrowser smart-click --selector '.wrap input' --lazy-container '.wrap' # QQ 邮�
 xbrowser smart-click --selector '#agree' --frame captcha.example.com   # OOPIF；同源 iframe 自动穿透
 ```
 
-桥接通道等价命令：`POST /exec {"cmd":"smartClick"|"smartType"|"profile","args":{…}}`（server.mjs 加载 `dist/bridge-entry.js`，与主通道同源；每条内部命令逐条过守卫，做完自动切回原 tab）。失败响应带 `tried[]`（试过什么、被什么挡住）。实测校准：CF dash=react-dom 18.3.1（hook 权威），QQ 邮箱搜索框=React 16 懒加载受控。
+桥接通道等价命令：`POST /exec {"cmd":"smartClick"|"smartType"|"profile","args":{…}}`（server.mjs 加载 `dist/bridge-entry.js`，与主通道同源；server.mjs 的源码在仓库根 `bridge/`，随 npm 包打进 `dist/bridge/`，daemon 自启与 `serve` 都经 `resolveBridgeServerPath()` 找它——顺序 `XBROWSER_BRIDGE_SERVER` → 包内 `dist/bridge/` → 仓库 `bridge/` → 旧的 `<cwd>/.xcli/plugins/chrome-bridge/`；每条内部命令逐条过守卫，做完自动切回原 tab）。失败响应带 `tried[]`（试过什么、被什么挡住）。实测校准：CF dash=react-dom 18.3.1（hook 权威），QQ 邮箱搜索框=React 16 懒加载受控。
 
 P2 框架直调是可审计的合法兜底，规则引擎以 warn 记录（rule `framework-direct`），页面零事件流，站点行为埋点可发现。走了 P2 的结果带 `detail`（以 `no event flow (framework-direct)` 结尾）和一条 warn tip（`--json` 下进 `meta.warnings`），daemon 在 `daemon.log` 记一行 `[CDP-Guard audit] rule=framework-direct`。
 
@@ -1384,7 +1384,7 @@ P2 框架直调是可审计的合法兜底，规则引擎以 warn 记录（rule 
 
 **铁律（2026-10-22 用户定，重犯高发）：所有插件、所有通道的自动化输入必须经过 CDP Guard。**
 chrome-bridge 通道（HTTP 9347 `/exec` → 扩展 → chrome.debugger）同样过同一套
-规则引擎（`.xcli/plugins/chrome-bridge/guard.mjs`）：`cdp`/`evaluate` 命令展开成
+规则引擎（`bridge/guard.mjs`；npm 包里是 `dist/bridge/guard.mjs`，`.xcli/plugins/chrome-bridge/` 下只剩薄转发）：`cdp`/`evaluate` 命令展开成
 CDP 形态喂引擎；`click` 命令（2026-12-05 起，#445 第 1 条）不再转发给扩展——扩展那个执行器是
 content-script 的 `el.click()` 合成（isTrusted=false）——而是由 `server.mjs` 编排成受信任点击：
 `evaluate` 定位 + 检查（同源页内脚本）→ `trustedClick {x, y}`，两条内部命令逐条过
