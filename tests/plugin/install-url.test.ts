@@ -6,7 +6,7 @@ import { tmpdir } from 'os';
 const TEST_DIR = resolve(tmpdir(), 'xbrowser-test-url');
 
 vi.mock('@dyyz1993/xcli-core', () => ({
-  downloadToFile: vi.fn().mockResolvedValue(undefined),
+  downloadToFile: vi.fn().mockResolvedValue({ bytes: 1, integrity: 'sha512-mock' }),
   extractTarGz: vi.fn(),
   flattenPackageRoot: vi.fn(),
   verifyPlugin: vi.fn(),
@@ -55,7 +55,7 @@ describe('install-sources/url', () => {
   });
 
   it('should install plugin from URL', async () => {
-    vi.mocked(downloadToFile).mockResolvedValueOnce(undefined);
+    vi.mocked(downloadToFile).mockResolvedValueOnce({ bytes: 1, integrity: 'sha512-mock' });
     setupExtractMockWithFiles();
     vi.mocked(verifyPlugin).mockReturnValueOnce({ valid: true, warnings: [] });
 
@@ -76,7 +76,7 @@ describe('install-sources/url', () => {
   });
 
   it('should call extractTarGz and flattenPackageRoot', async () => {
-    vi.mocked(downloadToFile).mockResolvedValueOnce(undefined);
+    vi.mocked(downloadToFile).mockResolvedValueOnce({ bytes: 1, integrity: 'sha512-mock' });
     setupExtractMockWithFiles();
     vi.mocked(verifyPlugin).mockReturnValueOnce({ valid: true, warnings: [] });
 
@@ -90,7 +90,7 @@ describe('install-sources/url', () => {
   });
 
   it('should throw when plugin verification fails', async () => {
-    vi.mocked(downloadToFile).mockResolvedValueOnce(undefined);
+    vi.mocked(downloadToFile).mockResolvedValueOnce({ bytes: 1, integrity: 'sha512-mock' });
     setupExtractMockWithFiles();
     vi.mocked(verifyPlugin).mockReturnValueOnce({
       valid: false,
@@ -107,7 +107,7 @@ describe('install-sources/url', () => {
     mkdirSync(targetDir, { recursive: true });
     writeFileSync(resolve(targetDir, 'old.txt'), 'old content');
 
-    vi.mocked(downloadToFile).mockResolvedValueOnce(undefined);
+    vi.mocked(downloadToFile).mockResolvedValueOnce({ bytes: 1, integrity: 'sha512-mock' });
     setupExtractMockWithFiles();
     vi.mocked(verifyPlugin).mockReturnValueOnce({ valid: true, warnings: [] });
 
@@ -121,7 +121,7 @@ describe('install-sources/url', () => {
   });
 
   it('should add _urlSource to package.json when not present', async () => {
-    vi.mocked(downloadToFile).mockResolvedValueOnce(undefined);
+    vi.mocked(downloadToFile).mockResolvedValueOnce({ bytes: 1, integrity: 'sha512-mock' });
     vi.mocked(extractTarGz).mockImplementation((_tarball: string, extractDir: string) => {
       mkdirSync(extractDir, { recursive: true });
       writeFileSync(resolve(extractDir, 'index.ts'), 'export default {}');
@@ -140,7 +140,7 @@ describe('install-sources/url', () => {
   });
 
   it('should not overwrite existing _urlSource', async () => {
-    vi.mocked(downloadToFile).mockResolvedValueOnce(undefined);
+    vi.mocked(downloadToFile).mockResolvedValueOnce({ bytes: 1, integrity: 'sha512-mock' });
     vi.mocked(extractTarGz).mockImplementation((_tarball: string, extractDir: string) => {
       mkdirSync(extractDir, { recursive: true });
       writeFileSync(resolve(extractDir, 'index.ts'), 'export default {}');
@@ -158,7 +158,7 @@ describe('install-sources/url', () => {
   });
 
   it('should include warnings from verifyPlugin', async () => {
-    vi.mocked(downloadToFile).mockResolvedValueOnce(undefined);
+    vi.mocked(downloadToFile).mockResolvedValueOnce({ bytes: 1, integrity: 'sha512-mock' });
     setupExtractMockWithFiles();
     vi.mocked(verifyPlugin).mockReturnValueOnce({
       valid: true,
@@ -175,7 +175,7 @@ describe('install-sources/url', () => {
   });
 
   it('should clean up temp directory in finally block', async () => {
-    vi.mocked(downloadToFile).mockResolvedValueOnce(undefined);
+    vi.mocked(downloadToFile).mockResolvedValueOnce({ bytes: 1, integrity: 'sha512-mock' });
     setupExtractMockWithFiles();
     vi.mocked(verifyPlugin).mockReturnValueOnce({
       valid: false,
@@ -194,7 +194,7 @@ describe('install-sources/url', () => {
   });
 
   it('should handle URL with no filename in path', async () => {
-    vi.mocked(downloadToFile).mockResolvedValueOnce(undefined);
+    vi.mocked(downloadToFile).mockResolvedValueOnce({ bytes: 1, integrity: 'sha512-mock' });
     setupExtractMockWithFiles();
     vi.mocked(verifyPlugin).mockReturnValueOnce({ valid: true, warnings: [] });
 
@@ -212,7 +212,7 @@ describe('install-sources/url', () => {
   });
 
   it('should set installedAt as ISO string', async () => {
-    vi.mocked(downloadToFile).mockResolvedValueOnce(undefined);
+    vi.mocked(downloadToFile).mockResolvedValueOnce({ bytes: 1, integrity: 'sha512-mock' });
     setupExtractMockWithFiles();
     vi.mocked(verifyPlugin).mockReturnValueOnce({ valid: true, warnings: [] });
 

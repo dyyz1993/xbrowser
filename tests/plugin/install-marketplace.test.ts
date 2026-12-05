@@ -18,6 +18,7 @@ vi.mock('@dyyz1993/xcli-core', () => ({
     const manifest = JSON.stringify([{ path: 'index.ts', content: Buffer.from('export default {}').toString('base64') }]);
     const gzipped = gzipSync(Buffer.from(manifest));
     writeFileSync(filePath, gzipped);
+    return { bytes: 1, integrity: 'sha512-mock' };
   }),
   extractTarGz: vi.fn(),
   flattenPackageRoot: vi.fn(),
@@ -59,6 +60,7 @@ function setupManifestDownloadWithFiles(files: Array<{ path: string; content: st
   vi.mocked(downloadToFile).mockImplementation(async (_url: string, filePath: string) => {
     const buffer = createManifestBuffer(files);
     writeFileSync(filePath, buffer);
+    return { bytes: buffer.length, integrity: 'sha512-mock' };
   });
 }
 

@@ -9,7 +9,7 @@ const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
 
 vi.mock('@dyyz1993/xcli-core', () => ({
-  downloadToFile: vi.fn().mockResolvedValue(undefined),
+  downloadToFile: vi.fn().mockResolvedValue({ bytes: 1, integrity: 'sha512-mock' }),
   extractTarGz: vi.fn(),
   flattenPackageRoot: vi.fn(),
   verifyPlugin: vi.fn(),
@@ -70,7 +70,7 @@ describe('install-sources/npm', () => {
         }),
       });
 
-      vi.mocked(downloadToFile).mockResolvedValueOnce(undefined);
+      vi.mocked(downloadToFile).mockResolvedValueOnce({ bytes: 1, integrity: 'sha512-mock' });
       setupExtractMockWithFiles();
 
       vi.mocked(verifyPlugin).mockReturnValueOnce({
@@ -142,7 +142,7 @@ describe('install-sources/npm', () => {
         }),
       });
 
-      vi.mocked(downloadToFile).mockResolvedValueOnce(undefined);
+      vi.mocked(downloadToFile).mockResolvedValueOnce({ bytes: 1, integrity: 'sha512-mock' });
       setupExtractMockWithFiles();
       vi.mocked(verifyPlugin).mockReturnValueOnce({
         valid: false,
@@ -168,7 +168,7 @@ describe('install-sources/npm', () => {
         }),
       });
 
-      vi.mocked(downloadToFile).mockResolvedValueOnce(undefined);
+      vi.mocked(downloadToFile).mockResolvedValueOnce({ bytes: 1, integrity: 'sha512-mock' });
 
       vi.mocked(extractTarGz).mockImplementation((_tarball: string, extractDir: string) => {
         mkdirSync(extractDir, { recursive: true });
