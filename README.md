@@ -535,9 +535,7 @@ claude mcp add xbrowser -- xbrowser mcp
 xbrowser 按以下顺序扫描插件目录：
 
 1. `./.xcli/plugins/` — 当前目录
-2. `../.xcli/plugins/` — 父目录
-3. `~/.xcli/plugins/` — 用户全局目录
-4. `~/.xbrowser/plugins/` — xbrowser 专属全局目录
+2. `~/.xbrowser/plugins/` — xbrowser 专属全局目录
 
 同名插件：本地优先于全局，后加载覆盖先加载。
 

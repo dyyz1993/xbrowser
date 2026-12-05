@@ -150,9 +150,7 @@ bin/cli.ts
 
 ```
 1. <cwd>/.xcli/plugins/       — project-local (highest priority)
-2. <cwd>/../.xcli/plugins/    — parent directory
-3. ~/.xcli/plugins/            — user home
-4. ~/.xbrowser/plugins/        — global xbrowser plugins
+2. ~/.xbrowser/plugins/        — global xbrowser plugins
 ```
 
 ### Loading Flow
