@@ -72,9 +72,11 @@ export async function handleStdinMode(stdinCommands: string[], argv?: string[]):
     // --cloud 优先于 --headed：两个都给时只有 cloud 生效
     ...(cloud ? { cloud: true } : headed ? { headed: true } : {}),
   });
-  // `--json` used to be ignored here: the run came out as text however it was asked for
-  if (outputModeFromArgv(argv) === 'json') {
-    printChainResultJsonLines(chainResult);
+  // `--json` used to be ignored here, then `--yaml` was: the run came out as
+  // text however it was asked for
+  const outputMode = outputModeFromArgv(argv);
+  if (outputMode !== 'text') {
+    printChainResultJsonLines(chainResult, outputMode);
   } else {
     printChainResult(chainResult);
   }
