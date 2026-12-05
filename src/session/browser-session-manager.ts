@@ -1,4 +1,4 @@
-import { SessionManager, FileSessionPersistence } from '@dyyz1993/xcli-core';
+import { SessionManager } from '@dyyz1993/xcli-core';
 import type { Page } from '../browser-shim.js';
 import {
   createSession as browserCreateSession,
@@ -20,15 +20,6 @@ export interface BrowserSessionInfo {
   cdpEndpoint?: string;
 }
 
-/** Session metadata stored on disk for cross-process recovery. */
-interface BrowserSessionDiskMeta {
-  id: string;
-  name: string;
-  url: string;
-  createdAt: string;
-  cdpEndpoint?: string;
-}
-
 function sessionToInfo(session: { id: string; name: string; page: Page; createdAt: string; cdpEndpoint?: string }): BrowserSessionInfo {
   return {
     id: session.id,
@@ -42,23 +33,21 @@ function sessionToInfo(session: { id: string; name: string; page: Page; createdA
 /**
  * Browser-specific session manager that extends core's SessionManager.
  *
- * Bridges the browser.ts functional API with the core SessionManager contract,
- * adding disk persistence and session recovery via findOrRestore.
+ * Bridges the browser.ts functional API with the core SessionManager contract.
+ *
+ * No core persistence adapter is registered, so nothing goes through
+ * xcli-core's `FileSessionPersistence`. `findOrRestore` recovers from the
+ * in-memory store, then browser.ts's in-memory sessions, then xbrowser's own
+ * disk meta (`~/.xbrowser/sessions`, re-attaching over CDP). xbrowser manages
+ * its session metadata itself and does not rely on xcli-core's default
+ * directory (`FileSessionPersistence` requires an explicit baseDir since
+ * core 0.20.0).
  *
  * Consumers can use either:
  * - Core API: createSession, destroySession, getSession, listSessions, findOrRestore
  * - Browser API: closeAll, destroy
  */
 export class BrowserSessionManager extends SessionManager<BrowserSessionInfo> {
-  constructor() {
-    super();
-    this.setPersistence(
-      new FileSessionPersistence<BrowserSessionDiskMeta>(
-        undefined, // uses default ~/.xcli/sessions — xbrowser overrides below
-      ),
-    );
-  }
-
   // ---------------------------------------------------------------------------
   // Core CRUD (overrides SessionManager)
   // ---------------------------------------------------------------------------
