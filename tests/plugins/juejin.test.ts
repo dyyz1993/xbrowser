@@ -617,7 +617,7 @@ describe('juejin plugin', () => {
       article_id: '7300000000000000001',
       article_info: { title: 'Post 2', view_count: 20, like_count: 1, comment_count: 0, ctime: 1706745600 },
     };
-    const API = 'https://content_api.juejin.cn/content_api/v1/article/query_list';
+    const API = 'https://api.juejin.cn/content_api/v1/article/query_list';
 
     /** page.evaluate as the plugin uses it: one fetch from the page, answered with an API-shaped payload */
     function apiPage(reply: { status?: number; payload?: unknown; text?: string; error?: string } = {}) {

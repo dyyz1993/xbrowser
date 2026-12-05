@@ -94,14 +94,14 @@ const TAGS_INPUT_SELECTOR =
 /**
  * 「我的文章」列表：走掘金内容接口，不抓页面（API-first，#532）。
  *
- * - `POST https://content_api.juejin.cn/content_api/v1/article/query_list`，JSON 体
+ * - `POST https://api.juejin.cn/content_api/v1/article/query_list`，JSON 体
  *   `{cursor, limit, sort_type: 2}`，返回 `{err_code, err_msg, data: [{article_id, article_info}], cursor}`。
  *   cookie `sessionid…` 种在 `.juejin.cn`，所以会话页先落在 `https://juejin.cn/`，再从页面上下文
  *   `fetch(…, {credentials: 'include'})` 跨子域带上登录态；page 上有 `user_id` cookie 时一并传，
  *   接口按它返回该用户的文章。
  * - 接口失败就是失败：`err_code !== 0` / HTTP 非 2xx / 网络异常都原样报出，不退回 DOM 猜测。
  */
-const ARTICLES_API_URL = 'https://content_api.juejin.cn/content_api/v1/article/query_list';
+const ARTICLES_API_URL = 'https://api.juejin.cn/content_api/v1/article/query_list';
 
 interface ArticleRow {
   title: string;
