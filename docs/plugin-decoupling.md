@@ -318,12 +318,13 @@ interface PluginAccessReport {
 |---|---|---|---|---|
 | 1 | `~/.xbrowser/plugins` | 符号链接 → 核心仓库 `.xcli/plugins`（2026-05-17 建） | 怎么拆：换成真目录后装哪些插件（清单要 owner 给） | 把链接改名留一个发版周期（如 `plugins.symlink.bak`），确认无影响再删 |
 | 2 | `~/.xbrowser/plugins/package.json`、`node_modules/` | 实际落在仓库的 `.xcli/plugins/` 里，靠 `.gitignore:32-33` 挡住不进 git（含 `@dyyz1993`、`cheerio`、`imapflow`、`jiti`、`ws`） | 留给 `.gitignore` 还是迁走 | 无独有内容，`npm install` 可重建 |
-| 3 | `~/.xbrowser/plugins.bak/` | 6 项：`1688`（指回仓库的链接，搬家后悬空）+ `doubao` / `seo` / `taobao` / `twitter` / `zhihu` 五个真目录（2026-05-07~13），与仓库现版本 `diff -rq` **无差异**（实测） | 处置：归档还是删 | 移到 `~/.xbrowser/archive/plugins.bak-<日期>/`，确认后删 |
+| 3 | `~/.xbrowser/plugins.bak/` | 6 项：`1688`（指向仓库目录的符号链接，搬家后悬空）+ `doubao` / `seo` / `taobao` / `twitter` / `zhihu` 五个真目录（文件最新到 2026-05-15）。它们是仓库当前版本**之前的旧拷贝**：2026-12-05 实测 `diff -rq` 与仓库对应目录各有 5–11 处差异，差异全是仓库后来改过的文件；bak 里独有的只有 `seo/node_modules` 和 `seo/package-lock.json`（安装产物）。也就是说这里面没有仓库没有的源码 | 处置：归档还是删 | 移到 `~/.xbrowser/archive/plugins.bak-<日期>/`，确认后删 |
 | 4 | `~/.xcli/`（212K） | `archives/`(3) `sessions/`(26) `storage/`(6) 是 4~6 月的测试数据；`config.json` 是另一个产品的配置（viewer host、Chromium 路径、daemon 端口 8054） | 整体归档还是只归档一部分 | 移到 `~/.xbrowser/archive/xcli-home-<日期>/`；**`config.json` 是别的产品的，归档前要确认那个产品还用不用** |
 | 5 | `~/.xcli/plugins/adsense/` | 2026-11-12 才出现的真插件（20K `index.ts`、带 `xbrowser.slug`、自带 `node_modules`），仓库零引用，**来历不明** | 是不是 owner 自己在别的项目里写的 | 确认前**不动**。是则迁到 owner 指定的目录再 `plugin install <路径>`；否则随 #4 归档 |
 
-另外两件不是清理、但也要 owner 点头的：
+另外三件不是清理、但也要 owner 点头的：
 
+- **mpage 本地那个没推送的提交**：`~/Project/study-node-ts/mpage` 本地 master 比 origin/master 多 1 个提交 `e3985ce`（2026-09-08，把 core 改到 0.19.1；npm 上的 0.19.1 就是当天从本机发的）。它是线上 0.19.1 的唯一源码，只存在于这台机器的磁盘上。X CLI 侧已经把它原样搬进 xcli（PR #4），mpage 这边推不推由 owner 定；建议推上去，只是 `git push`，不改代码。
 - **默认索引地址**：现在不设；什么时候定、定成哪个域名，是运营决定。
 - **旧市场的 44 个插件要不要 patch +1 重发一次**（让它们不再依赖已删除的 `fixSharedDeps` 回退）。不发的话这些条目只能装、重装会坏；发的话是冻结前最后一次用旧上架链路。推荐发一次，之后旧市场不再动。
 
@@ -375,7 +376,7 @@ interface PluginAccessReport {
 | 20 | CI 只有 `ci.yml:34,37` 与 `release.yml:384-391` 触及插件 | 代码实锤 | `git grep` |
 | 21 | `lint:architecture` 禁止 `src/` 下出现 `.mjs/.cjs/.js`——桥接运行时不能放 `src/bridge/`，要放仓库根 `bridge/` | 代码实锤 | `check-architecture.mjs:30,62-68` |
 | 22 | 本机 `~/.xbrowser/plugins` → 仓库软链；`package.json` / `node_modules` 落在仓库内 | 实测 | `ls -la ~/.xbrowser/` |
-| 23 | `plugins.bak` 五个真目录与仓库对应目录无差异 | 实测 | `diff -rq` |
+| 23 | `plugins.bak` 五个真目录是仓库当前版本之前的旧拷贝（各有 5–11 处差异，全是仓库后来改过的文件；bak 独有的只有 `seo/node_modules`、`seo/package-lock.json`） | 实测（2026-12-05 复测；旧稿的「无差异」是更早时点的结果） | `diff -rq` |
 | 24 | `~/.xcli/` 212K；`plugins/adsense` 2026-11-12 出现，仓库零引用 | 实测 | `du -sh`、`git grep adsense` |
 | 25 | 发现层一份实现三个入口，来源不可达进 `errors[]` | 代码实锤 | `src/plugin/discovery.ts` |
 | 26 | 依赖 `@dyyz1993/xcli-core ^0.19.1`；npm 上最新 0.19.1，`repository` 指向 mpage | 实测 | `package.json:98`；`npm view` |
