@@ -23,15 +23,28 @@ vi.mock('../../../src/cdp-driver/launcher.js', () => ({ findChrome: spies.findCh
 import {
   SKIP_REASON,
   canRunLocalChromeOnly,
+  canRunLocalOrContainer,
   canRunRealBrowser,
+  containerCdpEndpoint,
+  hasContainerTarget,
   localChromeOnlyDescribe,
   localChromePath,
+  localOrContainerDescribe,
   optInLocalChromeOnlyDescribe,
+  optInLocalOrContainerDescribe,
   optInRealBrowserDescribe,
   realBrowserDescribe,
+  realBrowserTarget,
+  selfLaunchTarget,
+  sessionLaunchOptions,
 } from './cloud-or-chrome.js';
 
-const ENV_KEYS = ['XBROWSER_CLOUD', 'XBROWSER_CHROMIUM_PATH', 'XBROWSER_RUN_REAL_E2E'] as const;
+const ENV_KEYS = [
+  'XBROWSER_CLOUD',
+  'XBROWSER_CHROMIUM_PATH',
+  'XBROWSER_RUN_REAL_E2E',
+  'XBROWSER_TEST_CHROME_CDP',
+] as const;
 /** A path that exists (this file) and one that does not */
 const EXISTS = fileURLToPath(import.meta.url);
 const MISSING = `${EXISTS}.missing`;
@@ -171,4 +184,145 @@ it('optInLocalChromeOnlyDescribe: needs the opt-in and a local Chrome, and no cl
   optInLocalChromeOnlyDescribe()('suite', noop);                 // no Chrome: skipped
   expect(spies.describe).toHaveBeenCalledOnce();
   expect(spies.describeSkip).toHaveBeenCalledTimes(2);
+});
+
+// ── Third target: a self-hosted Chrome container over CDP (issue #535) ──────────────────────────
+
+it('containerCdpEndpoint: undefined when unset or blank', () => {
+  expect(containerCdpEndpoint()).toBeUndefined();
+  process.env.XBROWSER_TEST_CHROME_CDP = '   ';
+  expect(containerCdpEndpoint()).toBeUndefined();
+});
+
+it('containerCdpEndpoint: a bare host:port gets http:// (a URL parser would read the host as the scheme)', () => {
+  process.env.XBROWSER_TEST_CHROME_CDP = ' 192.168.0.29:9222 ';
+  expect(containerCdpEndpoint()).toBe('http://192.168.0.29:9222');
+});
+
+it('containerCdpEndpoint: ws:// and wss:// pass through unchanged', () => {
+  process.env.XBROWSER_TEST_CHROME_CDP = 'ws://192.168.0.29:9222/devtools/browser/abc';
+  expect(containerCdpEndpoint()).toBe('ws://192.168.0.29:9222/devtools/browser/abc');
+  process.env.XBROWSER_TEST_CHROME_CDP = 'wss://chrome.example.com/session';
+  expect(containerCdpEndpoint()).toBe('wss://chrome.example.com/session');
+});
+
+it('containerCdpEndpoint: http:// and https:// endpoints are kept, query included', () => {
+  process.env.XBROWSER_TEST_CHROME_CDP = 'http://chrome.internal:3000?key=cdp_1';
+  expect(containerCdpEndpoint()).toBe('http://chrome.internal:3000?key=cdp_1');
+});
+
+it('realBrowserTarget: truth table over the three targets', () => {
+  const chrome = (): void => { spies.findChrome.mockReturnValue(FOUND); };
+  const noChrome = (): void => { spies.findChrome.mockReturnValue(null); };
+  expect(realBrowserTarget()).toBeUndefined();                                  // nothing
+  chrome();
+  expect(realBrowserTarget()).toBe('local');                                    // local Chrome
+  process.env.XBROWSER_CLOUD = '1';
+  expect(realBrowserTarget()).toBe('cloud');                                    // cloud beats local
+  noChrome();
+  expect(realBrowserTarget()).toBe('cloud');
+  process.env.XBROWSER_TEST_CHROME_CDP = '10.0.0.5:9222';
+  expect(realBrowserTarget()).toBe('container');                                // container beats both
+  chrome();
+  expect(realBrowserTarget()).toBe('container');
+  delete process.env.XBROWSER_CLOUD;
+  expect(realBrowserTarget()).toBe('container');
+  noChrome();
+  expect(realBrowserTarget()).toBe('container');                                // container alone is enough
+});
+
+it('canRunRealBrowser: true with only the container endpoint', () => {
+  process.env.XBROWSER_TEST_CHROME_CDP = '10.0.0.5:9222';
+  expect(canRunRealBrowser()).toBe(true);
+  realBrowserDescribe()('suite', noop);
+  expect(spies.describe).toHaveBeenCalledOnce();
+});
+
+it('canRunLocalOrContainer: true with the container endpoint and no Chrome here', () => {
+  process.env.XBROWSER_TEST_CHROME_CDP = '10.0.0.5:9222';
+  expect(canRunLocalOrContainer()).toBe(true);
+});
+
+it('canRunLocalOrContainer: container wins over a cloud run — the cloud-only restriction does not apply to it', () => {
+  process.env.XBROWSER_CLOUD = '1';
+  expect(canRunLocalOrContainer()).toBe(false);
+  process.env.XBROWSER_TEST_CHROME_CDP = '10.0.0.5:9222';
+  expect(canRunLocalOrContainer()).toBe(true);
+});
+
+it('canRunLocalChromeOnly: still exported, same answer as canRunLocalOrContainer', () => {
+  process.env.XBROWSER_TEST_CHROME_CDP = '10.0.0.5:9222';
+  expect(canRunLocalChromeOnly()).toBe(canRunLocalOrContainer());
+  process.env.XBROWSER_CLOUD = '1';
+  expect(canRunLocalChromeOnly()).toBe(canRunLocalOrContainer());
+});
+
+it('localOrContainerDescribe: runs with the container endpoint alone', () => {
+  process.env.XBROWSER_TEST_CHROME_CDP = '10.0.0.5:9222';
+  localOrContainerDescribe()('suite', noop);
+  expect(spies.describe).toHaveBeenCalledOnce();
+  expect(spies.describeSkip).not.toHaveBeenCalled();
+});
+
+it('localOrContainerDescribe: skipped on a cloud-only run, even with a local Chrome', () => {
+  spies.findChrome.mockReturnValue(FOUND);
+  process.env.XBROWSER_CLOUD = '1';
+  localOrContainerDescribe()('suite', noop);
+  expect(spies.describe).not.toHaveBeenCalled();
+  expect(spies.describeSkip).toHaveBeenCalledWith(`suite — skipped: ${SKIP_REASON.localChromeOnly}`, noop);
+});
+
+it('localOrContainerDescribe: skipped with nothing to run on', () => {
+  localOrContainerDescribe()('suite', noop);
+  expect(spies.describeSkip).toHaveBeenCalledOnce();
+});
+
+it('optInLocalOrContainerDescribe: needs the opt-in; the container endpoint is enough otherwise', () => {
+  process.env.XBROWSER_TEST_CHROME_CDP = '10.0.0.5:9222';
+  optInLocalOrContainerDescribe()('suite', noop);                 // not opted in: skipped
+  expect(spies.describe).not.toHaveBeenCalled();
+  process.env.XBROWSER_RUN_REAL_E2E = '1';
+  optInLocalOrContainerDescribe()('suite', noop);                 // opted in + container: runs
+  expect(spies.describe).toHaveBeenCalledOnce();
+});
+
+it('localChromeOnlyDescribe / optInLocalChromeOnlyDescribe: old names, same gates', () => {
+  expect(localChromeOnlyDescribe).toBe(localOrContainerDescribe);
+  expect(optInLocalChromeOnlyDescribe).toBe(optInLocalOrContainerDescribe);
+});
+
+it('selfLaunchTarget: the container endpoint to attach to', () => {
+  spies.findChrome.mockReturnValue(FOUND);                        // a local Chrome must not win
+  process.env.XBROWSER_TEST_CHROME_CDP = '192.168.0.29:9222';
+  expect(selfLaunchTarget()).toEqual({ kind: 'container', cdpEndpoint: 'http://192.168.0.29:9222' });
+});
+
+it('selfLaunchTarget: the local executable when there is no container', () => {
+  spies.findChrome.mockReturnValue(FOUND);
+  expect(selfLaunchTarget()).toEqual({ kind: 'local', executablePath: FOUND });
+});
+
+it('selfLaunchTarget: never a local launch during a cloud-only run, nor with nothing to launch', () => {
+  spies.findChrome.mockReturnValue(FOUND);
+  process.env.XBROWSER_CLOUD = '1';
+  expect(selfLaunchTarget()).toBeUndefined();
+  delete process.env.XBROWSER_CLOUD;
+  spies.findChrome.mockReturnValue(null);
+  expect(selfLaunchTarget()).toBeUndefined();
+});
+
+it('hasContainerTarget', () => {
+  expect(hasContainerTarget()).toBe(false);
+  process.env.XBROWSER_TEST_CHROME_CDP = 'ws://x:1/y';
+  expect(hasContainerTarget()).toBe(true);
+});
+
+it('sessionLaunchOptions: attach to the container, otherwise pass the options through', () => {
+  expect(sessionLaunchOptions({ headless: true })).toEqual({ headless: true });
+  spies.findChrome.mockReturnValue(FOUND);
+  expect(sessionLaunchOptions({ headless: true })).toEqual({ headless: true });
+  process.env.XBROWSER_CLOUD = '1';
+  expect(sessionLaunchOptions({ headless: true })).toEqual({ headless: true });   // the product reads XBROWSER_CLOUD itself
+  process.env.XBROWSER_TEST_CHROME_CDP = '192.168.0.29:9222';
+  expect(sessionLaunchOptions({ headless: true })).toEqual({ cdpEndpoint: 'http://192.168.0.29:9222' });
 });

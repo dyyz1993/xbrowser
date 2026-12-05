@@ -15,12 +15,13 @@ vi.mock('../../src/daemon/daemon.js', () => ({
   getDaemonProcessStatus: vi.fn(),
 }));
 
-import { localChromePath, optInLocalChromeOnlyDescribe } from './helpers/cloud-or-chrome.js';
+import { optInLocalOrContainerDescribe, selfLaunchTarget } from './helpers/cloud-or-chrome.js';
 
-// Opt-in (XBROWSER_RUN_REAL_E2E=1) and local Chrome only: the viewer page runs in a second context
-// of the session's own browser and talks to this process over ws://127.0.0.1 — unreachable from
-// a browser on 极云浏览器.
-const describeE2E = optInLocalChromeOnlyDescribe();
+// Opt-in (XBROWSER_RUN_REAL_E2E=1). The viewer page runs in a second context of the session's own
+// browser and talks to this process over ws://127.0.0.1 — unreachable from a browser on 极云浏览器.
+// Targets: local Chrome, or a self-hosted Chrome container that shares this machine's loopback
+// (XBROWSER_TEST_CHROME_CDP, docs/e2e-self-hosted-chrome.md).
+const describeE2E = optInLocalOrContainerDescribe();
 
 import {
   closeSessionByName,
@@ -281,10 +282,12 @@ describeE2E('E2E: viewer browser workspace toolbar, tabs and handoff', () => {
     fs.writeFileSync(path.join(outputDir, 'alpha.html'), ALPHA_HTML);
     fs.writeFileSync(path.join(outputDir, 'beta.html'), BETA_HTML);
 
-    session = await createSession(sessionName, `${baseUrl}/alpha.html`, {
-      executablePath: localChromePath(),
-      headless: true,
-    });
+    // local Chrome is started here; a self-hosted Chrome container (XBROWSER_TEST_CHROME_CDP) is attached to
+    const launch = selfLaunchTarget();
+    const browserTarget = (): Parameters<typeof createSession>[2] => (launch?.kind === 'container'
+      ? { cdpEndpoint: launch.cdpEndpoint }
+      : { executablePath: launch?.executablePath, headless: true });
+    session = await createSession(sessionName, `${baseUrl}/alpha.html`, browserTarget());
 
     server = new WSServer({ port: 0 });
     server.registerSession(sessionName, session.page);

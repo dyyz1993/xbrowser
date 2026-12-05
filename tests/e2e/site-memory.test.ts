@@ -8,7 +8,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import type { MemoryRun } from '../../src/site-memory/types.js';
 import { currentDaemonPort } from '../../src/daemon/registry.js';
-import { isCloudRun, realBrowserDescribe } from './helpers/cloud-or-chrome.js';
+import { SKIP_REASON, hasContainerTarget, isCloudRun, realBrowserDescribe } from './helpers/cloud-or-chrome.js';
 import { testHost } from './helpers/fixture-server.js';
 import { createSiteMemoryTeardown } from './helpers/site-memory-teardown.js';
 
@@ -78,10 +78,14 @@ function queryStats(env: NodeJS.ProcessEnv, origin: string): Promise<unknown> {
   });
 }
 
-// 本机 Chrome，或 XBROWSER_CLOUD=1 时的极云浏览器（helpers/cloud-or-chrome.ts）；另外要有 npm run build 的 dist
-const maybeDescribe = existsSync(cli)
-  ? realBrowserDescribe()
-  : (name: string, fn: () => void) => describe.skip(`${name} — skipped: requires npm run build (dist/cli.js)`, fn);
+// 本机 Chrome，或 XBROWSER_CLOUD=1 时的极云浏览器（helpers/cloud-or-chrome.ts）；另外要有 npm run build 的 dist。
+// 自建 Chrome 容器（XBROWSER_TEST_CHROME_CDP）不适用于本文件：这里的会话由 CLI 自己拉起的 daemon 建，
+// 测试没有可以传入 cdpEndpoint 的入口。
+const maybeDescribe = !existsSync(cli)
+  ? (name: string, fn: () => void) => describe.skip(`${name} — skipped: requires npm run build (dist/cli.js)`, fn)
+  : hasContainerTarget()
+    ? (name: string, fn: () => void) => describe.skip(`${name} — skipped: ${SKIP_REASON.notForContainer}`, fn)
+    : realBrowserDescribe();
 const maybeIt = isAskedFor() ? it : it.skip;
 
 maybeDescribe('site-memory e2e（opt-in：XBROWSER_SITE_MEMORY_E2E=1 或 XBROWSER_CLOUD=1）', () => {

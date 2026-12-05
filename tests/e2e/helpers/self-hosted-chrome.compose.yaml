@@ -1,0 +1,39 @@
+# A Chrome/Chromium container as the browser of the real-browser e2e files that need launch flags
+# the 极云浏览器 session API cannot take (--site-per-process, --isolate-origins).
+#
+#   docker compose -f tests/e2e/helpers/self-hosted-chrome.compose.yaml up -d
+#   XBROWSER_TEST_CHROME_CDP=127.0.0.1:9222 …
+#   docker compose -f tests/e2e/helpers/self-hosted-chrome.compose.yaml down -v
+#
+# Start it on the machine that runs the tests, and only on Linux: `network_mode: host` is what lets
+# the browser reach the fixture servers the files start on this machine's loopback (localhost,
+# 127.0.0.1, *.localhost). macOS/Windows Docker Desktop cannot share the host's loopback — there,
+# run the container on a Linux box and use the browser-only files, or use local Chrome.
+#
+# The --isolate-origins list is the OOPIF file's fixture origins (frame-oopif-cli-smoke.test.ts);
+# its ports are fixed by XBROWSER_TEST_CHROME_OOPIF_PORTS (default 18766,18767). Change both together.
+# The repository is bind-mounted at the same path so that a file:// fixture opened by a test exists
+# in the container too (viewer-image-regions).
+#
+# docs/e2e-self-hosted-chrome.md
+services:
+  chrome:
+    image: zenika/alpine-chrome:with-puppeteer
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      # remote-debugging-address=0.0.0.0 is not needed with host networking, kept for portability
+      CHROMIUM_FLAGS: >-
+        --no-sandbox
+        --disable-gpu
+        --headless
+        --remote-debugging-port=9222
+        --remote-allow-origins=*
+        --site-per-process
+        --enable-features=IsolateOrigins,site-per-process
+        --isolate-origins=http://localhost:18766,http://127.0.0.1:18766,http://c.localhost:18767,http://d.localhost:18767
+    volumes:
+      - .:/repo:ro
+
+volumes:
+  chrome-profile: {}

@@ -14,6 +14,14 @@ on:
           costs one credit a minute per cloud session.
         type: boolean
         default: false
+      e2e_chrome_container:
+        description: >-
+          Also run the files that need launch flags 极云浏览器 cannot take (frame-oopif-cli-smoke,
+          viewer-workspace, viewer-image-regions, agent-loop) against a self-hosted Chrome container
+          started by this job. Needs a Linux runner labelled [self-hosted, nas] with Docker; no
+          secrets. docs/e2e-self-hosted-chrome.md
+        type: boolean
+        default: false
 
 concurrency:
   group: e2e-${{ github.ref }}
@@ -96,3 +104,52 @@ jobs:
       - name: Remove the key file
         if: always()
         run: rm -f "${{ runner.temp }}/xbrowser-cloud-key.md"
+
+  # The local-only real-browser files against a self-hosted Chrome container — manual only, off by
+  # default, no secrets. The container is started by this job with the flags the cloud session API
+  # cannot take; the files attach to it over CDP (XBROWSER_TEST_CHROME_CDP) instead of launching a
+  # browser. Needs a LINUX runner labelled [self-hosted, nas] with Docker: the container uses host
+  # networking so the browser reaches the fixture servers on the runner's loopback.
+  # docs/e2e-self-hosted-chrome.md
+  e2e-chrome-container:
+    if: github.event_name == 'workflow_dispatch' && inputs.e2e_chrome_container == true
+    runs-on: [self-hosted, nas]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+
+      - name: Start the Chrome container (--site-per-process, --isolate-origins) and wait for CDP
+        run: |
+          docker compose -f tests/e2e/helpers/self-hosted-chrome.compose.yaml up -d
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:9222/json/version > /dev/null; then echo "CDP ready"; exit 0; fi
+            sleep 2
+          done
+          echo "CDP not ready after 120s" >&2
+          docker compose -f tests/e2e/helpers/self-hosted-chrome.compose.yaml logs --tail 100
+          exit 1
+
+      # One file at a time (they share the default session) and with opt-in on: viewer-workspace and
+      # viewer-image-regions are opt-in files. Nothing here starts a browser on the runner: with
+      # XBROWSER_TEST_CHROME_CDP set, the gate sends these files to the container.
+      - name: Run the local-only files against the container
+        env:
+          XBROWSER_TEST_CHROME_CDP: 127.0.0.1:9222
+          XBROWSER_TEST_CHROME_OOPIF_PORTS: '18766,18767'
+          XBROWSER_RUN_REAL_E2E: '1'
+          XBROWSER_CHROMIUM_PATH: ''
+        run: |
+          for f in             tests/e2e/frame-oopif-cli-smoke.test.ts             tests/e2e/viewer-workspace.test.ts             tests/e2e/viewer-image-regions.test.ts             tests/e2e/agent-loop.test.ts; do
+            echo "=== $f"
+            npx vitest run --config vitest.e2e.config.ts "$f"
+          done
+
+      - name: Stop the Chrome container
+        if: always()
+        run: docker compose -f tests/e2e/helpers/self-hosted-chrome.compose.yaml down -v

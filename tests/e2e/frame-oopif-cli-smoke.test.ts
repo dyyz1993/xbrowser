@@ -19,7 +19,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchChrome, type BrowserProcess } from '../../src/cdp-driver/launcher.js';
 import { killAllDaemonProcesses } from '../../src/daemon/daemon.js';
-import { isCloudRun, localChromePath } from './helpers/cloud-or-chrome.js';
+import { isCloudRun, selfLaunchTarget } from './helpers/cloud-or-chrome.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CLI = join(__dirname, '../../dist/cli.js');
@@ -55,11 +55,28 @@ ${nested}
 </body></html>`;
 }
 
-function startServer(handler: (req: IncomingMessage, res: ServerResponse) => void): Promise<{ server: Server; port: number }> {
+/**
+ * @param port 0 = any free port. A self-hosted Chrome container is started ONCE with
+ * `--isolate-origins=<these origins>`, so its ports have to be known before the run:
+ * XBROWSER_TEST_CHROME_OOPIF_PORTS (default 18766,18767) — docs/e2e-self-hosted-chrome.md.
+ */
+function startServer(
+  handler: (req: IncomingMessage, res: ServerResponse) => void,
+  port = 0,
+): Promise<{ server: Server; port: number }> {
   return new Promise((resolve) => {
     const server = createServer(handler);
-    server.listen(0, '0.0.0.0', () => resolve({ server, port: (server.address() as { port: number }).port }));
+    server.listen(port, '0.0.0.0', () => resolve({ server, port: (server.address() as { port: number }).port }));
   });
+}
+
+/** Fixed fixture ports for the container target: `[A's port, D's port]` */
+function containerFixturePorts(): [number, number] {
+  const raw = (process.env.XBROWSER_TEST_CHROME_OOPIF_PORTS ?? '18766,18767').split(',').map((v) => Number(v.trim()));
+  if (raw.length !== 2 || raw.some((n) => !Number.isInteger(n) || n <= 0 || n > 65535)) {
+    throw new Error('XBROWSER_TEST_CHROME_OOPIF_PORTS must be "<port>,<port>" (e.g. 18766,18767)');
+  }
+  return [raw[0]!, raw[1]!];
 }
 
 /** 跑真 CLI 二进制；--json 输出走 stdout（daemon 日志走 stderr），取末尾 JSON 对象解析 */
@@ -124,11 +141,16 @@ const CLI_READY = existsSync(CLI);
 // （frame-oopif-acceptance，7/7）承担，本文件补的是"真 CLI 二进制"一层。
 const CI = Boolean(process.env.CI);
 
-// Local Chrome only: it launches Chromium itself with --isolate-origins / site-per-process, flags
-// the session API does not take, so there is no 极云浏览器 form of this file — and a cloud run
-// (XBROWSER_CLOUD=1) must not start a browser here.
-const localChrome = localChromePath() ?? findCIPackagedChromium();
-describe.skipIf(!CLI_READY || CI || isCloudRun() || !localChrome)('OOPIF --frame CLI 冒烟（dist/cli.js 端到端）', { timeout: 420_000, hookTimeout: 120_000 } as never, () => {
+// Needs Chromium started with --isolate-origins / site-per-process, flags the 极云浏览器 session
+// API does not take, so there is no cloud form of this file — and a cloud run (XBROWSER_CLOUD=1)
+// must not start a browser here. Two targets (helpers/cloud-or-chrome.ts): a self-hosted Chrome
+// container that already has those flags (XBROWSER_TEST_CHROME_CDP), or a Chrome started here.
+const target = selfLaunchTarget()
+  ?? (findCIPackagedChromium() && !isCloudRun() ? { kind: 'local' as const, executablePath: findCIPackagedChromium()! } : undefined);
+// The CI skip (slow-runner input flakiness, see above) is for a browser started on the runner; the
+// container target is what the container job exists for.
+const skipForCI = CI && target?.kind !== 'container';
+describe.skipIf(!CLI_READY || skipForCI || !target)('OOPIF --frame CLI 冒烟（dist/cli.js 端到端）', { timeout: 420_000, hookTimeout: 120_000 } as never, () => {
   let p1 = 0;
   let p2 = 0;
   let server1: Server;
@@ -149,17 +171,18 @@ describe.skipIf(!CLI_READY || CI || isCloudRun() || !localChrome)('OOPIF --frame
       await new Promise((r) => setTimeout(r, 800));
     }
 
+    const fixed = target?.kind === 'container' ? containerFixturePorts() : undefined;
     const s2 = await startServer((req, res) => {
       const host = (req.headers.host || '').split(':')[0];
       if (host === 'c.localhost') res.end(sliderPage(`http://d.localhost:${s2.port}/d`));
       else res.end(sliderPage(null));
-    });
+    }, fixed?.[1]);
     server2 = s2.server; p2 = s2.port;
     const s1 = await startServer((req, res) => {
       const host = (req.headers.host || '').split(':')[0];
       if (host === 'localhost') res.end(`<!doctype html><html><body style="margin:0"><iframe src="http://127.0.0.1:${p1}/b" style="position:absolute;left:0;top:60px;width:820px;height:1200px"></iframe></body></html>`);
       else res.end(sliderPage(`http://c.localhost:${p2}/c`));
-    });
+    }, fixed?.[0]);
     server1 = s1.server; p1 = s1.port;
     A_URL = `http://localhost:${p1}/a`;
     FRAME_D = `d.localhost:${p2}`;
@@ -168,8 +191,13 @@ describe.skipIf(!CLI_READY || CI || isCloudRun() || !localChrome)('OOPIF --frame
       `http://localhost:${p1}`, `http://127.0.0.1:${p1}`,
       `http://c.localhost:${p2}`, `http://d.localhost:${p2}`,
     ].join(',');
+    if (target?.kind === 'container') {
+      // The container was started once with the flags below (its compose file carries the same
+      // --isolate-origins list built from XBROWSER_TEST_CHROME_OOPIF_PORTS): attach, do not launch.
+      CDP = target.cdpEndpoint;
+    } else {
     const r = await launchChrome({
-      executablePath: findCIPackagedChromium() ?? localChromePath(),
+      executablePath: target?.kind === 'local' ? target.executablePath : findCIPackagedChromium(),
       headless: true,
       args: [
         '--no-sandbox',
@@ -181,6 +209,7 @@ describe.skipIf(!CLI_READY || CI || isCloudRun() || !localChrome)('OOPIF --frame
     });
     chrome = r;
     CDP = `http://127.0.0.1:${r.port}`;
+    }
   }, 120_000);
 
   afterAll(async () => {
