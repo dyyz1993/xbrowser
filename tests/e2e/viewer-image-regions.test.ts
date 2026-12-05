@@ -16,11 +16,13 @@ vi.mock('../../src/daemon/daemon.js', () => ({
   getDaemonProcessStatus: vi.fn(),
 }));
 
-import { localChromePath, optInLocalChromeOnlyDescribe } from './helpers/cloud-or-chrome.js';
+import { optInLocalOrContainerDescribe, selfLaunchTarget } from './helpers/cloud-or-chrome.js';
 
-// Opt-in (XBROWSER_RUN_REAL_E2E=1) and local Chrome only: the session opens a file:// page, which
-// exists only on this machine's disk — a browser on 极云浏览器 cannot see it.
-const describeE2E = optInLocalChromeOnlyDescribe();
+// Opt-in (XBROWSER_RUN_REAL_E2E=1). The session opens a file:// page, which exists only on this
+// machine's disk — a browser on 极云浏览器 cannot see it. Targets: local Chrome, or a self-hosted
+// Chrome container that shares this machine's loopback AND filesystem (XBROWSER_TEST_CHROME_CDP,
+// docs/e2e-self-hosted-chrome.md).
+const describeE2E = optInLocalOrContainerDescribe();
 
 import {
   closeSessionByName,
@@ -332,10 +334,12 @@ describeE2E('E2E: viewer image and QR regions', () => {
     await writeQrPng(path.join(outputDir, 'wide.png'), 'wide-shape');
     await writeQrPng(path.join(outputDir, 'offscreen.png'), 'should-not-capture');
 
-    const session = await createSession(sessionName, `file://${path.join(outputDir, 'fixture.html')}`, {
-      executablePath: localChromePath(),
-      headless: true,
-    });
+    // local Chrome is started here; a self-hosted Chrome container (XBROWSER_TEST_CHROME_CDP) is attached to
+    const launch = selfLaunchTarget();
+    const session = await createSession(sessionName, `file://${path.join(outputDir, 'fixture.html')}`,
+      launch?.kind === 'container'
+        ? { cdpEndpoint: launch.cdpEndpoint }
+        : { executablePath: launch?.executablePath, headless: true });
     page = session.page;
     server = new WSServer({ port: 0 });
     server.registerSession(sessionName, page);

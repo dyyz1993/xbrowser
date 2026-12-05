@@ -19,7 +19,7 @@ import {
   resetForTesting,
 } from '../../src/index.js';
 import type { AgentObservation, AgentTarget } from '../../src/runtime/types.js';
-import { optInRealBrowserDescribe } from './helpers/cloud-or-chrome.js';
+import { optInRealBrowserDescribe, sessionLaunchOptions } from './helpers/cloud-or-chrome.js';
 import { htmlDataUrl } from './helpers/fixture-server.js';
 
 // Opt-in (XBROWSER_RUN_REAL_E2E=1); then on a Chrome on this machine, or on 极云浏览器 with
@@ -63,7 +63,8 @@ function targetBy(observation: AgentObservation, predicate: (target: AgentTarget
 describeE2E('E2E: default-session agent loop', () => {
   beforeAll(async () => {
     await closeSessionByName('default').catch(() => false);
-    const session = await createSession('default', undefined, { headless: true });
+    // local Chrome / 极云浏览器 (headless), or an attach to a self-hosted Chrome container (XBROWSER_TEST_CHROME_CDP)
+    const session = await createSession('default', undefined, sessionLaunchOptions({ headless: true }));
     // The driver's Page has no setContent(): the markup is loaded from a data: URL
     await session.page.goto(htmlDataUrl(TEST_HTML), { waitUntil: 'domcontentloaded' });
   }, 30000);

@@ -1769,6 +1769,14 @@ XBROWSER_CLOUD_MANAGER=<manager 地址> \
 - **哪些文件能上云**：browser / real-world / selector-resolution / chain-plugin-session / ladder/m5-human-gate（2026-12-05 实测全绿）。`frame-oopif-cli-smoke`（要给 Chromium 传 session API 给不了的启动参数）、`viewer-workspace` / `viewer-image-regions`（loopback viewer、`file://` 夹具）只能用本机 Chrome——helper 的 `localChromeOnlyDescribe()` 在 `XBROWSER_CLOUD=1` 时一律跳过，哪怕本机装着 Chrome。`agent-loop`、`site-memory` 是 `XBROWSER_RUN_REAL_E2E=1` / `XBROWSER_SITE_MEMORY_E2E=1` 才跑的 opt-in 文件（前者最后一步压在一个已知缺陷上：`getByRole` 的 `name` 只过滤显式 `role` 分支，会点中页面上第一个同类元素）。
 - **CI**：`.github/workflows/e2e.yml` 的 `e2e-cloud` job 只在手动 `workflow_dispatch` 且勾选 `e2e_cloud` 时跑，需要 `[self-hosted, nas]` runner 和 `XBROWSER_CLOUD_*` 变量 / 密钥；地址与密钥不进仓库。
 
+#### 第三个目标：自建 Chrome 容器（`XBROWSER_TEST_CHROME_CDP`，2026-12-05）
+
+上面「只能用本机 Chrome」的那几个文件有了第二个去处：一台**带 `--site-per-process` / `--isolate-origins` 启动一次**的自建 Chrome 容器，测试经 CDP 附着上去，本机不起浏览器。优先级 `XBROWSER_TEST_CHROME_CDP` > `XBROWSER_CLOUD=1` > 本机 Chrome，判定仍只在 `helpers/cloud-or-chrome.ts`：`localChromeOnlyDescribe` / `optInLocalChromeOnlyDescribe` 改名 `localOrContainerDescribe` / `optInLocalOrContainerDescribe`（旧名是别名）；自己起浏览器的文件用 `selfLaunchTarget()`，只传 `{ headless: true }` 的用 `sessionLaunchOptions()`。compose 片段、固定端口、CI job 见 [`docs/e2e-self-hosted-chrome.md`](docs/e2e-self-hosted-chrome.md)。
+
+- **容器必须共享测试机的 loopback**（`network_mode: host`，只有 Linux）：这些文件的夹具服务和 viewer 都在 `127.0.0.1` / `localhost` 上；Docker Desktop 的 Mac / Windows 上跑不了。
+- **哪些文件能去容器**：`frame-oopif-cli-smoke`（夹具端口固定为 `XBROWSER_TEST_CHROME_OOPIF_PORTS`，默认 `18766,18767`，与 compose 里的 `--isolate-origins` 对应）、`viewer-workspace`、`viewer-image-regions`（仓库要以相同路径挂进容器，`file://` 夹具才在）、`agent-loop`（除 OOPIF 那个外都要 `XBROWSER_RUN_REAL_E2E=1`）。`site-memory` **不能**——它的会话由 CLI 拉起的 daemon 建，没有可传 `cdpEndpoint` 的入口，设了容器变量时它会跳过并说明原因。
+- **CI**：`e2e.yml` 的 `e2e-chrome-container` job 手动 `workflow_dispatch` 且勾选 `e2e_chrome_container` 才跑，默认关、不用 secret，要 Linux 的 `[self-hosted, nas]` runner。这条路线（镜像、启动参数、job）**尚未实跑验证**，第一次启用先手动跑一遍并读日志。
+
 ---
 
 ## 17. Worktree / 分支管理
