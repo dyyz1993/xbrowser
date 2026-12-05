@@ -118,15 +118,15 @@ describe('PluginInstaller — the framework’s installer behind it', () => {
     for (const kind of ['git', 'npm', 'url', 'local']) expect(installer.core.sources.has(kind)).toBe(true);
   });
 
-  it('takes xbrowser as the metadata field, and requires it', async () => {
+  it('takes xbrowser as the metadata field: without it a package installs, with a warning — as it always has', async () => {
     const { installer } = makeInstaller();
+    // metadata under the framework's default field is not what xbrowser reads
     const src = pluginSource({ 'index.ts': PLAIN, 'package.json': JSON.stringify({ name: 'generic', version: '1.0.0', xcli: { name: 'generic' } }) });
 
-    await expect(installer.install(src)).rejects.toMatchObject({
-      code: 'PLUGIN_INVALID',
-      message: expect.stringContaining('has no "xbrowser" metadata'),
-    });
-    expect(installedDirs()).toEqual([]);
+    const result = await installer.install(src, { name: 'generic' });
+
+    expect(result).toMatchObject({ name: 'generic', source: 'local' });
+    expect(result.warnings).toContain('No xbrowser metadata in package.json');
   });
 });
 
@@ -212,6 +212,33 @@ describe('PluginInstaller.install — what is passed on', () => {
       expect.any(Object),
     );
     expect(result.name).toBe('greet');
+  });
+
+  it('--name wins over the subdirectory’s name for one directory of a repository', async () => {
+    const { installer, coreInstall } = makeInstaller();
+    stubKind(installer, 'git', { 'index.ts': PLAIN, 'package.json': META }, 'steam');
+
+    const result = await installer.install('https://github.com/dyyz1993/xbrowser.git#master:.xcli/plugins/steam', { name: 'steam-git' });
+
+    expect(coreInstall).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'git', subdir: '.xcli/plugins/steam', name: 'steam-git' }),
+      expect.any(Object),
+    );
+    expect(result).toMatchObject({ name: 'steam-git', path: join(pluginsDir, 'steam-git') });
+    // installed under the name it was given, so it uninstalls under it too
+    await installer.uninstall('steam-git');
+    expect(existsSync(join(pluginsDir, 'steam-git'))).toBe(false);
+  });
+
+  it('an install refused because the --name is taken does not reach the framework', async () => {
+    const { installer, coreInstall } = makeInstaller();
+    stubKind(installer, 'git', { 'index.ts': PLAIN, 'package.json': META }, 'steam');
+    write(join(pluginsDir, 'taken'), { 'index.ts': PLAIN });
+
+    await expect(installer.install('https://github.com/o/r.git#main:packages/steam', { name: 'taken' })).rejects.toMatchObject({
+      code: 'PLUGIN_ALREADY_INSTALLED',
+    });
+    expect(coreInstall).not.toHaveBeenCalled();
   });
 
   it('a URL is handed over as a url source, named after the file', async () => {

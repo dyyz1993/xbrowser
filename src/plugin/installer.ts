@@ -62,7 +62,6 @@ export class PluginInstaller {
     this.core = new CorePluginInstaller({
       pluginsDir: this.pluginsDir,
       metadataField: 'xbrowser',
-      requireMetadata: true,
       productName: 'xbrowser',
       infrastructureHosts: INFRASTRUCTURE_HOSTS,
       ...(options.io ? { io: options.io } : {}),
@@ -88,11 +87,9 @@ export class PluginInstaller {
   async install(source: string, options: InstallOptions = {}): Promise<InstalledPlugin> {
     await ensureProxyFetch();
     const type = this.detectSourceType(source);
-    const name = options.name ?? this.deriveName(source, type);
+    const { source: coreSource, name } = await this.toCoreSource(source, type, options.name);
     this.assertNotOccupied(name, options);
-    return this.settled(
-      await this.core.install(await this.toCoreSource(source, type, name), coreOptions(options)),
-    );
+    return this.settled(await this.core.install(coreSource, coreOptions(options)));
   }
 
   /** Install a plugin from the xbrowser marketplace by its slug. */
@@ -409,30 +406,39 @@ export class PluginInstaller {
     return 'npm';
   }
 
-  /** The source as the framework's installer takes it. */
-  private async toCoreSource(source: string, type: PluginSourceType, name: string): Promise<PluginSource | string> {
+  /**
+   * The source as the framework's installer takes it, and the name the plugin
+   * will have: `--name` when given, else what the source is called.
+   */
+  private async toCoreSource(
+    source: string,
+    type: PluginSourceType,
+    explicitName: string | undefined
+  ): Promise<{ source: PluginSource | string; name: string }> {
+    const name = explicitName ?? this.deriveName(source, type);
     switch (type) {
       case 'local':
-        return { type: 'local', dir: resolve(source), name };
+        return { source: { type: 'local', dir: resolve(source), name }, name };
       case 'npm': {
         // a bare name stands for `@xbrowser/xbrowser-plugin-<name>`, `@xbrowser/<name>`, `xbrowser-plugin-<name>`
         const spec = await resolveNpmPackageWithFallback(source);
-        return { type: 'npm', spec, name };
+        return { source: { type: 'npm', spec, name }, name };
       }
       case 'url':
         if (source.startsWith('file://')) {
           // `file:///dir` names a directory on this machine, as `./dir` does
-          return { type: 'local', dir: decodeURIComponent(new URL(source).pathname), name };
+          return { source: { type: 'local', dir: decodeURIComponent(new URL(source).pathname), name }, name };
         }
-        return { type: 'url', url: source, name };
+        return { source: { type: 'url', url: source, name }, name };
       case 'git': {
         // The framework reads a git remote's forms itself (scheme, scp-style,
-        // `owner/repo`, `#ref:subdir`); a plugin of one directory in the
-        // repository is named after that directory.
+        // `owner/repo`, `#ref:subdir`). The plugin's name is `--name`, else —
+        // for one directory of a repository — that directory's name, else the
+        // repository's.
         const remote = normalizePluginSource(parsePluginSource(source));
-        if (remote.type !== 'git') return remote;
-        const subdirName = remote.subdir?.split('/').filter(Boolean).pop();
-        return { ...remote, name: subdirName ?? name };
+        if (remote.type !== 'git') return { source: remote, name };
+        const pluginName = explicitName ?? remote.subdir?.split('/').filter(Boolean).pop() ?? name;
+        return { source: { ...remote, name: pluginName }, name: pluginName };
       }
     }
   }
