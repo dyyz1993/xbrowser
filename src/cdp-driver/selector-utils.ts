@@ -127,8 +127,12 @@ export function buildRoleSelector(
 /**
  * Page-side expression: every element with the role whose accessible name matches.
  * `all=false` returns the first match (or null); `all=true` returns the array.
+ *
+ * Exported because it is THE name filter of `getByRole(role, { name })`: the bridge
+ * channel (`src/browser/bridge-session.ts`, issue #533) sends the very same script
+ * through `/exec evaluate`, so both channels match names identically.
  */
-function roleFilterMainJS(selector: string, all: boolean): string {
+export function roleFilterMainJS(selector: string, all: boolean): string {
   const parsed = parseRoleSelector(selector);
   if (!parsed) return all ? '[]' : 'null';
   return `(() => {

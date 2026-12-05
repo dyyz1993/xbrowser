@@ -41,6 +41,7 @@ import type { ManagedSession } from './state.js';
 import { registerSession } from './lifecycle.js';
 
 import { bridgeHttpBase } from './bridge-endpoint.js';
+import { buildRoleSelector, parseRoleSelector, roleFilterMainJS } from '../cdp-driver/selector-utils.js';
 export { bridgeHttpBase, DEFAULT_BRIDGE_HTTP } from './bridge-endpoint.js';
 import { createRuleEngine } from '../cdp-interceptor/rules-engine.js';
 import {
@@ -101,16 +102,33 @@ function toExpression(fn: string | Function, args: unknown[]): string {
 
 interface Rect { x: number; y: number; width: number; height: number }
 
+/** 与主通道 `RoleNamedLocator` 逐字相同的「无同名元素」报错（issue #533） */
+function noRoleMatchMessage(info: { role: string; name: string; exact: boolean }): string {
+  return `no role "${info.role}" matching name "${info.name}" `
+    + `(${info.exact ? 'exact match' : 'case-insensitive substring'}; `
+    + 'accessible name = aria-label, else trimmed text)';
+}
+
 // ── 页内辅助表达式（全部经 evaluate 执行，selector JSON 内嵌防注入） ──
 
+/**
+ * 页内「该选择器的全部元素」表达式。CSS → `document.querySelectorAll(…)`；
+ * `role=<role>[name=…]`（getByRole + name）→ 主通道同一个页内脚本 `roleFilterMainJS`
+ * （issue #533：两条通道按同一套可访问名称规则过滤）。
+ */
+function elementsExpression(selector: string): string {
+  if (parseRoleSelector(selector)) return roleFilterMainJS(selector, true);
+  return `document.querySelectorAll(${JSON.stringify(selector)})`;
+}
+
 function rectExpression(selector: string, index: number): string {
-  return `(() => { const els = document.querySelectorAll(${JSON.stringify(selector)});`
+  return `(() => { const els = (${elementsExpression(selector)});`
     + ` const el = els[${index}]; if (!el) return null; const r = el.getBoundingClientRect();`
     + ` return { x: r.x, y: r.y, width: r.width, height: r.height }; })()`;
 }
 
 function stateExpression(selector: string, index: number): string {
-  return `(() => { const els = document.querySelectorAll(${JSON.stringify(selector)});`
+  return `(() => { const els = (${elementsExpression(selector)});`
     + ` const el = els[${index}]; if (!el) return null;`
     + ` const visible = !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);`
     + ` return { found: true, visible, text: el.textContent, html: el.innerHTML,`
@@ -330,9 +348,16 @@ export class BridgePage implements XBPage {
   getByText(text: string, opts?: { exact?: boolean }): XBLocator {
     return new BridgeLocator(this, BridgeLocator.textQuery(text, opts?.exact ?? true), 0, true);
   }
+  /**
+   * `getByRole(role, { name })` — same semantics as the main channel (#531, issue #533):
+   * without `name` plain CSS (native tags + `[role="…"]`); with `name` a `role=…[name=…]`
+   * query resolved in the page by the shared `roleFilterMainJS` (aria-label, else trimmed
+   * text; case-insensitive substring, or whole name with `exact`). No match →
+   * `no role "<role>" matching name "<name>"`.
+   */
   getByRole(role: string, opts?: { name?: string; exact?: boolean }): XBLocator {
-    const name = opts?.name ? `[aria-label*=${JSON.stringify(opts.name)}]` : '';
-    return new BridgeLocator(this, `[role="${role}"]${name}, ${role}${name}`, 0);
+    const selector = buildRoleSelector(role, opts);
+    return opts?.name ? new BridgeLocator(this, selector, 0, false, true) : new BridgeLocator(this, selector, 0);
   }
   getByLabel(label: string, opts?: { exact?: boolean }): XBLocator {
     void opts;
@@ -522,11 +547,33 @@ class BridgeLocator implements XBLocator {
     private readonly selector: string,
     private readonly index: number,
     private readonly isText = false,
+    /** `role=<role>[name=…]`：页内按可访问名称过滤（见 BridgePage.getByRole） */
+    private readonly isRoleNamed = false,
   ) {}
 
   /** text 伪查询编码：==精确 / ~包含（无等价 CSS，rect() 编译为 evaluate 表达式） */
   static textQuery(text: string, exact: boolean): string {
     return `${exact ? '==' : '~'}${text}`;
+  }
+
+  /** 页内「本 locator 的全部匹配元素」表达式（role 命名查询与主通道同源脚本） */
+  private elements(): string {
+    return this.isRoleNamed ? roleFilterMainJS(this.selector, true) : `document.querySelectorAll(${JSON.stringify(this.selector)})`;
+  }
+
+  /**
+   * 动作失败时区分「有同名元素但不满足可操作性」与「根本没有该名称的元素」：后者报主通道
+   * 同款 `no role "<role>" matching name "<name>"`，绝不落到该角色的第一个元素。
+   */
+  private async _run<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (err) {
+      const info = parseRoleSelector(this.selector);
+      if (!info) throw err;
+      if ((await this.count().catch(() => 1)) > 0) throw err;
+      throw new Error(noRoleMatchMessage(info));
+    }
   }
 
   private async rect(): Promise<Rect | null> {
@@ -545,37 +592,50 @@ class BridgeLocator implements XBLocator {
   }
 
   async click(_opts?: XBClickOptions): Promise<void> {
-    const rect = await this.rect();
-    if (!rect) throw new Error(`[bridge-session] locator 未命中: ${this.selector}`);
-    await this.page.trustedClickAt(Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2));
+    return this._run(async () => {
+      const rect = await this.rect();
+      if (!rect) throw new Error(`[bridge-session] locator 未命中: ${this.selector}`);
+      await this.page.trustedClickAt(Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2));
+    });
   }
   async fill(value: string, _opts?: XBFillOptions): Promise<void> {
-    if (!this.isText) { await this.page.fill(this.selector, value); return; }
+    if (!this.isText && !this.isRoleNamed) { await this.page.fill(this.selector, value); return; }
+    // the bridge `fill` command takes a CSS selector, which a role-named query is not:
+    // focus the element with a trusted click, then type (same path as text locators)
     await this.click();
     await this.page.keyboard.type(value);
   }
-  async press(key: string, _opts?: { timeout?: number }): Promise<void> { await this.page.keyboard.press(key); }
-  async pressSequentially(text: string, opts?: { delay?: number; timeout?: number }): Promise<void> { await this.page.keyboard.type(text, opts); }
+  async press(key: string, _opts?: { timeout?: number }): Promise<void> {
+    await this.click();
+    await this.page.keyboard.press(key);
+  }
+  async pressSequentially(text: string, opts?: { delay?: number; timeout?: number }): Promise<void> {
+    if (this.isText || this.isRoleNamed) await this.click();
+    await this.page.keyboard.type(text, opts);
+  }
   async hover(_opts?: { timeout?: number; force?: boolean }): Promise<void> {
-    const rect = await this.rect();
-    if (rect) await this.page.mouse.move(Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2));
+    return this._run(async () => {
+      const rect = await this.rect();
+      if (rect) await this.page.mouse.move(Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2));
+    });
   }
   async type(text: string, _opts?: { delay?: number; timeout?: number }): Promise<void> { await this.page.keyboard.type(text); }
   async check(_opts?: { timeout?: number }): Promise<void> { await this.click(); }
   async uncheck(_opts?: { timeout?: number }): Promise<void> { await this.click(); }
   async selectOption(value: string | string[] | { label?: string; value?: string; index?: number }): Promise<string[]> {
-    if (!this.isText) return this.page.selectOption(this.selector, value);
-    return unimplemented('text locator selectOption');
+    if (!this.isText && !this.isRoleNamed) return this.page.selectOption(this.selector, value);
+    return unimplemented(`${this.isRoleNamed ? 'role-named' : 'text'} locator selectOption`);
   }
   async screenshot(opts?: XBScreenshotOptions): Promise<Buffer> { return this.page.screenshot(opts); }
   async focus(): Promise<void> {
-    if (!this.isText) await this.page.evaluate(`document.querySelectorAll(${JSON.stringify(this.selector)})[${this.index}]?.focus()`);
+    if (!this.isText) await this.page.evaluate(`(${this.elements()})[${this.index}]?.focus()`);
   }
   async waitFor(opts?: { state?: 'visible' | 'hidden' | 'attached' | 'detached'; timeout?: number }): Promise<void> {
+    if (this.isRoleNamed) { await this._run(() => this.page.waitForSelector(this.selector, opts)); return; }
     if (!this.isText) await this.page.waitForSelector(this.selector, opts);
   }
   async count(): Promise<number> {
-    if (!this.isText) return this.page.evaluate(`document.querySelectorAll(${JSON.stringify(this.selector)}).length`);
+    if (!this.isText) return this.page.evaluate(`(${this.elements()}).length`);
     const rect = await this.rect();
     return rect ? 1 : 0;
   }
@@ -600,16 +660,16 @@ class BridgeLocator implements XBLocator {
     return st?.html ?? '';
   }
   async getAttribute(name: string): Promise<string | null> {
-    return this.page.evaluate(`document.querySelectorAll(${JSON.stringify(this.selector)})[${this.index}]?.getAttribute(${JSON.stringify(name)}) ?? null`);
+    return this.page.evaluate(`(${this.elements()})[${this.index}]?.getAttribute(${JSON.stringify(name)}) ?? null`);
   }
   async evaluate<R = unknown>(fn: string | Function, ...args: unknown[]): Promise<R> {
     const callArgs = args.map((a) => JSON.stringify(a ?? null)).join(', ');
-    return this.page.evaluate(`(() => { const el = document.querySelectorAll(${JSON.stringify(this.selector)})[${this.index}]; return el ? (${typeof fn === 'string' ? fn : fn.toString()})(${callArgs}) : null; })()`);
+    return this.page.evaluate(`(() => { const el = (${this.elements()})[${this.index}]; return el ? (${typeof fn === 'string' ? fn : fn.toString()})(${callArgs}) : null; })()`);
   }
   async ariaSnapshot(): Promise<string> { return unimplemented('ariaSnapshot'); }
-  first(): XBLocator { return new BridgeLocator(this.page, this.selector, 0, this.isText); }
+  first(): XBLocator { return new BridgeLocator(this.page, this.selector, 0, this.isText, this.isRoleNamed); }
   last(): XBLocator { return unimplemented('locator.last()'); }
-  nth(index: number): XBLocator { return new BridgeLocator(this.page, this.selector, index, this.isText); }
+  nth(index: number): XBLocator { return new BridgeLocator(this.page, this.selector, index, this.isText, this.isRoleNamed); }
   filter(_opts: { visible?: boolean }): XBLocator { return unimplemented('locator.filter()'); }
   async all(): Promise<XBLocator[]> {
     const n = await this.count();
