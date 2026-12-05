@@ -186,6 +186,21 @@ describe('createCloudSession', () => {
     expect((f.calls[0].body as { storageState: unknown }).storageState).toEqual(storageState);
   });
 
+  it('carries the proxy bypass list as one comma-separated string, only when it is set', async () => {
+    const created = { id: 's', browserWSEndpoint: 'ws://x:8083?sessionId=s' };
+    const proxied = fetchSteps({ status: 201, body: { success: true, data: created } });
+    await createCloudSession(CFG, { proxy: 'http://192.0.2.4:7890' }, proxied.impl);
+    const split = fetchSteps({ status: 201, body: { success: true, data: created } });
+    await createCloudSession(CFG, { proxy: 'http://192.0.2.4:7890', proxyBypass: ['xiaohongshu.com', 'juejin.cn'] }, split.impl);
+    const empty = fetchSteps({ status: 201, body: { success: true, data: created } });
+    await createCloudSession(CFG, { proxyBypass: [] }, empty.impl);
+
+    // the manager's field is a string: what the machine passes to --proxy-bypass-list as is
+    expect(proxied.calls[0].body).not.toHaveProperty('proxyBypass');
+    expect(split.calls[0].body).toMatchObject({ proxy: 'http://192.0.2.4:7890', proxyBypass: 'xiaohongshu.com,juejin.cn' });
+    expect(empty.calls[0].body).not.toHaveProperty('proxyBypass');
+  });
+
   it('turns the manager refusals into messages a caller can act on', async () => {
     const cases: Array<[Step, RegExp]> = [
       [{ status: 401, body: { success: false, message: '无效的 API Key' } }, /rejected the API key.*无效的 API Key/],
