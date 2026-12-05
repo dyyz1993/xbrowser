@@ -87,7 +87,8 @@ function warningMessages(tips: Array<Tip | string> | undefined): string[] {
 export interface OutputEnvelopeOptions {
   /**
    * One line instead of the indented document (json only): for a stream of
-   * envelopes where a line is a command, as stdin mode prints them.
+   * envelopes where a line is a command, as stdin mode prints them. A yaml
+   * document is already one line per field, so `compact` leaves it as is.
    */
   compact?: boolean;
 }
