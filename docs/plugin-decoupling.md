@@ -138,7 +138,7 @@
 
 ### 3.2 第二层：`dyyz1993/xbrowser`（xbrowser 会话负责）
 
-现状（截至 2026-12-05）：依赖 `@dyyz1993/xcli-core ^0.19.1`（`package.json:98`）；`src/plugin/install-sources/{local,npm,git,url,marketplace}.ts` 还在；`loader.ts` 还扫 `.xcli`；仓库里还没有 `bridge/` 目录。桥接运行时并入 npm 包这件事正由另一个子任务并行改（`bridge/`、`src/daemon/daemon-main.ts`、`.xcli/plugins/chrome-bridge/`、构建配置），本文不碰那些路径。
+现状（截至 2026-12-05）：依赖 `@dyyz1993/xcli-core ^0.19.1`（`package.json:98`）；`src/plugin/install-sources/{local,npm,git,url,marketplace}.ts` 还在；`loader.ts` 还扫 `.xcli`。桥接运行时已并入 npm 包（PR #547，2026-12-05 合并，master `01362b8`）：服务脚本在仓库根 `bridge/`，构建拷进 `dist/bridge/`，daemon 自启经 `resolveBridgeServerPath()` 找它，`.xcli/plugins/chrome-bridge/` 下只剩薄转发；**扩展文件随包分发还没做**（见下面 #7 的验收口径）。
 
 #### 3.2.1 升级清单
 
@@ -149,8 +149,8 @@
 | 3 | **删 `loader.ts` 的 `.xcli` 路径** | `src/plugin/loader.ts:31`（`DEFAULT_PLUGIN_DIRS`）、`:58-61`、`:147-149` | 新增回归测试：临时 HOME 里放 `~/.xcli/plugins/evil/index.ts`，`scanAndLoad()` 之后没被加载 |
 | 4 | **删 `fixSharedDeps`** 和 GitHub-raw 回退 | `src/plugin/installer.ts:111-236`，调用点 `:77`、`:241`（后者没 `await`，是既有的 fire-and-forget） | `git grep fixSharedDeps src/` 为空 |
 | 5 | **删掉 `~/.xcli` 的其余引用** | `lint-scripts/check-plugin-metadata.mjs:10`、`check-plugin-requires-login.js:10`（把 `~/.xcli/plugins` 纳入 lint 范围）；注释 `src/browser/bridge-endpoint.ts:4`、`src/daemon/daemon-main.ts:190` | 本机 lint 结果不再受 `~/.xcli/plugins` 内容影响 |
-| 6 | `browser-session-manager.ts` 的 `setPersistence(...)` 直接删（运行时没人构造 `BrowserSessionManager`，STATUS.md 实测）；该行已由 #5 的破坏性变更波及，分支 `chore/drop-core-session-persistence-default` 提前做了 | `src/session/browser-session-manager.ts:56-57` | — |
-| 7 | 发版物带上桥接运行时（并行子任务在做，这里只列验收口径） | `bridge/` → `dist/bridge/` | `npm pack --dry-run` 列出 `dist/bridge/server.mjs` 与 `extension/manifest.json`；`xbrowser chrome-bridge acceptance` 通过（扩展 manifest 版本已 bump） |
+| 6 | `browser-session-manager.ts` 的 `setPersistence(...)` 直接删（运行时没人构造 `BrowserSessionManager`，STATUS.md 实测）；该行已由 #5 的破坏性变更波及，PR #546 已提前删掉（2026-12-05 合并，master `2e9d6d7`） | `src/session/browser-session-manager.ts:56-57`（已删） | — |
+| 7 | 发版物带上桥接运行时（服务脚本部分已由 PR #547 合并；**扩展文件随包分发还没做**） | `bridge/` → `dist/bridge/` | `npm pack --dry-run` 列出 `dist/bridge/server.mjs` 与 `extension/manifest.json`；`xbrowser chrome-bridge acceptance` 通过（扩展 manifest 版本已 bump） |
 
 #### 3.2.2 loader 的最终搜索顺序
 
@@ -294,7 +294,7 @@ interface PluginAccessReport {
 |---|---|---|---|---|
 | **0. 底层** | X CLI 侧：合并 #3 → #4 → #5（→ #6）；mpage 停发 core；2026-12-07 07:24 UTC 前用 `publish.yml` 发一次完成校验；发含安装器重做的版本 | 无 | `npm view @dyyz1993/xcli-core version` ≥ 目标版本；`repository` 指向 `dyyz1993/xcli`；`grep -c '"\.xcli"' dist/index.js` 为 0 | — |
 | **1. 升级 xcli-core + 删自己的安装器** | §3.2.1 的 #1–#6 | 阶段 0 | `npm run validate`；`~/.xcli` 回归测试绿；`git grep -F '.xcli' src/` 只剩将改的注释 | revert PR |
-| **2. 桥接入核** | §3.2.1 的 #7（并行子任务在做） | 无 | `npm pack --dry-run` 含 `dist/bridge/server.mjs`；`chrome-bridge acceptance` | revert PR |
+| **2. 桥接入核** | §3.2.1 的 #7（服务脚本部分已合并：PR #547，2026-12-05；扩展文件随包分发待做） | 无 | `npm pack --dry-run` 含 `dist/bridge/server.mjs`；`chrome-bridge acceptance` | revert PR |
 | **3. kit** | 建 `xbrowser-plugins`；kit 发到 npm；插件改 import；`fixSharedDeps` 删除 | 阶段 1（`fixSharedDeps` 的删除点在升级后的安装器里） | 干净 HOME + 临时 `XBROWSER_DAEMON_PORT` 下从 git 装一个 import kit 的插件，命令可调（CI 或 `--cloud`，不在本机起浏览器）；`npm view @xbrowser/plugin-kit version` | 新仓库归档；核心的 `.xcli/plugins` 此时还没删 |
 | **4. 搬家** | 120 个插件和测试迁入插件仓库并打 tag；核心 `git rm -r .xcli/plugins tests/plugins`；lint 脚本、上架脚本迁走；CI、`release.yml` 删插件相关 job | 阶段 3 | 插件仓库自己的 CI 绿；核心 `npm run validate` 绿且测试数按预期下降 | revert PR；`.xcli/plugins` 回来 |
 | **5. 静态索引** | 插件仓库放 `index.json` + CI 发布到静态托管；xbrowser 发现层加索引来源；`plugin install <name>` 走索引 | 阶段 0（底层有索引来源）、阶段 4（有东西可记） | `docs/plugin-index.md` 的校验规则各有一条测试；装一个索引条目后 `plugin list` 能还原 `repo + path + ref + commit` | revert PR；纯新增能力 |
