@@ -923,6 +923,34 @@ describe('plugin inspect / validate / install --yes', () => {
     });
   });
 
+  describe('plugin validate — the failure in the envelope', () => {
+    it('puts the first problem in error for a directory that does not exist', async () => {
+      const missing = join(root, 'no-such-plugin');
+
+      await handlePlugin(['validate', missing], {}, 'json');
+
+      const callArgs = mockOutputEnvelope.mock.calls[0][0] as { success: boolean; error: string; message: string; data: { dir: string; valid: boolean; errors: string[] } };
+      expect(callArgs.success).toBe(false);
+      expect(callArgs.message).toContain('1 problem(s): "');
+      expect(callArgs.message).toContain('is not a directory');
+      expect(callArgs.error).toBe(callArgs.message);
+      expect(callArgs.data).toMatchObject({ dir: missing, valid: false });
+      expect(callArgs.data.errors[0]).toContain('is not a directory');
+      expect(process.exitCode).toBe(1);
+    });
+
+    it('a valid plugin has no error', async () => {
+      const dir = make({ 'package.json': GOOD_PKG, 'index.ts': 'export default function () {}', 'README.md': '# x' });
+
+      await handlePlugin(['validate', dir], {}, 'json');
+
+      const callArgs = mockOutputEnvelope.mock.calls[0][0] as Record<string, unknown>;
+      expect(callArgs.success).toBe(true);
+      expect('error' in callArgs).toBe(false);
+      expect('message' in callArgs).toBe(false);
+    });
+  });
+
   describe('plugin install --yes', () => {
     it('passes consent through to the installer', async () => {
       mockInstallerInstallWithMarketplaceFallback.mockResolvedValue({ name: 'x', source: 'npm', path: '/p' });

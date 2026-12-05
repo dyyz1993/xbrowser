@@ -179,10 +179,14 @@ function handlePluginValidate(args: string[], mode: string): void {
 
   const result = validatePluginDir(dir);
   if (mode === 'json') {
+    // the envelope's `error` is read from `message`; the details stay in `data`
+    const failure = result.errors.length
+      ? `${result.errors.length} problem(s): ${result.errors.join('; ')}`
+      : undefined;
     outputEnvelope(
       {
         success: result.valid,
-        ...(result.valid ? {} : { error: `${result.errors.length} problem(s): ${result.errors.join('; ')}` }),
+        ...(failure ? { error: failure, message: failure } : {}),
         data: result,
       },
       { command: 'plugin validate' },
