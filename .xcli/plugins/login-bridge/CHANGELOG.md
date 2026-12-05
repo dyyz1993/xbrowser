@@ -1,3 +1,15 @@
+## [1.5.8] - 2026-12-05
+
+### Fixed
+- **扩展 1.5.8：`cdp-detach` 不再废掉整个任务 tab**。现象：对任务 tab 发 `cdp-detach` 之后，这个 tab 上后面的每条命令
+  （`evaluate` / `cdp` / CLI 的 `xbrowser ... --bridge`）都报 `Debugger is not attached to the tab with id: N.`，直到 tab
+  被关掉（2026-12-05 实测）。原因：任务 tab 一律常驻挂调试器，`stealthTabs` 记录着哪些 tab 已 attach，
+  `ensurePersistentStealth` 见 tab 在集合里就不再 attach；而 `cdp-detach` 只调了 `chrome.debugger.detach`，没把 tab 从
+  集合里删掉——集合原本靠 `chrome.debugger.onDetach` 清理，Chrome 对扩展自己调用的 `detach()` 不触发这个事件，注册表
+  从此残留。修法两处：`cdp-detach` 之后手动清注册，下一条命令重新 attach 并重注册伪装脚本；`cdp` / `evaluate`
+  撞上「not attached」类错误时清注册、重新 attach 后只重试一次（兜住其它原因造成的注册表残留），再失败按原样返回。
+  **需在 chrome://extensions 里 reload 一次**
+
 ## [1.5.7] - 2026-12-05
 
 ### Changed
