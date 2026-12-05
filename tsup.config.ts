@@ -1,4 +1,4 @@
-import { copyFileSync } from 'fs';
+import { copyFileSync, cpSync } from 'fs';
 import { defineConfig } from 'tsup';
 
 /**
@@ -40,6 +40,12 @@ export default defineConfig([
     // chrome-bridge server.mjs 加载的交互适配层（smartClick/smartType/Profiler 的桥接入口）——
     // 与主通道同一份策略代码（src/interaction/ladder.ts），三通道同源
     entry: ['src/interaction/bridge-entry.ts'],
+    // 桥服务本身（bridge/server.mjs + 同目录依赖）原样拷进 dist/bridge/：它是 .mjs，不能放 src/
+    // （lint:architecture），而 npm 包只发 dist/——不拷进来，npm 用户就没有桥服务。
+    // server.mjs / guard.mjs 按 `../bridge-entry.js` / `../index.js` 找同一份 dist 里的适配层与规则引擎。
+    onSuccess: async () => {
+      cpSync('bridge', 'dist/bridge', { recursive: true });
+    },
     format: ['esm'],
     dts: false,
     clean: false,

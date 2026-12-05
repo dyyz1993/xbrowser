@@ -23,8 +23,9 @@ import WebSocket from 'ws';
 import { createFakeDom, FakeElement, type FakeDom, type FakeElementOptions } from '../cdp-interceptor/_fake-dom.js';
 
 const REPO = fileURLToPath(new URL('../../', import.meta.url));
-const SERVER_PATH = join(REPO, '.xcli/plugins/chrome-bridge/server.mjs');
-const GUARD_PATH = join(REPO, '.xcli/plugins/chrome-bridge/guard.mjs');
+// 源码在仓库根 bridge/（.xcli/plugins/chrome-bridge/ 下只剩薄转发，拷到临时目录就断链）
+const SERVER_PATH = join(REPO, 'bridge/server.mjs');
+const GUARD_PATH = join(REPO, 'bridge/guard.mjs');
 
 /** 测试引擎里「一点就拦」的标记：证明编排内部的 evaluate 逐条过了守卫 */
 const MARKED = '__XB_TEST_BLOCK__';
@@ -195,7 +196,7 @@ beforeAll(async () => {
   mkdirSync(home, { recursive: true });
   main = await startFakeBridge(SERVER_PATH, scratchEnv(home, distDir));
 
-  // 3) 没有规则引擎的 server：把 server.mjs / guard.mjs 拷到临时目录（向上探测找不到任何 dist；
+  // 3) 没有规则引擎的 server：把 bridge/server.mjs / bridge/guard.mjs 拷到临时目录（向上探测找不到任何 dist；
   //    node_modules 用软链指回仓库，server.mjs 自己的 `import 'ws'` 才解析得到）
   const copy = join(tmp2, 'a', 'b', 'bridge');
   mkdirSync(copy, { recursive: true });

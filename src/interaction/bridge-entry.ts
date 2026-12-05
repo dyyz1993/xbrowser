@@ -7,7 +7,7 @@
  * 翻译成桥接通道的 /exec 命令，经扩展在用户浏览器里执行。
  *
  * 于是主通道、面板通道、桥接通道跑的是同一份策略代码。
- * 本文件被 tsup 单独打成 dist/interaction.js，由 server.mjs 按 guard.mjs 同款方式加载。
+ * 本文件被 tsup 单独打成 dist/bridge-entry.js，由 bridge/server.mjs（npm 包里是 dist/bridge/server.mjs）按 guard.mjs 同款方式加载。
  */
 
 import { smartClick, smartType, profilePage, describeProfile, type LadderPage, type SmartResult, type SmartTarget } from './ladder.js';

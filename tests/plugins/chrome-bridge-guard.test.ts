@@ -253,7 +253,7 @@ describe('chrome-bridge guard：framework-direct 审计（#527，与主通道同
   });
 
   it('server.mjs 启动时把自己的 log 注入守卫（审计行进 bridge 日志）', () => {
-    const source = readFileSync(new URL('../../.xcli/plugins/chrome-bridge/server.mjs', import.meta.url), 'utf8');
+    const source = readFileSync(new URL('../../bridge/server.mjs', import.meta.url), 'utf8');
     expect(source).toMatch(/^setGuardAuditSink\(\(auditLine\) => log\(auditLine\)\);$/m);
   });
 });
