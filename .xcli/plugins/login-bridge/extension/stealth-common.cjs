@@ -172,10 +172,20 @@
     return actions;
   }
 
+  /**
+   * #538 重连风暴：要不要为 bridge 的 WS 新开连接？只有「OPEN 的 socket」不需要。
+   * 没有 socket、CONNECTING / CLOSING / CLOSED 都算需要——调用方先把旧的关掉再开新的，
+   * 一个扩展任何时刻最多一条连接（旧连接 TCP 不死、照样回 pong，服务端回收不掉）。
+   */
+  function shouldReconnect(socket) {
+    return !socket || socket.readyState !== 1;
+  }
+
   return {
     VISIBILITY_STEALTH_SOURCE: VISIBILITY_STEALTH_SOURCE,
     DIALOG_SUPPRESSION_SOURCE: DIALOG_SUPPRESSION_SOURCE,
     generateMousePath: generateMousePath,
     planWarmup: planWarmup,
+    shouldReconnect: shouldReconnect,
   };
 });

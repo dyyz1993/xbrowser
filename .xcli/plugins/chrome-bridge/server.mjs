@@ -11,6 +11,9 @@
  *  - 应用层 ka 帧（25s）：扩展 onmessage 收到即重置 SW 空闲计时（协议帧不派发 JS 事件，双保险）
  *  - hello 帧：扩展连上即上报 {hello, extId, v} → 持久化 ~/.xbrowser/chrome-bridge-ext.json，
  *    revive 命令据此开 chrome-extension://<id>/popup.html 唤醒死透的 SW
+ *  - 同一扩展只留一条连接（#538）：hello 带的 extId 与已有连接相同 → 旧连接 terminate
+ *    （superseded）。重连风暴留下的旧连接 TCP 还活着、照样回协议 pong，ka 探测回收不掉
+ *    （实测 153 条只有 1 条应答）；默认路由则优先选最近完成过 exec 的连接
  *  - 客户端断连时立即 reject 该客户端的挂起请求（原来要干等 60s 超时）
  */
 import { WebSocketServer } from 'ws';
@@ -47,6 +50,30 @@ let lastDisconnectAt = null;
 let lastHello = null; // { extId, v, at }
 let lastNoClientLogAt = 0;
 
+/**
+ * 这条连接完成了一次 exec：默认路由据此认出「真正会干活的」连接。
+ * 只有回复送达才算——僵尸连接回不了帧，lastExecAt 永远不更新。
+ */
+function markExecDone(clientId) {
+  const c = clients.get(clientId);
+  if (c) c.lastExecAt = Date.now();
+}
+
+/** lastExecAt 只在这么久之内算数：更早的完成记录说明不了这条连接现在还活着 */
+const EXEC_RECENCY_MS = 5 * 60 * 1000;
+
+/**
+ * 默认路由的先后：最近完成过 exec 的连接排最前（完成时间新的在前），其余按 lastSeen。
+ * 只回 pong 的连接 lastSeen 再新也排在完成过 exec 的后面。
+ */
+function byRoutingRank(a, b) {
+  const now = Date.now();
+  const aExec = a[1].lastExecAt && now - a[1].lastExecAt < EXEC_RECENCY_MS ? a[1].lastExecAt : 0;
+  const bExec = b[1].lastExecAt && now - b[1].lastExecAt < EXEC_RECENCY_MS ? b[1].lastExecAt : 0;
+  if (aExec !== bExec) return bExec - aExec;
+  return (b[1].lastSeen ?? 0) - (a[1].lastSeen ?? 0);
+}
+
 function terminateClient(id, reason) {
   const c = clients.get(id);
   if (!c) return;
@@ -65,7 +92,7 @@ const wss = new WebSocketServer({ port: PORT });
 wss.on('connection', (ws) => {
   const id = nextId++;
   let extId = null;
-  clients.set(id, { ws, connectedAt: Date.now(), lastSeen: Date.now(), aliveMisses: 0 });
+  clients.set(id, { ws, connectedAt: Date.now(), lastSeen: Date.now(), aliveMisses: 0, lastExecAt: 0 });
   log('connect', `#${id} total=${clients.size}`);
   ws.on('pong', () => {
     const c = clients.get(id);
@@ -83,6 +110,15 @@ wss.on('connection', (ws) => {
       lastHello = { extId, v: String(msg.v || ''), at: Date.now() };
       try { writeFileSync(EXT_META_FILE, JSON.stringify(lastHello, null, 2)); } catch {}
       log('hello', `extId=${lastHello.extId} v=${lastHello.v}`);
+      // 同一扩展的新连接顶掉旧连接：一个扩展最多一条活连接（#538）
+      if (extId) {
+        for (const [otherId, other] of clients) {
+          if (otherId !== id && other.extId === extId) {
+            log('superseded', `#${otherId} extId=${extId} by #${id}`);
+            terminateClient(otherId, 'superseded');
+          }
+        }
+      }
       return;
     }
     if (msg.ka || msg.kaAck) return; // 心跳帧，无 id 不需匹配
@@ -149,7 +185,9 @@ const httpSrv = http.createServer((req, res) => {
     res.end(JSON.stringify({
       running: true,
       port: PORT,
-      clients: [...clients.values()].map((c) => ({ connectedAt: c.connectedAt, lastSeen: c.lastSeen })),
+      clients: [...clients.values()].map((c) => ({
+        connectedAt: c.connectedAt, lastSeen: c.lastSeen, extId: c.extId ?? null, lastExecAt: c.lastExecAt || null,
+      })),
       lastDisconnectAt,
       ext: lastHello,
     }));
@@ -185,23 +223,24 @@ function handleExec(req, res, cmd, args, clientSel) {
 
 function handleExecInner(req, res, cmd, args, clientSel) {
   {
-    // client 选择（S108）：多浏览器同时连入时可选目标。默认 0（最先连入）；
+    // client 选择（S108）：多浏览器同时连入时可选目标。缺省与 'auto' = 默认路由；
     // ?client=last 用最新连入的；?client=N 用第 N 个。
+    if (clientSel === 'auto') clientSel = null;
     const all = [...clients.entries()];
     let entry;
     if (clientSel === 'last') entry = all[all.length - 1];
     else if (clientSel !== null && clientSel !== undefined && !Number.isNaN(Number(clientSel))) entry = all[Number(clientSel)];
     else {
-      // 默认路由：选"最近 pong 且未超探"的活连接（revive/重连风暴会遗留
-      // 大量僵尸 TCP（server 从未收到 close），固定取 all[0] 会路由到死
-      // 连接 60s 超时——按 lastSeen 倒序取健康者，僵尸交给 ka 探测回收）
+      // 默认路由：选"未超探"的活连接（revive/重连风暴会遗留大量僵尸 TCP——server
+      // 从未收到 close——固定取 all[0] 会路由到死连接 60s 超时）。僵尸 TCP 照样回协议
+      // pong，只按 lastSeen 排也会选中它们（#538）：先按最近完成过 exec 排，再按 lastSeen；
       // New sockets may arrive before the browser sends hello. They are eligible
       // only briefly; once hello identifies the extension, pin routing to it.
       const expected = lastHello?.extId;
       const healthy = all.filter(([, c]) => c.ws.readyState === 1 && (
         !expected || !c.extId || c.extId === expected
       ));
-        entry = healthy.sort((a, b) => (b[1].lastSeen ?? 0) - (a[1].lastSeen ?? 0))[0] || all[0];
+        entry = healthy.sort(byRoutingRank)[0] || all[0];
     }
     if (!entry) { res.writeHead(400); res.end(JSON.stringify({ ok: false, error: 'no extension connected' })); return; }
     const clientId = entry[0];
@@ -223,7 +262,7 @@ function handleExecInner(req, res, cmd, args, clientSel) {
     }, 60000);
     pending.set(id, {
       clientId,
-      resolve: (v) => { clearTimeout(t); log('exec-ok', `#${clientId} cmd=${cmd} ${Date.now() - t0}ms`); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); },
+      resolve: (v) => { clearTimeout(t); markExecDone(clientId); log('exec-ok', `#${clientId} cmd=${cmd} ${Date.now() - t0}ms`); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); },
       reject: (e) => { clearTimeout(t); log('exec-fail', `#${clientId} cmd=${cmd} ${String(e.message).slice(0, 120)}`); res.writeHead(502); res.end(JSON.stringify({ ok: false, error: e.message })); },
       timer: t,
     });
@@ -242,6 +281,7 @@ function handleExecInner(req, res, cmd, args, clientSel) {
 async function handleTrustedClick(res, args, clientId, client) {
   const t0 = Date.now();
   const finish = (code, body) => {
+    if (code === 200) markExecDone(clientId);
     log(code === 200 ? 'exec-ok' : 'exec-fail', `#${clientId} cmd=click ${Date.now() - t0}ms`);
     res.writeHead(code, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(body));
@@ -474,6 +514,7 @@ async function handleSetFiles(res, args, clientId, client) {
       params: { expression: `document.querySelector(${JSON.stringify(selector)})?.files?.length ?? -1`, returnByValue: true },
     });
     const fileCount = typeof check?.data?.data?.result?.value === 'number' ? check.data.data.result.value : null;
+    markExecDone(clientId);
     log('exec-ok', `#${clientId} cmd=setFiles ${Date.now() - t0}ms`);
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true, data: { selector, files, tabId, fileCount } }));

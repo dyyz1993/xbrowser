@@ -6,6 +6,13 @@
   在 daemon 里无人值守也能跑，`XBROWSER_BRIDGE_HTTP` 指向哪里就读哪里。bridge 连不上、
   或扩展未连接时，退回原来的 hack-browser-data 导出；结果里的 `via` 写明本次走的哪条路
 
+### Fixed
+- **扩展 1.5.7：重连不再堆积连接**（xbrowser #538）。`ws-keepalive` alarm 驱动的重连每次都新开一条到
+  chrome-bridge 的 WS，旧的既不查也不关；旧 socket 迟到的 `onclose` 还会把新 socket 的引用置空，下一个
+  alarm 再开一条。服务端那头这些连接 TCP 还活着、照样回 pong，回收不掉——实测 153 条连接只有 1 条应答，
+  `exec` 固定 60s 超时。现在 socket 还 OPEN 就不重连，否则先关旧的再开新的；回调只认自己那条 socket。
+  服务端同时只给同一扩展留一条连接（hello 同 extId 顶掉旧连接），默认路由优先选最近完成过 exec 的连接
+
 ## [1.5.6] - 2026-11-26
 
 ### Added

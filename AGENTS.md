@@ -1441,6 +1441,8 @@ executor 在浏览器会话解析前拦截。多客户端并发 = 多 session �
 也建在用户浏览器里，daemon 重启后按落盘 meta 回到同一个浏览器；`session close`
 对不在内存里的 bridge 会话也会收掉浏览器里的任务组。
 
+**一个扩展只留一条连接（#538，2026-12-05）**：扩展 alarm 驱动重连时 socket 还 OPEN 就不重连，否则先关旧的再开新的；server 收到带 `extId` 的 `hello` 就 terminate 同 `extId` 的其他连接（日志 `superseded`），默认路由（`client` 缺省或 `auto`）优先选 5 分钟内完成过 `exec` 的连接，再按 lastSeen。重连风暴留下的僵尸连接 TCP 不死、照样回协议 pong，ka 探测回收不掉（实测 153 条只有 1 条应答），别指望 `--client last`。
+
 **任务分组标题 = `任务名 · 状态`**（用户在标签栏一眼看到 agent 此刻在做什么）：
 
 - 扩展按每条命令自动刷新动作级状态（`打开 页面` / `填写 #title` / `点击页面` / `上传文件`…）；读类命令不改标题。
