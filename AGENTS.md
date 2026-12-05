@@ -1217,41 +1217,19 @@ npm view @xbrowser/cli version        # 确认版本号更新
 npm view @xbrowser/cli versions --json # 查看所有版本
 ```
 
-### 手动发布（CI 失败时的 fallback）
+### npm 发布凭据（Trusted Publishing / OIDC）
 
-如果 CI 的 `NPM_TOKEN` 失效（E404/E403），可以本地发布：
+`release.yml` 自 PR #459（v1.35.0）起用 npm Trusted Publishing（OIDC）发布，**无 `NPM_TOKEN`、无 OTP**。
 
-```bash
-# 1. 确认本地 npm 登录
-npm whoami                            # 应输出 dyyz1993
+| 项 | 值 |
+|----|----|
+| npm 侧绑定的三元组 | 仓库 `dyyz1993/xbrowser` + workflow `release.yml` + environment `production`（必须与 job 的声明完全一致） |
+| job 需要 | `permissions: id-token: write`、node 24（内置 npm ≥ 11.5.1） |
+| 连接设置页 | `https://www.npmjs.com/package/@xbrowser/cli/access` |
 
-# 2. 从 origin/master 创建干净 worktree
-git worktree add /tmp/xb-publish origin/master
-cd /tmp/xb-publish
-
-# 3. 安装 + 构建 + 发布
-npm ci && npm run build
-npm publish --access public
-
-# 4. 验证 + 清理
-npm view @xbrowser/cli version
-cd - && git worktree remove /tmp/xb-publish --force
-```
-
-### NPM_TOKEN 维护
-
-CI 用的 `NPM_TOKEN` 存在 GitHub repo Secrets 里。如果失效（E404 "Not Found"）：
-
-```bash
-# 从本地 ~/.npmrc 读取有效 token
-TOKEN=$(grep authToken ~/.npmrc | sed 's/.*=//')
-
-# 更新到 GitHub Secrets
-gh secret set NPM_TOKEN --body "$TOKEN" --repo dyyz1993/xbrowser
-
-# 验证
-gh secret list --repo dyyz1993/xbrowser | grep NPM_TOKEN
-```
+- **失败特征**：`publish-npm` 报 `403 Forbidden ... OIDC permission denied for this action` → 去上面的设置页核对三元组一致，并进 Edit 确认「Allow npm publish」已勾上（npm 新建的连接默认只给 stage publish；判断以 DOM 的 `.checked` 为准，`.value="on"` 是假象）。改连接需要账号二次验证（密码或安全钥匙），**只能账号本人在页面上过**——桥接任务 tab 可以做表单，但 2FA 那一步自动化不了。
+- **为什么不是 token**：npm 2026-08 起新建的 granular token 不带 bypass 发布权（发布报 EOTP），2027-01 起 token 直发全停（账本 `~/.agents/projects/xbrowser/ERRORS.md` 的 ERR-20261121-NPO）。仓库 Secrets 里的 `NPM_TOKEN` 是遗留项，`release.yml` 不读它，**不要**再按旧办法往里灌 token。
+- **本地手动发布**：现在同样要过账号 2FA，无法保证无人值守；CI 的 OIDC 失败时先修 npm 侧连接，不要指望本地 `npm publish` 兜底。
 
 ### 冒烟测试（发布前必须通过）
 
@@ -1640,6 +1618,14 @@ locator.fill 已内置双层防线（受控探测跳过粘贴快通道 + 快通�
 ### 页面不可见时点击与按键被丢弃（bridge 输入门）
 
 tab 在后台、窗口最小化或被完全遮挡时页面不可见（页面里 `window.outerWidth` 读作 0），Chrome 丢弃 `mousePressed`/`mouseReleased` 与原始按键事件；`mouseMoved`、`Input.insertText`、页面脚本照常送达。此时 `Page.bringToFront`、`elementFromPoint`、JS `.click()` 全部"正常"，表现为「点了没反应」「打了字没进去」。判据是页面里量到的 `outerWidth`——tab 是否为活动页只是必要条件，窗口尺寸与焦点都不是判据，`document.visibilityState` 在反检测层下恒为 `visible`、不可用。查询用 `xbrowser chrome-bridge input-health`；bridge 扩展 ≥1.5.5 起这类输入直接报 `[bridge-input]` 错误。要输入就把 tab 带到前台（`exec --cmd tab-activate` / `tab-move`），或用 `win-open` 开独立小窗。
+
+### 任务 tab 的常驻调试器与干净加载（扩展 ≥1.5.8）
+
+2026-12-05 在 npmjs.com 上踩到的三个坑（标了来源）：
+
+- **带常驻调试器加载时，Cloudflare 人机验证会卡住**（各做过一次的对照，因果是推断）：桥接任务 tab 一创建就常驻挂调试器，带它加载时「请稍候…」转了好几分钟都没过（Ray ID 一直在换、拿不到 `cf_clearance`）；拆掉调试器后用 tabs API 刷新，几秒内加载完。干净加载的做法：`cdp-detach`（tabId 显式传）→ `navigate` / `tab-reload`（tabs API，加载期间没有调试器）→ 页面加载完再发命令，扩展自动重新 attach。「自动重新 attach」只在测试的假 chrome 里验过，真浏览器要等 1.5.8 加载后复核。判断是否加载完看 `tabs` 命令返回的标题（不走调试器），**不要在验证页反复 attach**。
+- **开干净 tab 用 `Target.createTarget`**：经 `chrome.debugger` 发它可以开一个加载期不带调试器的 tab（之后用 `Target.getTargetInfo` 拿 targetId）。`Target.getTargets` / `Target.closeTarget` 在这条通道上报 `Not allowed`，关 tab 用 `Page.close`。
+- **密码确认页上调试命令全被拒**（实测，原因未查明）：npm 点「Use password」进到「Confirm Password to Continue」后，这个 tab 上的每条 `chrome.debugger` 命令都报 `Cannot access a chrome-extension:// URL of different extension`（`tabs` API 看到的 URL 仍是原页面）；`tab-reload` 后恢复。这种页面只能人工输入。另外 `trustedClick` 的坐标落在视口外（y > `innerHeight`）时什么都不点、也不报错——先 `scrollIntoView` 再取新 rect。
 
 ### 选择器稳定性
 

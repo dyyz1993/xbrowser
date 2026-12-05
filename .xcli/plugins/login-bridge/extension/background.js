@@ -450,6 +450,24 @@ async function runDebugger(tabId, label, timeoutMs, executor) {
   return result;
 }
 
+// 注册表残留自愈：tab 还在 stealthTabs 里、Chrome 那头的调试器却已经没了（外部拆掉，
+// 不触发 onDetach）时，命令会一直报「not attached」。这里清掉注册，让下一条命令
+// 重新走 enableTaskStealth attach。只给 cdp / evaluate 用，重试由调用方做。
+function isNotAttachedError(message) {
+  return /not attached to the tab|not attached to an active debuggee/i.test(String(message || ''));
+}
+
+// 先按常驻 attach 跑一次；撞上「未 attach」就清注册、重新 attach 后只重试一次，
+// 再失败按原样返回。
+async function runDebuggerRecovering(target, label, executor) {
+  let result = await runDebugger(target, label, 12000, executor);
+  if (result?.ok === false && isNotAttachedError(result.error)) {
+    stealthTabs.delete(target);
+    if (await ensurePersistentStealth(target)) result = await runDebugger(target, label, 12000, executor);
+  }
+  return result;
+}
+
 // 自动任务 tab 一律持久 attach + 行为伪装。旧的“每次 detach-first”会让
 // BOSS 等重前端页面在连续自动化中暴露短暂 debugger 空窗，也可能因为残留
 // attach 或页面忙碌导致下一次 attach 卡住。
@@ -918,7 +936,7 @@ const executors = {
     // 页面不可见时会丢点击与按键事件（其余 Input.* 照常送达），这两类先过输入健康门
     if (isDroppedWhenHidden(String(method), params)) await ensureInputTarget(target);
     return await ensurePersistentStealth(target).then(() =>
-      runDebugger(target, 'cdp', 12000, (resolve) => {
+      runDebuggerRecovering(target, 'cdp', (resolve) => {
         const dbg = { tabId: target };
         chrome.debugger.sendCommand(dbg, method, params || {}, (result) => {
           const err = chrome.runtime.lastError;
@@ -931,6 +949,10 @@ const executors = {
     const target = tabId ?? null;
     if (target) {
       await chrome.debugger.detach({ tabId: target }).catch(() => {});
+      // Chrome 对扩展自己调用的 detach() 不触发 onDetach，注册表不会自己清——
+      // 这里要手动清注册，否则这个 tab 上后面的每条命令都报「not attached」，直到 tab 被关掉。
+      // 清掉之后下一条命令会经 ensurePersistentStealth → enableTaskStealth 重新 attach 并重注册伪装脚本。
+      stealthTabs.delete(target);
       return { ok: true, detached: target };
     }
     return { ok: false, error: 'no tabId' };
@@ -1275,7 +1297,7 @@ const executors = {
     // S164：stealthTabs 上的 tab 走持久 attach，跳过 attach/detach。
     const target = tabId ?? await getTaskTabId();
     return await ensurePersistentStealth(target).then((persistent) =>
-      runDebugger(target, 'evaluate', 12000, (resolve) => {
+      runDebuggerRecovering(target, 'evaluate', (resolve) => {
         const dbg = { tabId: target };
         chrome.debugger.sendCommand(dbg, 'Runtime.evaluate',
           { expression, returnByValue: true, awaitPromise: true },
