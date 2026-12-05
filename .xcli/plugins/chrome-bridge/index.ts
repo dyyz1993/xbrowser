@@ -367,7 +367,7 @@ export default function (xcli: XCLIAPI): void {
     parameters: z.object({
       cmd: z.string(),
       args: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe('JSON 参数（字符串或已解析对象均可）'),
-      client: z.string().optional().describe('目标浏览器：0/1/.../last（多浏览器连入时选择）'),
+      client: z.string().optional().describe('目标浏览器：auto（缺省，服务端默认路由：最近完成过 exec 的连接优先）/0/1/.../last（多浏览器连入时选择）'),
       task: z.string().optional().describe('任务名：显示在浏览器 tab 分组标题（🤖 <任务名>），空闲 10 分钟自动回收'),
       session: z.string().optional().describe('--session 同义词：映射到任务名（与全局 --session 统一路由一致）'),
       tabId: z.number().optional().describe('显式指定目标 tab（attach 接管后使用；缺省走任务组 tab）'),
