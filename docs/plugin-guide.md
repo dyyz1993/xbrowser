@@ -1103,9 +1103,7 @@ await page.waitForFunction(() => {
 ### Q: 插件加载顺序是什么？
 
 1. `./.xcli/plugins/`
-2. `../.xcli/plugins/`
-3. `~/.xcli/plugins/`
-4. `~/.xbrowser/plugins/`
+2. `~/.xbrowser/plugins/`
 
 同名插件：本地优先于全局，后加载覆盖先加载。
 

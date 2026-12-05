@@ -6,8 +6,6 @@ import { homedir } from 'os';
 
 const PLUGIN_DIRS = [
   resolve('.xcli/plugins'),
-  resolve('../.xcli/plugins'),
-  resolve(homedir(), '.xcli/plugins'),
   resolve(homedir(), '.xbrowser/plugins'),
 ];
 

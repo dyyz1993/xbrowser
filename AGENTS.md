@@ -827,7 +827,8 @@ xbrowser plugin validate <目录> [--json]             # 装之前 / 发之前�
 ```
 
 - **风险分级**：`high` = 能跑 shell / 生成代码，或「读凭证 + 联网」「读 cookie + 联网」；`medium` = 写文件、读凭证、读 cookie、用登录态；其余 `low`。
-- **安装闸门**在安装器内部——文件落地并校验之后、任何代码被加载之前，CLI / 命令链 / MCP 都绕不过：`low` 直接装；`high` 必须有人同意（终端里打印报告后询问；非终端——脚本、agent、命令链——直接拒绝并在错误里附上报告，重新执行时加 `--yes` 才算同意）；`medium` 只有来源未经审核时才询问（marketplace 上 `approved` 的条目打印一行披露后放行；npm / git / URL 来源一律按未审核处理）；本地目录是用户手边的代码，只提示不询问。
+- **安装闸门**在安装器内部——文件落地并校验之后、任何代码被加载之前，CLI / 命令链 / MCP 都绕不过：`low` 直接装；`high` 必须有人同意（终端里打印报告后询问；非终端——脚本、agent、命令链——直接拒绝并在错误里附上报告，重新执行时加 `--yes` 才算同意；`plugin install --json` 下错误进信封的 `error`，`data.code` 是 `PLUGIN_ACCESS_CONFIRMATION_REQUIRED`，`data.access` 是报告）；`medium` 只有来源未经审核时才询问（marketplace 上 `approved` 的条目打印一行披露后放行；npm / git / URL 来源一律按未审核处理）；本地目录是用户手边的代码，只提示不询问。
+- **安装器是 `@dyyz1993/xcli-core` 的**（2026-12-05 起，core ≥ 0.20.0）：`src/plugin/installer.ts` 只是 xbrowser 的门面——插件目录 `~/.xbrowser/plugins`、元数据字段 `xbrowser`、把 marketplace 注册成一种来源（`install-sources/marketplace.ts`，只负责把文件取到暂存目录）、装完拷 `shared/`。校验、闸门、原子就位、清单（`~/.xbrowser/plugins/.installed-plugins.json`）对所有来源一致，由 core 做。`plugin list` = 清单里的 + 清单之前装的（磁盘上有目录）+ 内置包。`analyzePlugin` / `formatAccessReport` 同样转调 core（`src/plugin/access-report.ts` 只补 xbrowser 的基础设施域名和 `loginWithHandoff`）。
 - **能力清单**（可在 `package.json` 的 `xbrowser.permissions` 里声明；不声明时 `validate` 会提示）：`shell` `dynamic-code` `env-secrets` `filesystem-write` `filesystem-read` `network` `cookies` `clipboard` `process-control`。声明了但不齐，`validate` 逐条警告 `uses "<能力>" but xbrowser.permissions does not declare it`。
 - **这是披露，不是沙箱**：静态读源码，不执行任何代码，也不阻止插件做这些事。真正的强制隔离（权限拒绝 / 进程外运行）是后续工作，别把这层当成安全边界。
 - 改判定的用例：故意写的坏样本（导入 `child_process`、读 `GITHUB_TOKEN`、POST 到外部主机）必须判 `high` 且证据落在对应行——`tests/plugin/access-report.test.ts` 第一组；它一旦变成「无害」，检测器就是摆设。
@@ -961,13 +962,12 @@ if (!page) throw new Error('需要浏览器页面');
 
 ### 10.5 加载顺序
 
-1. `./.xcli/plugins/`
-2. `../.xcli/plugins/`
-3. `~/.xcli/plugins/`
-4. `~/.xbrowser/plugins/`
-5. `dist/plugin-packs/` — 内置插件包（随 npm 包发），同名时被上面任何一项覆盖
+1. `./.xcli/plugins/`（仓库自己的插件主目录）
+2. `~/.xbrowser/plugins/`
+3. `dist/plugin-packs/` — 内置插件包（随 npm 包发），同名时被上面任何一项覆盖
 
 本地优先于全局。**开发时直接编辑 `.xcli/plugins/<name>/` 即可生效，无需 npm link。**
+**不再查找 `~/.xcli/plugins` 和上级目录的 `../.xcli/plugins`**（2026-12-05 起）：插件只从当前检出的 `.xcli/plugins/`、`~/.xbrowser/plugins/` 和内置包加载，放在用户家目录 `.xcli` 下的插件不会被加载。
 
 ### 10.6 查看插件能力
 

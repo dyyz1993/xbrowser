@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { join, resolve } from 'path';
 import { tmpdir } from 'os';
+import { PluginAccessConfirmationRequiredError, PluginAccessDeclinedError } from '@dyyz1993/xcli-core';
 
 
 const { mockGetPluginsDir, mockOutputEnvelope, mockOutputError, mockInstallerInstall, mockInstallerInstallFromMarketplace, mockInstallerInstallWithMarketplaceFallback, mockInstallerUninstall, mockInstallerList, mockReloadPlugin, mockGetPluginContract, mockGetPluginLoader } = vi.hoisted(() => ({
@@ -847,6 +848,106 @@ describe('plugin inspect / validate / install --yes', () => {
 
       expect(out).toContain('OK  ');
       expect(out).toContain('warning access risk is high but xbrowser.permissions is not declared');
+    });
+  });
+
+  describe('plugin install — refused by the access gate', () => {
+    const RISKY_REPORT = {
+      name: 'gated', version: '1.0.0', dir: '/plugins/gated', sites: [], infrastructureHosts: [], usesLoginState: false,
+      loginEvidence: [], capabilities: [{ id: 'shell', what: 'Run shell commands on this machine as your user', evidence: ['index.ts:1  execSync("ls")'] }],
+      declared: [], undeclared: [], risk: 'high', filesScanned: 1,
+    };
+
+    it('text: the message — report and all — is the error, exit code 1', async () => {
+      mockOutputError.mockImplementation(() => { process.exitCode = 1; });
+      mockInstallerInstallWithMarketplaceFallback.mockRejectedValueOnce(
+        new PluginAccessConfirmationRequiredError('gated', RISKY_REPORT as never, 'xbrowser'),
+      );
+
+      await handlePlugin(['install', 'gated'], {}, 'text');
+
+      expect(mockOutputEnvelope).not.toHaveBeenCalled();
+      expect(String(mockOutputError.mock.calls[0][0])).toContain('"gated" is not installed yet — its access risk is high');
+      expect(String(mockOutputError.mock.calls[0][0])).toContain('re-run the install with --yes');
+      expect(process.exitCode).toBe(1);
+    });
+
+    it('--json: error, code and report in the envelope, exit code 1', async () => {
+      mockInstallerInstallWithMarketplaceFallback.mockRejectedValueOnce(
+        new PluginAccessConfirmationRequiredError('gated', RISKY_REPORT as never, 'xbrowser'),
+      );
+
+      await handlePlugin(['install', 'gated'], {}, 'json');
+
+      expect(mockOutputEnvelope).toHaveBeenCalledWith(
+        {
+          success: false,
+          message: expect.stringContaining('nobody confirmed it'),
+          data: { code: 'PLUGIN_ACCESS_CONFIRMATION_REQUIRED', access: expect.objectContaining({ risk: 'high', name: 'gated' }) },
+        },
+        { command: 'plugin install' },
+        'json',
+      );
+      expect(process.exitCode).toBe(1);
+    });
+
+    it('a declined report is the other code', async () => {
+      mockInstallerInstallWithMarketplaceFallback.mockRejectedValueOnce(new PluginAccessDeclinedError('gated'));
+
+      await handlePlugin(['install', 'gated'], {}, 'yaml');
+
+      expect(mockOutputEnvelope).toHaveBeenCalledWith(
+        { success: false, message: expect.stringContaining('declined'), data: { code: 'PLUGIN_ACCESS_DECLINED', access: undefined } },
+        { command: 'plugin install' },
+        'yaml',
+      );
+      expect(process.exitCode).toBe(1);
+    });
+
+    it('passes a refused marketplace install on the same way (--from-marketplace)', async () => {
+      mockInstallerInstallFromMarketplace.mockRejectedValueOnce(
+        new PluginAccessConfirmationRequiredError('gated', RISKY_REPORT as never, 'xbrowser'),
+      );
+
+      await handlePlugin(['install', 'gated'], { 'from-marketplace': true }, 'json');
+
+      expect(mockOutputEnvelope.mock.calls[0][0]).toMatchObject({ success: false, data: { code: 'PLUGIN_ACCESS_CONFIRMATION_REQUIRED' } });
+      expect(mockInstallerInstall).not.toHaveBeenCalled();
+    });
+
+    it('any other failure is left to the caller, as before', async () => {
+      mockInstallerInstallWithMarketplaceFallback.mockRejectedValueOnce(new Error('network down'));
+
+      await expect(handlePlugin(['install', 'gated'], {}, 'text')).rejects.toThrow('network down');
+      expect(mockOutputEnvelope).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('plugin validate — the failure in the envelope', () => {
+    it('puts the first problem in error for a directory that does not exist', async () => {
+      const missing = join(root, 'no-such-plugin');
+
+      await handlePlugin(['validate', missing], {}, 'json');
+
+      const callArgs = mockOutputEnvelope.mock.calls[0][0] as { success: boolean; error: string; message: string; data: { dir: string; valid: boolean; errors: string[] } };
+      expect(callArgs.success).toBe(false);
+      expect(callArgs.message).toContain('1 problem(s): "');
+      expect(callArgs.message).toContain('is not a directory');
+      expect(callArgs.error).toBe(callArgs.message);
+      expect(callArgs.data).toMatchObject({ dir: missing, valid: false });
+      expect(callArgs.data.errors[0]).toContain('is not a directory');
+      expect(process.exitCode).toBe(1);
+    });
+
+    it('a valid plugin has no error', async () => {
+      const dir = make({ 'package.json': GOOD_PKG, 'index.ts': 'export default function () {}', 'README.md': '# x' });
+
+      await handlePlugin(['validate', dir], {}, 'json');
+
+      const callArgs = mockOutputEnvelope.mock.calls[0][0] as Record<string, unknown>;
+      expect(callArgs.success).toBe(true);
+      expect('error' in callArgs).toBe(false);
+      expect('message' in callArgs).toBe(false);
     });
   });
 
