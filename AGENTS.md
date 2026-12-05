@@ -1623,7 +1623,7 @@ tab 在后台、窗口最小化或被完全遮挡时页面不可见（页面里 
 
 2026-12-05 在 npmjs.com 上踩到的三个坑（标了来源）：
 
-- **带常驻调试器加载时，Cloudflare 人机验证会卡住**（各做过一次的对照，因果是推断）：桥接任务 tab 一创建就常驻挂调试器，带它加载时「请稍候…」转了好几分钟都没过（Ray ID 一直在换、拿不到 `cf_clearance`）；拆掉调试器后用 tabs API 刷新，几秒内加载完。干净加载的做法：`cdp-detach`（tabId 显式传）→ `navigate` / `tab-reload`（tabs API，加载期间没有调试器）→ 页面加载完再发命令，扩展自动重新 attach。「自动重新 attach」只在测试的假 chrome 里验过，真浏览器要等 1.5.8 加载后复核。判断是否加载完看 `tabs` 命令返回的标题（不走调试器），**不要在验证页反复 attach**。
+- **带常驻调试器加载时，Cloudflare 人机验证会卡住**（各做过一次的对照，因果是推断）：桥接任务 tab 一创建就常驻挂调试器，带它加载时「请稍候…」转了好几分钟都没过（Ray ID 一直在换、拿不到 `cf_clearance`）；拆掉调试器后用 tabs API 刷新，几秒内加载完。干净加载的做法：`cdp-detach`（tabId 显式传）→ `navigate` / `tab-reload`（tabs API，加载期间没有调试器）→ 页面加载完再发命令，扩展自动重新 attach——这一步 2026-12-05 已在真实浏览器里验过（扩展 1.5.8：`cdp-detach` → `navigate` → `evaluate` 返回正常）。判断是否加载完看 `tabs` 命令返回的标题（不走调试器），**不要在验证页反复 attach**。
 - **开干净 tab 用 `Target.createTarget`**：经 `chrome.debugger` 发它可以开一个加载期不带调试器的 tab（之后用 `Target.getTargetInfo` 拿 targetId）。`Target.getTargets` / `Target.closeTarget` 在这条通道上报 `Not allowed`，关 tab 用 `Page.close`。
 - **密码确认页上调试命令全被拒**（实测，原因未查明）：npm 点「Use password」进到「Confirm Password to Continue」后，这个 tab 上的每条 `chrome.debugger` 命令都报 `Cannot access a chrome-extension:// URL of different extension`（`tabs` API 看到的 URL 仍是原页面）；`tab-reload` 后恢复。这种页面只能人工输入。另外 `trustedClick` 的坐标落在视口外（y > `innerHeight`）时什么都不点、也不报错——先 `scrollIntoView` 再取新 rect。
 
