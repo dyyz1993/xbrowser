@@ -9,7 +9,7 @@
  *   - text:          "text=Submit" (case-insensitive substring)
  *   - text-exact:    "text=\"Submit\"" (exact match)
  *   - xpath:         "xpath=//div[@id='foo']"
- *   - role:          "role=button[name='Submit']"
+ *   - role:          "role=button[name='Submit']" (getByRole + name; accessible-name filter, issue #522)
  *   - chain:         "css=div >> text=Submit" (Playwright-compatible chain)
  */
 
@@ -17,8 +17,9 @@ import type {
   XBLocator, XBClickOptions, XBFillOptions, XBScreenshotOptions,
 } from './types.js';
 import type { XBPageImpl } from './page.js';
+import type { ParsedRoleSelector } from './selector-utils.js';
 import { waitForActionable, scrollIntoView } from './actionability.js';
-import { queryJS, queryAllJS } from './selector-utils.js';
+import { queryJS, queryAllJS, parseRoleSelector } from './selector-utils.js';
 import { probeEditor } from './editor-profile.js';
 
 export class XBLocatorImpl implements XBLocator {
@@ -551,6 +552,101 @@ export class XBLocatorImpl implements XBLocator {
         if (el) el.focus();
       })()
     `);
+  }
+}
+
+/**
+ * Locator for `role=<role>[name=…]` — getByRole(role, { name }) (issue #522).
+ *
+ * The selector itself carries the accessible-name filter (see selector-utils), so
+ * every query path is filtered the same way. What this subclass adds is the
+ * failure: when nothing carries the role under that name, actions fail with
+ * `no role "<role>" matching name "<name>"` instead of a generic actionability
+ * timeout — and never fall back to the first element of the role.
+ */
+export class RoleNamedLocator extends XBLocatorImpl {
+  private readonly roleInfo: ParsedRoleSelector;
+
+  constructor(page: XBPageImpl, selector: string) {
+    super(page, selector);
+    const parsed = parseRoleSelector(selector);
+    if (!parsed) throw new Error(`not a role selector: ${selector}`);
+    this.roleInfo = parsed;
+  }
+
+  private async _run<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (err) {
+      const roleMatch = await this.count().catch(() => 1);
+      if (roleMatch > 0) throw err;
+      throw new Error(
+        `no role "${this.roleInfo.role}" matching name "${this.roleInfo.name}" `
+        + `(${this.roleInfo.exact ? 'exact match' : 'case-insensitive substring'}; `
+        + 'accessible name = aria-label, else trimmed text)',
+      );
+    }
+  }
+
+  override async click(opts: XBClickOptions = {}): Promise<void> {
+    return this._run(() => super.click(opts));
+  }
+
+  override async fill(value: string, opts: XBFillOptions = {}): Promise<void> {
+    return this._run(() => super.fill(value, opts));
+  }
+
+  override async press(key: string, opts: { timeout?: number } = {}): Promise<void> {
+    return this._run(() => super.press(key, opts));
+  }
+
+  override async type(text: string, opts: { delay?: number; timeout?: number } = {}): Promise<void> {
+    return this._run(() => super.type(text, opts));
+  }
+
+  override async hover(opts: { timeout?: number; force?: boolean } = {}): Promise<void> {
+    return this._run(() => super.hover(opts));
+  }
+
+  override async check(opts: { timeout?: number } = {}): Promise<void> {
+    return this._run(() => super.check(opts));
+  }
+
+  override async uncheck(opts: { timeout?: number } = {}): Promise<void> {
+    return this._run(() => super.uncheck(opts));
+  }
+
+  override async selectOption(
+    value: string | string[] | { label?: string; value?: string; index?: number },
+  ): Promise<string[]> {
+    return this._run(() => super.selectOption(value));
+  }
+
+  override async screenshot(opts: XBScreenshotOptions = {}): Promise<Buffer> {
+    return this._run(() => super.screenshot(opts));
+  }
+
+  override async textContent(): Promise<string | null> {
+    return this._run(() => super.textContent());
+  }
+
+  override async waitFor(opts: { state?: 'visible' | 'hidden' | 'attached' | 'detached'; timeout?: number } = {}): Promise<void> {
+    if (opts.state === 'hidden' || opts.state === 'detached') {
+      const deadline = Date.now() + (opts.timeout ?? 30_000);
+      while (Date.now() < deadline) {
+        if ((await this.count().catch(() => 0)) === 0) return;
+        await this.page.waitForTimeout(50);
+      }
+      throw new Error(`Timeout waiting for hidden element: ${this.selector}`);
+    }
+    const deadline = Date.now() + (opts.timeout ?? 30_000);
+    while (Date.now() < deadline) {
+      if (opts.state === 'attached') {
+        if ((await this.count()) > 0) return;
+      } else if (await this.isVisible()) return;
+      await this.page.waitForTimeout(50);
+    }
+    return this._run(async () => { throw new Error(`Timeout waiting for element: ${this.selector}`); });
   }
 }
 

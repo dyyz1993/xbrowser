@@ -91,6 +91,136 @@ const EDITOR_SELECTOR =
 const TAGS_INPUT_SELECTOR =
   'input[placeholder*="标签"], input[placeholder*="tag"], input[class*="tag-input"], input[placeholder*="添加标签"]';
 
+/**
+ * 「我的文章」列表页的地址与结构（2026-12-05 核对）。
+ *
+ * - 旧地址 `https://juejin.cn/user/center/articles` 改版后渲染「页面不存在」，命令静默返回 `[]`（#524）。
+ * - 现入口是创作中心「内容管理 → 文章」：`https://juejin.cn/creator/center/content?tabtype=Article`
+ *   （创作中心 `https://juejin.cn/creator/center` 的文章标签页）。依据：本机命令归档里 2026-09-22 的一次
+ *   `goto` 落在这条地址上、HTTP 200；云端登录态下的 DOM 这次没能看到（导航超时，见 PR 说明），
+ *   所以结构只放「候选」，运行时先用只读探针数命中数再选。
+ * - 顺序：KNOWN 取第一个有命中的 → 都没命中时用 GENERIC（列表里所有 `/post/` 链接，数字取最近的卡片祖先）
+ *   → 仍然没有就明确返回空，并在 tip 里列出试过的选择器。
+ * - 数字/日期用通用 class 片段匹配（views / like / comment / time），不绑定某一版的 hash class。
+ */
+const SELECTORS = {
+  LIST_URL: 'https://juejin.cn/creator/center/content?tabtype=Article',
+  /** 卡片里的标题链接（先后顺序：任意文章链接 → 带 title class 的链接） */
+  TITLE_LINK: 'a[href*="/post/"], [class*="title"] a',
+  /** 卡片选择器（按优先级）。只列「一张卡片」级别的选择器——`[class*="entry"]` 这类会命中整个列表容器，不要加 */
+  KNOWN: [
+    { name: 'article-item', card: '[class*="article-item"]' },
+    { name: 'list-item', card: '[class*="list-item"]' },
+    { name: 'item', card: '.item' },
+  ],
+  /** 兜底：列表里任意文章链接，统计数字取最近的卡片祖先 */
+  GENERIC: { name: 'a[href^="/post/"]', link: 'a[href^="/post/"]', card: 'li, article, tr, [class*="item"]' },
+  STATS: {
+    views: '[class*="view"], [class*="read"]',
+    likes: '[class*="like"], [class*="digg"]',
+    comments: '[class*="comment"]',
+    date: '[class*="date"], [class*="time"]',
+  },
+  /** 风控弹层 / 页面不存在的文案（只读探针用；命中就报告，不重试） */
+  RISK_TEXT: /安全验证|滑动验证|滑块验证|操作频繁|访问过于频繁|异常流量|完成验证|验证码/,
+  NOT_FOUND_TEXT: /页面不存在|页面不存在或已删除|找不到页面|出错了/,
+} as const;
+
+interface ArticleRow {
+  title: string;
+  url: string;
+  views: string;
+  likes: string;
+  comments: string;
+  date: string;
+}
+
+/** 相对链接 → 绝对链接（去掉 query/hash） */
+function absoluteJuejinUrl(href: string): string {
+  if (/^https?:\/\//.test(href)) return href.split('?')[0];
+  return `https://juejin.cn${href.startsWith('/') ? '' : '/'}${href.split('?')[0]}`;
+}
+
+/** 在页面里跑的探针：每个候选选择器数命中数，外加页面状态（风控弹层 / 404 / 空白） */
+const ARTICLE_LIST_PROBE = (candidates: string[]): {
+  url: string;
+  title: string;
+  bodyChars: number;
+  riskDialog: boolean;
+  notFound: boolean;
+  counts: number[];
+} => {
+  const text = (document.body && document.body.innerText) || '';
+  return {
+    url: location.href,
+    title: document.title,
+    bodyChars: text.trim().length,
+    riskDialog: /安全验证|滑动验证|滑块验证|操作频繁|访问过于频繁|异常流量|完成验证|验证码/.test(text.slice(0, 4000)),
+    notFound: /页面不存在|页面不存在或已删除|找不到页面|出错了/.test(text.slice(0, 2000)),
+    counts: candidates.map((c) => document.querySelectorAll(c).length),
+  };
+};
+
+/** 在页面里跑的解析：按已知卡片选择器取行（卡片互相嵌套时只留最外层） */
+const PARSE_KNOWN_CARDS = (arg: { card: string; title: string; stats: Record<string, string>; limit: number }): Array<{
+  title: string; url: string; views: string; likes: string; comments: string; date: string;
+}> => {
+  const all = Array.from(document.querySelectorAll(arg.card));
+  const cards = all.filter((c) => !all.some((o) => o !== c && o.contains(c)));
+  const items: Array<{ title: string; url: string; views: string; likes: string; comments: string; date: string }> = [];
+  for (const card of cards) {
+    if (items.length >= arg.limit) break;
+    // 标题链接必须是文章链接：侧栏 / 菜单里带 title class 的 <a> 不算
+    const links = Array.from(card.querySelectorAll(arg.title));
+    const titleEl = links.find((el) => /\/post\/\d+/.test(el.getAttribute('href') || ''));
+    const title = titleEl && titleEl.textContent ? titleEl.textContent.trim() : '';
+    if (!titleEl || !title) continue;
+    const pick = (sel: string): string => {
+      const el = card.querySelector(sel);
+      return el && el.textContent ? el.textContent.trim() : '';
+    };
+    items.push({
+      title,
+      url: titleEl.getAttribute('href') || '',
+      views: pick(arg.stats.views),
+      likes: pick(arg.stats.likes),
+      comments: pick(arg.stats.comments),
+      date: pick(arg.stats.date),
+    });
+  }
+  return items;
+};
+
+/** 在页面里跑的解析（兜底）：每个 `/post/` 链接一行，统计数字取最近的卡片祖先 */
+const PARSE_GENERIC_LINKS = (arg: { link: string; card: string; stats: Record<string, string>; limit: number }): Array<{
+  title: string; url: string; views: string; likes: string; comments: string; date: string;
+}> => {
+  const items: Array<{ title: string; url: string; views: string; likes: string; comments: string; date: string }> = [];
+  const seen = new Set<string>();
+  for (const a of Array.from(document.querySelectorAll(arg.link))) {
+    if (items.length >= arg.limit) break;
+    const href = a.getAttribute('href') || '';
+    if (!/\/post\/\d+/.test(href)) continue;
+    const title = (a.textContent || '').trim();
+    if (!title || seen.has(href)) continue;
+    seen.add(href);
+    const card = a.closest(arg.card);
+    const pick = (sel: string): string => {
+      const el = card ? card.querySelector(sel) : null;
+      return el && el.textContent ? el.textContent.trim() : '';
+    };
+    items.push({
+      title,
+      url: href,
+      views: pick(arg.stats.views),
+      likes: pick(arg.stats.likes),
+      comments: pick(arg.stats.comments),
+      date: pick(arg.stats.date),
+    });
+  }
+  return items;
+};
+
 /** 从 URL 提取掘金草稿（编辑器自动保存后 URL 从 /editor/drafts/new 落到 /editor/drafts/<id>） */
 function draftFromUrl(url: string): { id: string; url: string } | null {
   const m = url.match(/juejin\.cn\/editor\/drafts\/(\d+)/);
@@ -823,12 +953,12 @@ export default function (xcli: XCLIAPI): void {
   });
 
   site.command('fetch-articles', {
-    description: '获取当前登录用户的掘金文章列表',
+    description: '获取当前登录用户的掘金文章列表（创作中心 → 内容管理）',
     loginRequired: 'required',
     scope: 'browser',
     parameters: z.object({
       limit: z.number().optional().default(20).describe('获取文章数量上限'),
-      cursor: z.string().optional().describe('分页游标（可选）'),
+      cursor: z.string().optional().describe('分页游标（可选；列表页不分页时无效果）'),
     }),
     examples: [
       { cmd: 'xbrowser juejin fetch-articles', description: '获取我的文章列表' },
@@ -841,63 +971,62 @@ export default function (xcli: XCLIAPI): void {
       const cdpTips = buildCdpTips(ctx as unknown as Record<string, unknown>);
 
       try {
-        await page.goto('https://juejin.cn/user/center/articles', {
+        await page.goto(SELECTORS.LIST_URL, {
           waitUntil: 'domcontentloaded',
           timeout: 15000,
         });
         await page.waitForLoadState('domcontentloaded');
         await randomPause(2100, 3900);
 
-        const articles = await page.evaluate((maxItems: number) => {
-          const items: Array<{
-            title: string;
-            url: string;
-            views: string;
-            likes: string;
-            comments: string;
-            date: string;
-          }> = [];
+        // 1) 只读探针：每个候选数命中数（已知卡片 → 通用链接），同时看页面状态
+        const probeSelectors = [...SELECTORS.KNOWN.map((k) => k.card), SELECTORS.GENERIC.link];
+        const probe = await page.evaluate(ARTICLE_LIST_PROBE, probeSelectors) as Awaited<ReturnType<typeof ARTICLE_LIST_PROBE>>;
 
-          let cards = document.querySelectorAll(
-            '[class*="article-item"], [class*="list-item"], [class*="entry"]'
-          );
-          if (cards.length === 0) {
-            cards = document.querySelectorAll('.item');
-          }
+        if (probe.riskDialog) {
+          // ERR-20261205-002：掘金 × 云端出口 IP 会弹风控。不重试、不点击，交给人工。
+          return ok([], [
+            ...cdpTips,
+            `掘金弹出了风控验证（页面 ${probe.url}）：请在 viewer 里手动完成验证后重新执行本命令`,
+          ]);
+        }
 
-          cards.forEach((card) => {
-            if (items.length >= maxItems) return;
-            const titleEl = card.querySelector('[class*="title"] a, a[class*="title"], h3 a, h2 a')
-              || card.querySelector('a[href*="/post/"]');
-            const viewsEl = card.querySelector('[class*="view"], [class*="read"]')
-              || card.querySelector('[class*="count"]');
-            const likesEl = card.querySelector('[class*="like"], [class*="digg"]')
-              || card.querySelector('[class*="zan"]');
-            const commentsEl = card.querySelector('[class*="comment"]')
-              || card.querySelector('[class*="message"]');
-            const dateEl = card.querySelector('[class*="date"], [class*="time"]')
-              || card.querySelector('[class*="meta"] span');
+        // 2) 选结构：已知卡片（按顺序，第一个有命中的）→ 通用 /post/ 链接 → 明确的空结果
+        const knownIndex = probe.counts.findIndex((n, i) => i < SELECTORS.KNOWN.length && n > 0);
+        const genericCount = probe.counts[probe.counts.length - 1] || 0;
+        const tried = [
+          ...SELECTORS.KNOWN.map((k, i) => `${k.name}(${probe.counts[i] || 0})`),
+          `${SELECTORS.GENERIC.name}(${genericCount})`,
+        ].join('、');
 
-            const title = titleEl?.textContent?.trim() || '';
-            if (title) {
-              items.push({
-                title,
-                url: titleEl?.getAttribute('href') || '',
-                views: viewsEl?.textContent?.trim() || '',
-                likes: likesEl?.textContent?.trim() || '',
-                comments: commentsEl?.textContent?.trim() || '',
-                date: dateEl?.textContent?.trim() || '',
-              });
-            }
-          });
+        let articles: ArticleRow[] = [];
+        let used = '';
+        if (knownIndex >= 0) {
+          const k = SELECTORS.KNOWN[knownIndex];
+          used = k.name;
+          articles = await page.evaluate(PARSE_KNOWN_CARDS, {
+            card: k.card, title: SELECTORS.TITLE_LINK, stats: { ...SELECTORS.STATS }, limit: params.limit,
+          }) as ArticleRow[];
+        } else if (genericCount > 0) {
+          used = SELECTORS.GENERIC.name;
+          articles = await page.evaluate(PARSE_GENERIC_LINKS, {
+            link: SELECTORS.GENERIC.link, card: SELECTORS.GENERIC.card, stats: { ...SELECTORS.STATS }, limit: params.limit,
+          }) as ArticleRow[];
+        }
+        articles = articles.map((row) => ({ ...row, url: row.url ? absoluteJuejinUrl(row.url) : '' }));
 
-          return items;
-        }, params.limit) as Array<{ title: string; url: string; views: string; likes: string; comments: string; date: string }>;
+        if (articles.length === 0) {
+          // 没有点错任何东西：把试过的选择器和页面状态报出来，由人确认当前结构
+          const state = probe.notFound ? '页面显示「页面不存在」' : probe.bodyChars < 50 ? '页面近乎空白（可能还在加载或被拦截）' : `正文 ${probe.bodyChars} 字`;
+          return ok([], [
+            ...cdpTips,
+            `未找到文章卡片：页面 ${probe.url}（${state}）；已尝试 ${tried}${used ? `，用 ${used} 解析出 0 行` : ''}。请在 viewer 里打开该页确认文章列表的当前地址与结构，再更新 SELECTORS`,
+          ]);
+        }
 
         return ok(articles, [
-            ...cdpTips,
-            `获取 ${articles.length} 篇文章`,
-          ]);
+          ...cdpTips,
+          `获取 ${articles.length} 篇文章（结构：${used}）`,
+        ]);
       } catch (error) {
         return fail(error instanceof Error ? error.message : '未知错误', cdpTips);
       }

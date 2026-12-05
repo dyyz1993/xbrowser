@@ -13,7 +13,9 @@ export const findCommand = registerCommand({
   parameters: z.object({
     strategy: z.enum(['text', 'role', 'label', 'placeholder', 'testid', 'alt', 'title', 'first', 'last', 'nth']),
     value: z.string(),
-    name: z.string().optional(),
+    name: z.string().optional().describe(
+      'Accessible name for strategy=role (aria-label, else trimmed text): case-insensitive substring, exact=true needs the whole name; no match fails with "no role … matching name …"',
+    ),
     exact: z.boolean().optional().default(false),
     operation: z.string().optional().describe('Trailing operation syntax, e.g. click, fill "text", type "text"'),
     action: actionSchema.optional().describe('Action to perform when not using trailing operation syntax'),

@@ -27,7 +27,7 @@ import type { XBContextImpl } from './context.js';
 import type { XBBrowserImpl } from './browser.js';
 import { XBMouseImpl } from './mouse.js';
 import { XBKeyboardImpl } from './keyboard.js';
-import { XBLocatorImpl } from './locator.js';
+import { XBLocatorImpl, RoleNamedLocator } from './locator.js';
 import { XBElementHandleImpl } from './element-handle.js';
 import { MediaService } from './page-media.js';
 import { FileInputService } from './page-file-input.js';
@@ -39,7 +39,7 @@ import { NavigationService } from './page-navigation.js';
 import { DomQueryService } from './page-dom.js';
 import { RuntimeEvaluationService } from './page-runtime.js';
 import { FrameInputService } from './page-frame-input.js';
-import { queryJS } from './selector-utils.js';
+import { queryJS, buildRoleSelector } from './selector-utils.js';
 
 
 type XBConsoleType = 'log' | 'debug' | 'info' | 'error' | 'warning' | 'dir' | 'dirxml' | 'table' | 'trace' | 'clear' | 'startGroup' | 'startGroupCollapsed' | 'endGroup' | 'assert' | 'profile' | 'profileEnd' | 'count' | 'timeEnd';
@@ -626,34 +626,17 @@ export class XBPageImpl implements XBPage {
     return this.locator(`xpath=//*[contains(text(),'${escaped}')]`);
   }
 
+  /**
+   * `getByRole(role, { name })`. Without `name`: CSS over native tags + `[role="…"]`.
+   * With `name`: the role's elements are filtered by accessible name — `aria-label`
+   * first, else the trimmed text content. `name` is a CASE-INSENSITIVE SUBSTRING
+   * match (e.g. `'submit'` matches `Submit`); `exact: true` needs the whole
+   * accessible name (case-sensitive). No match → "no role … matching name …".
+   * See `buildRoleSelector` / `RoleNamedLocator`.
+   */
   getByRole(role: string, opts?: { name?: string; exact?: boolean }): XBLocator {
-    // Map ARIA roles to native HTML tags (implicit roles)
-    const ROLE_TO_TAGS: Record<string, string[]> = {
-      button: ['button'],
-      link: ['a[href]'],
-      heading: ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'],
-      textbox: ['input[type="text"]', 'input:not([type])', 'textarea'],
-      checkbox: ['input[type="checkbox"]'],
-      radio: ['input[type="radio"]'],
-      searchbox: ['input[type="search"]'],
-      combobox: ['select'],
-      img: ['img'],
-      navigation: ['nav'],
-      article: ['article'],
-      banner: ['header'],
-      contentinfo: ['footer'],
-      main: ['main'],
-      complementary: ['aside'],
-    };
-    const tags = ROLE_TO_TAGS[role] || [];
-    const tagSel = tags.length > 0 ? tags.join(',') + ',' : '';
-    let sel = `${tagSel}[role="${role}"]`;
-    if (opts?.name) {
-      sel += opts.exact
-        ? `[aria-label="${opts.name}"]`
-        : `[aria-label*="${opts.name}"]`;
-    }
-    return this.locator(sel);
+    const sel = buildRoleSelector(role, opts);
+    return opts?.name ? new RoleNamedLocator(this, sel) : this.locator(sel);
   }
 
   getByLabel(label: string, opts?: { exact?: boolean }): XBLocator {

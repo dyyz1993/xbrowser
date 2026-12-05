@@ -53,12 +53,109 @@ const deepQueryIIFE = `(function(mainExpr) {
   return scanRoot(document);
 })`;
 
+// ── role= selectors (getByRole with a name, issue #522) ──────────────────────
+
+/** ARIA roles that map to native HTML tags (implicit roles). */
+export const ROLE_TO_TAGS: Record<string, string[]> = {
+  button: ['button'],
+  link: ['a[href]'],
+  heading: ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'],
+  textbox: ['input[type="text"]', 'input:not([type])', 'textarea'],
+  checkbox: ['input[type="checkbox"]'],
+  radio: ['input[type="radio"]'],
+  searchbox: ['input[type="search"]'],
+  combobox: ['select'],
+  img: ['img'],
+  navigation: ['nav'],
+  article: ['article'],
+  banner: ['header'],
+  contentinfo: ['footer'],
+  main: ['main'],
+  complementary: ['aside'],
+};
+
+const ROLE_SELECTOR_RE = /^role=([^\[\]]+)\[(?:name='((?:[^'\\]|\\.)*)'|name="((?:[^"\\]|\\.)*)")\]$/;
+
+export interface ParsedRoleSelector {
+  role: string;
+  /** CSS for every element carrying the role (native tags + explicit role attribute) */
+  css: string;
+  name: string;
+  exact: boolean;
+}
+
+export function parseRoleSelector(selector: string): ParsedRoleSelector | null {
+  const m = ROLE_SELECTOR_RE.exec(selector);
+  if (!m) return null;
+  const exact = m[3] !== undefined;
+  return {
+    role: m[1],
+    css: roleCandidatesCss(m[1]),
+    name: (exact ? m[3] : m[2]).replace(/\\(['"])/g, '$1'),
+    exact,
+  };
+}
+
+/** CSS matching native tags + `[role="…"]` for a role. */
+export function roleCandidatesCss(role: string): string {
+  const tags = ROLE_TO_TAGS[role] || [];
+  return `${tags.length > 0 ? tags.join(',') + ',' : ''}[role="${role}"]`;
+}
+
+/**
+ * Selector for `getByRole(role, { name })`.
+ *
+ * WITHOUT a name: plain CSS (native tags + `[role="…"]`) — unchanged behaviour.
+ * WITH a name: `role=<role>[name='…']` (case-insensitive substring) or
+ * `role=<role>[name="…"]` (exact: whole accessible name, case-sensitive), resolved
+ * in the page by `roleFilterMainJS` — CSS cannot match trimmed text, so the name
+ * filter has to run on the element. Accessible name used here: `aria-label` when it
+ * is non-blank, otherwise the whitespace-trimmed `textContent`.
+ */
+export function buildRoleSelector(
+  role: string,
+  opts?: { name?: string; exact?: boolean },
+): string {
+  const css = roleCandidatesCss(role);
+  const name = opts?.name;
+  if (!name) return css;
+  return opts?.exact
+    ? `role=${role}[name="${name.replace(/["\\]/g, '\\$&')}"]`
+    : `role=${role}[name='${name.replace(/['\\]/g, '\\$&')}']`;
+}
+
+/**
+ * Page-side expression: every element with the role whose accessible name matches.
+ * `all=false` returns the first match (or null); `all=true` returns the array.
+ */
+function roleFilterMainJS(selector: string, all: boolean): string {
+  const parsed = parseRoleSelector(selector);
+  if (!parsed) return all ? '[]' : 'null';
+  return `(() => {
+    const css = ${JSON.stringify(parsed.css)}, name = ${JSON.stringify(parsed.name)}, exact = ${parsed.exact};
+    const accName = (el) => {
+      const aria = el.getAttribute('aria-label');
+      if (aria !== null && aria.trim() !== '') return aria.trim();
+      return (el.textContent || '').replace(/\\s+/g, ' ').trim();
+    };
+    const norm = (s) => exact ? s : s.toLowerCase();
+    const target = norm(name);
+    const hit = (el) => {
+      const n = norm(accName(el));
+      return exact ? n === target : n.includes(target);
+    };
+    const els = Array.prototype.filter.call(document.querySelectorAll(css), hit);
+    return ${all ? 'els' : '(els[0] || null)'};
+  })()`;
+}
+
 /** Main-document-only query (previous queryJS behavior). */
 function queryMainJS(selector: string): string {
   if (selector.startsWith('xpath=')) {
     const xpath = JSON.stringify(selector.slice(6));
     return `document.evaluate(${xpath}, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue`;
   }
+  if (selector.startsWith('role=')) return roleFilterMainJS(selector, false);
   // text= selector (used by recorder textFallback). Format:
   //   text=Foo      (substring, case-insensitive)
   //   text="Foo"    (exact, case-sensitive — quoted form)
@@ -127,6 +224,7 @@ export function queryAllJS(selector: string): string {
     const xpath = JSON.stringify(selector.slice(6));
     return `(() => { const it = document.evaluate(${xpath}, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null); const r=[]; for(let i=0;i<it.snapshotLength;i++) r.push(it.snapshotItem(i)); return r; })()`;
   }
+  if (selector.startsWith('role=')) return roleFilterMainJS(selector, true);
   if (selector.startsWith('text=') || selector.startsWith('popup-text=')) {
     // Reuse queryJS logic but return array
     return `(() => { const el = ${queryJS(selector)}; return el ? [el] : []; })()`;
@@ -150,6 +248,7 @@ function queryAllMainJS(selector: string): string {
     const xpath = JSON.stringify(selector.slice(6));
     return `(() => { const it = document.evaluate(${xpath}, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null); const r=[]; for(let i=0;i<it.snapshotLength;i++) r.push(it.snapshotItem(i)); return r; })()`;
   }
+  if (selector.startsWith('role=')) return roleFilterMainJS(selector, true);
   if (selector.startsWith('text=') || selector.startsWith('popup-text=')) {
     return `(() => { const el = (${queryMainJS(selector)}); return el ? [el] : []; })()`;
   }
@@ -194,6 +293,7 @@ export function nthQueryJS(selector: string, index: number): string {
     }
     return `(() => { const it = document.evaluate(${xpath}, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null); return it.snapshotItem(${index}); })()`;
   }
+  if (selector.startsWith('role=')) return queryMainJS(selector);
   if (selector.startsWith('text=') || selector.startsWith('popup-text=')) {
     return queryJS(selector);
   }
@@ -212,6 +312,7 @@ export function countJS(selector: string): string {
     const xpath = JSON.stringify(selector.slice(6));
     return `document.evaluate(${xpath}, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null).snapshotLength`;
   }
+  if (selector.startsWith('role=')) return `(${roleFilterMainJS(selector, true)}).length`;
   if (selector.startsWith('text=') || selector.startsWith('popup-text=')) {
     return `(${queryJS(selector)} ? 1 : 0)`;
   }
