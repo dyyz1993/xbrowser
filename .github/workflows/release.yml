@@ -11,7 +11,8 @@ name: Release
 #   4. marketplace — 变更过的插件自动上架/更新（比版本号，本地 > 线上才发）
 #      插件上架后 xbrowser.dev 网站数据自动更新（服务端 DB 驱动，无需部署前端）
 #
-# 所需 secrets：NPM_TOKEN（npm 发布）、XBROWSER_MARKETPLACE_TOKEN（插件上架）。
+# 所需 secrets：XBROWSER_MARKETPLACE_TOKEN（插件上架）。npm 发布走 Trusted Publishing（OIDC），
+#   不用 NPM_TOKEN（需要 environment production + permissions id-token: write + node 24）。
 
 on:
   push:
