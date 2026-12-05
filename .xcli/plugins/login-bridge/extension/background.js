@@ -184,11 +184,21 @@ const WS_BRIDGE = 'ws://[::1]:9346';
     return actions;
   }
 
+  /**
+   * #538 重连风暴：要不要为 bridge 的 WS 新开连接？只有「OPEN 的 socket」不需要。
+   * 没有 socket、CONNECTING / CLOSING / CLOSED 都算需要——调用方先把旧的关掉再开新的，
+   * 一个扩展任何时刻最多一条连接（旧连接 TCP 不死、照样回 pong，服务端回收不掉）。
+   */
+  function shouldReconnect(socket) {
+    return !socket || socket.readyState !== 1;
+  }
+
   return {
     VISIBILITY_STEALTH_SOURCE: VISIBILITY_STEALTH_SOURCE,
     DIALOG_SUPPRESSION_SOURCE: DIALOG_SUPPRESSION_SOURCE,
     generateMousePath: generateMousePath,
     planWarmup: planWarmup,
+    shouldReconnect: shouldReconnect,
   };
 });
 
@@ -1720,16 +1730,23 @@ function badge(text, color) {
 }
 
 function connectWS() {
-  try { ws = new WebSocket(WS_BRIDGE); } catch { scheduleReconnect(); return; }
+  // #538 重连风暴：一个扩展任何时刻只留一条连接。socket 还 OPEN 就什么都不做；否则先把旧的
+  // 关掉再开新的。下面的回调只认自己那条 socket：被替换的旧 socket 迟到的 onclose 不得把
+  // 新 socket 的引用置空（旧代码 `ws = null` 之后下一个 alarm 再开一条，风暴即由此而来）
+  if (!StealthCommon.shouldReconnect(ws)) return;
+  if (ws) { const stale = ws; ws = null; try { stale.close(); } catch {} }
+  let sock;
+  try { sock = new WebSocket(WS_BRIDGE); } catch { scheduleReconnect(); return; }
+  ws = sock;
   wsStartedAt = Date.now();
-  ws.onopen = () => {
+  sock.onopen = () => {
     backoff = 1000; badge('ON', '#238636');
     // S212：上报扩展身份 → 服务端持久化 extId（revive 命令据此开 popup 页唤醒死透的 SW）
-    try { ws.send(JSON.stringify({ hello: true, extId: chrome.runtime.id, v: chrome.runtime.getManifest ? chrome.runtime.getManifest().version : '?' })); } catch {}
+    try { sock.send(JSON.stringify({ hello: true, extId: chrome.runtime.id, v: chrome.runtime.getManifest ? chrome.runtime.getManifest().version : '?' })); } catch {}
   };
-  ws.onclose = () => { ws = null; badge('off', '#8b949e'); scheduleReconnect(); };
-  ws.onerror = () => { try { ws.close(); } catch {} };
-  ws.onmessage = async (ev) => {
+  sock.onclose = () => { if (ws !== sock) return; ws = null; badge('off', '#8b949e'); scheduleReconnect(); };
+  sock.onerror = () => { try { sock.close(); } catch {} };
+  sock.onmessage = async (ev) => {
     lastServerActivity = Date.now(); // 任何来帧（含 ka）都证明 socket 活着
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
@@ -1742,7 +1759,7 @@ function connectWS() {
     if (!READ_ONLY_CMDS.has(cmd)) touchTaskActivity();
     // 显式 tabId 的命令不经过 getTaskTabId：在这里写动作级状态
     if (args && args.tabId != null) noteAction(args.tabId, describeAction(cmd, args));
-    const reply = (payload) => { try { ws?.send(JSON.stringify({ id, ...payload })); } catch {} };
+    const reply = (payload) => { try { sock.send(JSON.stringify({ id, ...payload })); } catch {} };
     const exec = executors[cmd];
     if (!exec) { reply({ ok: false, error: `unknown cmd: ${cmd}` }); return; }
     try { reply({ ok: true, data: await exec(args || {}) }); }
