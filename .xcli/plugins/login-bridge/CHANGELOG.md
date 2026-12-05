@@ -1,3 +1,11 @@
+## [1.5.7] - 2026-12-05
+
+### Changed
+- **`import-from-chrome` 优先走 chrome-bridge 通道读 cookie**（#515 的实现，本版才上架）：
+  经 chrome-bridge 的 `get-site-cookies` 只读读取 Chrome 里的站点 cookie（不开 tab、不挂调试器），
+  在 daemon 里无人值守也能跑，`XBROWSER_BRIDGE_HTTP` 指向哪里就读哪里。bridge 连不上、
+  或扩展未连接时，退回原来的 hack-browser-data 导出；结果里的 `via` 写明本次走的哪条路
+
 ## [1.5.6] - 2026-11-26
 
 ### Added

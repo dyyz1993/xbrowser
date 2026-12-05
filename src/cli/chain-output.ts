@@ -43,16 +43,22 @@ export function printChainResult(chainResult: ChainExecutionResult): void {
  * It is the envelope a single command prints; `meta.raw` says which line of
  * input it answers to. Tips and the reason a chain stopped go to stderr, as
  * they do for a single command — nothing but envelopes reaches stdout.
+ *
+ * With `--yaml` it is the same envelopes as YAML documents, one per command.
+ * A single command's `--yaml` output has no document marker (xcli-core prints
+ * bare `key: value` lines), so the stream needs one between documents to stay
+ * parseable: the documents are separated by `---`, and the first has none.
  */
-export function printChainResultJsonLines(chainResult: ChainExecutionResult): void {
-  for (const step of chainResult.steps) {
+export function printChainResultJsonLines(chainResult: ChainExecutionResult, mode: 'json' | 'yaml' = 'json'): void {
+  chainResult.steps.forEach((step, index) => {
+    if (mode === 'yaml' && index > 0) console.log('---');
     outputEnvelope(
       { success: step.success, data: step.data, message: step.message, tips: step.tips, duration: step.duration },
       { command: step.command, raw: step.raw, ...(step.hookOutputs?.length ? { hooks: step.hookOutputs } : {}) },
-      'json',
-      { compact: true },
+      mode,
+      { compact: mode === 'json' },
     );
-  }
+  });
   if (chainResult.stoppedReason) {
     console.error(`Stopped: ${chainResult.stoppedReason}`);
   }
