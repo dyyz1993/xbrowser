@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.3] - 2026-12-05
+
+### Changed
+- `fetch-articles` 改走掘金内容接口（`POST content_api.juejin.cn/content_api/v1/article/query_list`，从会话页的页面上下文带 cookie 请求），不再抓创作中心页面的 DOM：行结构不变（`title / url / views / likes / comments / date`），`--cursor` 现在真正用于翻页（tip 里给出下一页游标）。接口报错（`err_code` 非 0 / HTTP 非 2xx / 网络异常）直接失败并带上请求与响应片段，不再返回空的「成功」（xbrowser #532）。
+
 ## [4.0.2] - 2026-11-25
 
 ### Fixed
