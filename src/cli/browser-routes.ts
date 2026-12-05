@@ -1,5 +1,6 @@
 import { executeCommand } from '../executor.js';
 import { outputEnvelope, outputResult, outputError } from './output.js';
+import { printTextModeTips } from './tips-output.js';
 import { normalizeSelector } from '../utils/selector.js';
 import { asZodSchema } from '../utils/zod-internal.js';
 import { normalizeKebabParams } from '../utils/kebab-params.js';
@@ -636,6 +637,9 @@ export async function handleBrowserCommand(
       outputResult(result.data, mode);
     }
   }
+  // Warn / error tips are not JSON-only (issue #523): text mode gets them on
+  // stderr too, same ⚠️ marker; stdout's data format is untouched.
+  if (mode !== 'json' && mode !== 'yaml') printTextModeTips(result.tips);
 
   // Write to file if --output is specified (e.g. scrape --output result.md).
   // Skip when the handler already wrote the file itself — detected by an

@@ -61,12 +61,12 @@ export interface OutputEnvelopeMeta {
 }
 
 /** A tip's message, whether it arrived as a Tip object or as a plain string */
-function tipMessage(tip: Tip | string): string {
+export function tipMessage(tip: Tip | string): string {
   return typeof tip === 'string' ? tip : tip.message;
 }
 
 /** A plain string is an info tip: it carries no level of its own */
-function tipLevel(tip: Tip | string): TipLevel {
+export function tipLevel(tip: Tip | string): TipLevel {
   return typeof tip === 'string' ? 'info' : tip.level;
 }
 
