@@ -108,19 +108,26 @@ describe('a result\'s tips in the --yaml envelope', () => {
   });
 });
 
-describe('a result\'s tips in text mode', () => {
-  it('change nothing: the data on stdout, no envelope, no tips here', () => {
+describe("a result's tips in text mode", () => {
+  it('print warn/error tips to stderr with ⚠️ while the data stays clean on stdout', () => {
     outputEnvelope({ success: true, data: { ok: true, url: 'https://example.com' }, tips: [tip.warn('w'), tip.info('i')] }, { command: 'goto' }, 'text');
 
     expect(stdout()).toContain('https://example.com');
     expect(stdout()).not.toContain('warnings');
+    expect(stderr()).toBe('  ⚠️ w');
+  });
+
+  it('keep info tips silent to avoid noise', () => {
+    outputEnvelope({ success: true, data: { ok: true }, tips: [tip.info('hint'), 'plain string info'] }, { command: 'goto' }, 'text');
+
     expect(stderr()).toBe('');
   });
 
-  it('still print the error and set the exit code on failure', () => {
+  it('still print the error and set the exit code on failure, warn tips included', () => {
     outputEnvelope({ success: false, data: null, message: 'nope', tips: [tip.warn('w')] }, { command: 'goto' }, 'text');
 
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('nope'));
+    expect(errorSpy).toHaveBeenCalledWith('  ⚠️ w');
     expect(process.exitCode).toBe(1);
     expect(stdout()).not.toContain('warnings');
   });
