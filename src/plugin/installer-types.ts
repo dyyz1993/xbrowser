@@ -13,6 +13,6 @@ export interface InstalledPlugin {
 export interface InstallOptions {
   name?: string;
   force?: boolean;
-  /** the caller read the plugin's access report and accepts it (see access-gate.ts) */
+  /** the caller read the plugin's access report and accepts it (the framework installer's access gate) */
   yes?: boolean;
 }

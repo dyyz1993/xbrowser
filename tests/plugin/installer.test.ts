@@ -1,399 +1,489 @@
+/**
+ * src/plugin/installer.ts — xbrowser's front for the framework's installer.
+ *
+ * The installer itself (fetching, the access gate, moving into place, the
+ * manifest) is `@dyyz1993/xcli-core`'s and is tested there. What is asserted
+ * here is the front: what it passes on, what it adds, how the result comes
+ * back, and that nothing reaches the plugins directory without going through it.
+ */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdirSync, writeFileSync, rmSync } from 'fs';
-import { resolve } from 'path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { dirname, join } from 'path';
 import { tmpdir } from 'os';
+import { PassThrough } from 'stream';
+import {
+  PluginAccessConfirmationRequiredError,
+  PluginAlreadyInstalledError,
+  PluginInstaller as CorePluginInstaller,
+  type AcquireContext,
+  type InstalledPlugin as CoreInstalledPlugin,
+} from '@dyyz1993/xcli-core';
+import type { MockInstance } from 'vitest';
 
-const TEST_DIR = resolve(tmpdir(), 'xbrowser-test-installer');
+vi.mock('../../src/config.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/config.js')>();
+  return {
+    ...actual,
+    // no registry round trip in a unit test: a bare name is the first candidate
+    resolveNpmPackageWithFallback: async (name: string) => `@xbrowser/xbrowser-plugin-${name}`,
+  };
+});
 
-vi.mock('../../src/plugin/install-sources/local.js', () => ({
-  installFromLocal: vi.fn(),
-}));
-vi.mock('../../src/plugin/install-sources/npm.js', () => ({
-  installFromNpm: vi.fn(),
-}));
-vi.mock('../../src/plugin/install-sources/git.js', () => ({
-  installFromGit: vi.fn(),
-}));
-vi.mock('../../src/plugin/install-sources/url.js', () => ({
-  installFromUrl: vi.fn(),
-}));
-vi.mock('../../src/plugin/install-sources/marketplace.js', () => ({
-  installFromMarketplace: vi.fn(),
+vi.mock('../../src/plugin/builtin-packs.js', () => ({
+  isBuiltinPack: (name: string) => name === 'api-search',
+  listBuiltinPacks: () => [
+    {
+      name: 'api-search',
+      path: '/app/dist/plugin-packs/api-search',
+      version: '1.0.0',
+      description: 'Public API search',
+      sites: [{ name: 'maven', description: '', commands: ['search'] }],
+    },
+  ],
 }));
 
-import { PluginInstaller } from '../../src/plugin/installer.js';
-import { installFromLocal } from '../../src/plugin/install-sources/local.js';
-import { installFromNpm } from '../../src/plugin/install-sources/npm.js';
-import { installFromGit } from '../../src/plugin/install-sources/git.js';
-import { installFromUrl } from '../../src/plugin/install-sources/url.js';
+import { PluginInstaller, sourceLabel } from '../../src/plugin/installer.js';
 import type { InstalledPlugin } from '../../src/plugin/installer-types.js';
 
-function makePlugin(overrides: Partial<InstalledPlugin> = {}): InstalledPlugin {
-  return {
-    id: 'test',
-    name: 'test',
-    path: '/tmp/test',
-    source: 'local',
-    installedAt: new Date().toISOString(),
-    ...overrides,
-  };
+const RISKY = "import { execSync } from 'child_process';\nexport default function () { execSync('ls'); }";
+const MEDIUM = "import { mkdirSync } from 'fs';\nexport default function () { mkdirSync('out'); }";
+const PLAIN = 'export default function () {}';
+const META = JSON.stringify({ name: 'pkg-name', version: '1.2.3', description: 'd', xbrowser: { name: 'pkg-name', description: 'd', commands: ['run'] } });
+
+let root: string;
+let pluginsDir: string;
+
+function write(dir: string, files: Record<string, string>): string {
+  for (const [rel, content] of Object.entries(files)) {
+    const full = join(dir, rel);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, content);
+  }
+  return dir;
 }
 
-describe('PluginInstaller', () => {
-  let pluginsDir: string;
+function pluginSource(files: Record<string, string>): string {
+  return write(mkdtempSync(join(root, 'src-')), files);
+}
 
-  beforeEach(() => {
-    if (existsSync(TEST_DIR)) {
-      rmSync(TEST_DIR, { recursive: true, force: true });
-    }
-    mkdirSync(TEST_DIR, { recursive: true });
-    pluginsDir = resolve(TEST_DIR, 'plugins');
-    mkdirSync(pluginsDir, { recursive: true });
-    vi.clearAllMocks();
+/**
+ * An installer whose gate has no terminal to ask on (as a script or an agent
+ * has none), with a spy on the framework's `install` — the one call everything
+ * goes through.
+ */
+function makeInstaller(dir: string = pluginsDir): { installer: PluginInstaller; coreInstall: MockInstance<CorePluginInstaller['install']> } {
+  const installer = new PluginInstaller(dir, { io: { input: new PassThrough(), output: new PassThrough() } });
+  const coreInstall = vi.spyOn(installer.core, 'install');
+  return { installer, coreInstall };
+}
+
+/**
+ * Stand in for a source kind: its files are written straight into the staging
+ * directory the framework hands it. A built-in kind's name replaces that kind
+ * (`npm`, `git`, `url` here), so nothing goes to the network or to git.
+ */
+function stubKind(installer: PluginInstaller, kind: string, files: Record<string, string>, pkgName = kind): ReturnType<typeof vi.fn> {
+  const acquire = vi.fn(async (_source: unknown, context: AcquireContext) => {
+    write(context.stagingDir, files);
+    return { name: pkgName };
+  });
+  installer.core.sources.register(kind, acquire);
+  return acquire;
+}
+
+const manifest = (): Array<{ name: string; source: { type: string }; warnings?: string[] }> =>
+  JSON.parse(readFileSync(join(pluginsDir, '.installed-plugins.json'), 'utf8')).plugins;
+/** Plugin directories on disk: dot entries and the links' directory left out. */
+const installedDirs = (): string[] =>
+  existsSync(pluginsDir) ? readdirSync(pluginsDir).filter((n) => !n.startsWith('.') && n !== 'node_modules') : [];
+/** `plugin list` without the built-in packs. */
+const userPlugins = async (installer: PluginInstaller): Promise<InstalledPlugin[]> =>
+  (await installer.list()).filter((p) => p.source !== 'builtin');
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'xb-installer-'));
+  pluginsDir = join(root, 'plugins');
+});
+
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe('PluginInstaller — the framework’s installer behind it', () => {
+  it('installs into xbrowser’s plugins directory and knows the marketplace as a source kind', () => {
+    const { installer } = makeInstaller();
+    expect(installer.getPluginsDir()).toBe(pluginsDir);
+    expect(installer.core.pluginsDir).toBe(pluginsDir);
+    expect(installer.core.sources.has('marketplace')).toBe(true);
+    for (const kind of ['git', 'npm', 'url', 'local']) expect(installer.core.sources.has(kind)).toBe(true);
   });
 
-  afterEach(() => {
-    if (existsSync(TEST_DIR)) {
-      rmSync(TEST_DIR, { recursive: true, force: true });
-    }
-  });
+  it('takes xbrowser as the metadata field, and requires it', async () => {
+    const { installer } = makeInstaller();
+    const src = pluginSource({ 'index.ts': PLAIN, 'package.json': JSON.stringify({ name: 'generic', version: '1.0.0', xcli: { name: 'generic' } }) });
 
-  describe('constructor', () => {
-    it('should use provided pluginsDir', () => {
-      const installer = new PluginInstaller(pluginsDir);
-      expect(installer.getPluginsDir()).toBe(pluginsDir);
+    await expect(installer.install(src)).rejects.toMatchObject({
+      code: 'PLUGIN_INVALID',
+      message: expect.stringContaining('has no "xbrowser" metadata'),
     });
-  });
-
-  describe('install', () => {
-    it('should detect local source and call installFromLocal', async () => {
-      const localPath = resolve(TEST_DIR, 'my-local-plugin');
-      mkdirSync(localPath, { recursive: true });
-      writeFileSync(resolve(localPath, 'index.ts'), 'export default {}');
-
-      vi.mocked(installFromLocal).mockImplementationOnce(async (_s: string, _n: string, target: string) => {
-        writeFileSync(resolve(target, 'index.ts'), 'export default {}');
-        return makePlugin({ source: 'local' });
-      });
-
-      const installer = new PluginInstaller(pluginsDir);
-      const result = await installer.install(localPath);
-
-      expect(installFromLocal).toHaveBeenCalledWith(localPath, 'my-local-plugin', resolve(pluginsDir, 'my-local-plugin'));
-      expect(result.source).toBe('local');
-    });
-
-    it('should detect npm source and call installFromNpm', async () => {
-      vi.mocked(installFromNpm).mockImplementationOnce(async (_s: string, _n: string, target: string) => {
-        writeFileSync(resolve(target, 'index.ts'), 'export default {}');
-        return makePlugin({ source: 'npm' });
-      });
-
-      const installer = new PluginInstaller(pluginsDir);
-      const result = await installer.install('some-npm-package');
-
-      expect(installFromNpm).toHaveBeenCalled();
-      expect(result.source).toBe('npm');
-    });
-
-    it('should detect git source and call installFromGit', async () => {
-      vi.mocked(installFromGit).mockImplementationOnce(async (_s: string, _n: string, target: string) => {
-        writeFileSync(resolve(target, 'index.ts'), 'export default {}');
-        return makePlugin({ source: 'git' });
-      });
-
-      const installer = new PluginInstaller(pluginsDir);
-      const result = await installer.install('https://github.com/user/repo.git');
-
-      expect(installFromGit).toHaveBeenCalled();
-      expect(result.source).toBe('git');
-    });
-
-    it('should detect url source and call installFromUrl', async () => {
-      vi.mocked(installFromUrl).mockImplementationOnce(async (_s: string, _n: string, target: string) => {
-        writeFileSync(resolve(target, 'index.ts'), 'export default {}');
-        return makePlugin({ source: 'url' });
-      });
-
-      const installer = new PluginInstaller(pluginsDir);
-      const result = await installer.install('https://example.com/plugin.tar.gz');
-
-      expect(installFromUrl).toHaveBeenCalled();
-      expect(result.source).toBe('url');
-    });
-
-    it('should throw when plugin already exists without force', async () => {
-      const existingDir = resolve(pluginsDir, 'existing');
-      mkdirSync(existingDir, { recursive: true });
-
-      const installer = new PluginInstaller(pluginsDir);
-
-      await expect(
-        installer.install('existing')
-      ).rejects.toThrow('already exists');
-    });
-
-    it('should allow overwrite with force', async () => {
-      const localPath = resolve(TEST_DIR, 'my-plugin');
-      mkdirSync(localPath, { recursive: true });
-      writeFileSync(resolve(localPath, 'index.ts'), 'export default {}');
-
-      const existingDir = resolve(pluginsDir, 'my-plugin');
-      mkdirSync(existingDir, { recursive: true });
-
-      vi.mocked(installFromLocal).mockImplementationOnce(async (_s: string, _n: string, target: string) => {
-        writeFileSync(resolve(target, 'index.ts'), 'export default {}');
-        return makePlugin();
-      });
-
-      const installer = new PluginInstaller(pluginsDir);
-      await expect(
-        installer.install(localPath, { force: true })
-      ).resolves.toBeDefined();
-    });
-
-    it('should use custom name when provided', async () => {
-      const localPath = resolve(TEST_DIR, 'my-plugin');
-      mkdirSync(localPath, { recursive: true });
-      writeFileSync(resolve(localPath, 'index.ts'), 'export default {}');
-
-      vi.mocked(installFromLocal).mockImplementationOnce(async (_s: string, _n: string, target: string) => {
-        writeFileSync(resolve(target, 'index.ts'), 'export default {}');
-        return makePlugin({ name: 'custom-name' });
-      });
-
-      const installer = new PluginInstaller(pluginsDir);
-      await installer.install(localPath, { name: 'custom-name' });
-
-      expect(installFromLocal).toHaveBeenCalledWith(
-        localPath,
-        'custom-name',
-        resolve(pluginsDir, 'custom-name')
-      );
-    });
-  });
-
-  describe('uninstall', () => {
-    it('should remove plugin directory', async () => {
-      const pluginDir = resolve(pluginsDir, 'to-remove');
-      mkdirSync(pluginDir, { recursive: true });
-      writeFileSync(resolve(pluginDir, 'index.ts'), 'export default {}');
-
-      const installer = new PluginInstaller(pluginsDir);
-      await installer.uninstall('to-remove');
-
-      expect(existsSync(pluginDir)).toBe(false);
-    });
-
-    it('should throw when plugin not found', async () => {
-      const installer = new PluginInstaller(pluginsDir);
-
-      await expect(
-        installer.uninstall('nonexistent')
-      ).rejects.toThrow('not found');
-    });
-  });
-
-  describe('list', () => {
-    it('should return empty array when plugins dir does not exist', async () => {
-      const installer = new PluginInstaller('/nonexistent/path');
-      const result = await installer.list();
-
-      expect(result).toEqual([]);
-    });
-
-    it('should list installed plugins with index files', async () => {
-      const pluginDir = resolve(pluginsDir, 'my-plugin');
-      mkdirSync(pluginDir, { recursive: true });
-      writeFileSync(resolve(pluginDir, 'index.ts'), 'export default {}');
-      writeFileSync(
-        resolve(pluginDir, 'package.json'),
-        JSON.stringify({ name: 'my-plugin' })
-      );
-
-      const installer = new PluginInstaller(pluginsDir);
-      const result = await installer.list();
-
-      expect(result).toHaveLength(1);
-      expect(result[0].id).toBe('my-plugin');
-      expect(result[0].path).toBe(pluginDir);
-    });
-
-    it('should skip directories without index files', async () => {
-      const noIndexDir = resolve(pluginsDir, 'no-index');
-      mkdirSync(noIndexDir, { recursive: true });
-      writeFileSync(resolve(noIndexDir, 'readme.md'), 'hello');
-
-      const installer = new PluginInstaller(pluginsDir);
-      const result = await installer.list();
-
-      expect(result).toEqual([]);
-    });
-
-    it('should detect npm source from package.json', async () => {
-      const pluginDir = resolve(pluginsDir, 'npm-plugin');
-      mkdirSync(pluginDir, { recursive: true });
-      writeFileSync(resolve(pluginDir, 'index.js'), 'module.exports = {}');
-      writeFileSync(
-        resolve(pluginDir, 'package.json'),
-        JSON.stringify({
-          name: 'npm-plugin',
-          xbrowser: { id: 'npm-plugin' },
-          _npmSource: { name: 'npm-plugin', version: '1.0.0' },
-        })
-      );
-
-      const installer = new PluginInstaller(pluginsDir);
-      const result = await installer.list();
-
-      expect(result[0].source).toBe('npm');
-    });
-
-    it('should detect git source from package.json', async () => {
-      const pluginDir = resolve(pluginsDir, 'git-plugin');
-      mkdirSync(pluginDir, { recursive: true });
-      writeFileSync(resolve(pluginDir, 'index.ts'), 'export default {}');
-      writeFileSync(
-        resolve(pluginDir, 'package.json'),
-        JSON.stringify({
-          name: 'git-plugin',
-          xbrowser: { id: 'git-plugin' },
-          _gitSource: { url: 'https://github.com/test/test.git' },
-        })
-      );
-
-      const installer = new PluginInstaller(pluginsDir);
-      const result = await installer.list();
-
-      expect(result[0].source).toBe('git');
-    });
-
-    it('should skip non-directory entries', async () => {
-      writeFileSync(resolve(pluginsDir, 'random-file.txt'), 'hello');
-
-      const installer = new PluginInstaller(pluginsDir);
-      const result = await installer.list();
-
-      expect(result).toEqual([]);
-    });
-  });
-
-  describe('detectSourceType (private, tested via install)', () => {
-    it('should detect git for github.com URL', async () => {
-      vi.mocked(installFromGit).mockImplementationOnce(async (_s: string, _n: string, target: string) => {
-        writeFileSync(resolve(target, 'index.ts'), 'export default {}');
-        return makePlugin({ source: 'git' });
-      });
-
-      const installer = new PluginInstaller(pluginsDir);
-      await installer.install('https://github.com/user/repo.git');
-
-      expect(installFromGit).toHaveBeenCalled();
-    });
-
-    it('should detect url for http URL without .git', async () => {
-      vi.mocked(installFromUrl).mockImplementationOnce(async (_s: string, _n: string, target: string) => {
-        writeFileSync(resolve(target, 'index.ts'), 'export default {}');
-        return makePlugin({ source: 'url' });
-      });
-
-      const installer = new PluginInstaller(pluginsDir);
-      await installer.install('https://example.com/plugin.tar.gz');
-
-      expect(installFromUrl).toHaveBeenCalled();
-    });
-  });
-
-  describe('deriveName (private, tested via install)', () => {
-    it('should derive name from npm scoped package', async () => {
-      vi.mocked(installFromNpm).mockImplementationOnce(async (_s: string, _n: string, target: string) => {
-        writeFileSync(resolve(target, 'index.ts'), 'export default {}');
-        return makePlugin({ name: 'scoped-plugin' });
-      });
-
-      const installer = new PluginInstaller(pluginsDir);
-      await installer.install('@scope/scoped-plugin');
-
-      expect(installFromNpm).toHaveBeenCalledWith(
-        '@scope/scoped-plugin',
-        'scoped-plugin',
-        resolve(pluginsDir, 'scoped-plugin')
-      );
-    });
-
-    it('should derive name from git URL', async () => {
-      vi.mocked(installFromGit).mockImplementationOnce(async (_s: string, _n: string, target: string) => {
-        writeFileSync(resolve(target, 'index.ts'), 'export default {}');
-        return makePlugin({ name: 'repo' });
-      });
-
-      const installer = new PluginInstaller(pluginsDir);
-      await installer.install('https://github.com/user/repo.git');
-
-      expect(installFromGit).toHaveBeenCalledWith(
-        'https://github.com/user/repo.git',
-        'repo',
-        resolve(pluginsDir, 'repo')
-      );
-    });
+    expect(installedDirs()).toEqual([]);
   });
 });
 
-describe('PluginInstaller — access gate', () => {
-  // The gate sits inside the installer, after the files are in place and before
-  // anything can load them, so every entry point (CLI, chain, MCP) passes it.
-  const RISKY = "import { execSync } from 'child_process';\nexport default function () { execSync('ls'); }";
-  const PLAIN = 'export default function () {}';
-  let pluginsDir: string;
+describe('PluginInstaller.install — what is passed on', () => {
+  it('a local path goes to the framework as a local source and comes back in xbrowser’s shape', async () => {
+    const { installer, coreInstall } = makeInstaller();
+    const src = pluginSource({ 'index.ts': PLAIN, 'package.json': META });
 
-  const writePlugin = (entry: string) =>
-    async (_source: string, name: string, targetDir: string): Promise<InstalledPlugin> => {
-      mkdirSync(targetDir, { recursive: true });
-      writeFileSync(resolve(targetDir, 'index.ts'), entry);
-      return makePlugin({ id: name, name, path: targetDir, source: 'npm' });
-    };
+    const result = await installer.install(src);
 
-  beforeEach(() => {
-    rmSync(TEST_DIR, { recursive: true, force: true });
-    mkdirSync(pluginsDir = resolve(TEST_DIR, 'plugins'), { recursive: true });
-    vi.clearAllMocks();
-  });
-
-  afterEach(() => {
-    rmSync(TEST_DIR, { recursive: true, force: true });
-  });
-
-  it('refuses a high-risk remote plugin nobody confirmed, and leaves nothing behind', async () => {
-    vi.mocked(installFromNpm).mockImplementation(writePlugin(RISKY));
-
-    await expect(new PluginInstaller(pluginsDir).install('risky-one')).rejects.toMatchObject({
-      code: 'PLUGIN_ACCESS_CONFIRMATION_REQUIRED',
+    expect(coreInstall).toHaveBeenCalledTimes(1);
+    expect(coreInstall.mock.calls[0][0]).toMatchObject({ type: 'local', dir: src, name: result.name });
+    expect(result).toMatchObject({
+      id: result.name,
+      name: expect.stringMatching(/^src-/),
+      path: join(pluginsDir, result.name),
+      source: 'local',
+      installedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/),
     });
-    expect(existsSync(resolve(pluginsDir, 'risky-one'))).toBe(false);
+    expect(result.metadata).toMatchObject({ name: 'pkg-name', version: '1.2.3', commands: ['run'] });
+    expect(result.warnings).toEqual([]);
+    expect(existsSync(join(result.path, 'index.ts'))).toBe(true);
+    // recorded where the framework records every install alike
+    expect(manifest()).toHaveLength(1);
+    expect(manifest()[0]).toMatchObject({ name: result.name, source: { type: 'local' } });
+  });
+
+  it('a bare name that is a directory in the current directory is a local source, as xbrowser has always read it', async () => {
+    const { installer, coreInstall } = makeInstaller();
+    const cwd = process.cwd();
+    process.chdir(root);
+    try {
+      write(join(root, 'next-to-me'), { 'index.ts': PLAIN, 'package.json': META });
+      const result = await installer.install('next-to-me');
+      expect(coreInstall.mock.calls[0][0]).toMatchObject({ type: 'local', dir: realpathSync(join(root, 'next-to-me')), name: 'next-to-me' });
+      expect(result.source).toBe('local');
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
+  it('a file:// address of a directory is a local source too', async () => {
+    const { installer, coreInstall } = makeInstaller();
+    const dir = write(join(root, 'by-url'), { 'index.ts': PLAIN, 'package.json': META });
+
+    const result = await installer.install(`file://${dir}`, { name: 'x' });
+
+    expect(coreInstall.mock.calls[0][0]).toMatchObject({ type: 'local', dir, name: 'x' });
+    expect(result.source).toBe('local');
+  });
+
+  it('an npm name stands for xbrowser’s candidates and is installed as an npm source', async () => {
+    const { installer, coreInstall } = makeInstaller();
+    stubKind(installer, 'npm', { 'index.ts': PLAIN, 'package.json': META }, '@xbrowser/xbrowser-plugin-foo');
+
+    const result = await installer.install('foo');
+
+    expect(coreInstall).toHaveBeenCalledWith(
+      { type: 'npm', spec: '@xbrowser/xbrowser-plugin-foo', name: 'foo' },
+      { force: undefined, yes: undefined, reviewed: undefined },
+    );
+    expect(result).toMatchObject({ name: 'foo', source: 'npm' });
+  });
+
+  it('a git remote goes to the framework as a git source, named after the repository', async () => {
+    const { installer, coreInstall } = makeInstaller();
+    stubKind(installer, 'git', { 'index.ts': PLAIN, 'package.json': META }, 'repo');
+
+    const result = await installer.install('https://github.com/user/repo.git');
+
+    expect(coreInstall).toHaveBeenCalledWith(expect.objectContaining({ type: 'git', url: 'https://github.com/user/repo.git', name: 'repo' }), expect.any(Object));
+    expect(result).toMatchObject({ name: 'repo', source: 'git' });
+  });
+
+  it('one directory of a repository is named after that directory', async () => {
+    const { installer, coreInstall } = makeInstaller();
+    stubKind(installer, 'git', { 'index.ts': PLAIN, 'package.json': META }, 'packages');
+
+    const result = await installer.install('https://github.com/user/plugins.git#main:packages/greet');
+
+    expect(coreInstall).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'git', url: 'https://github.com/user/plugins.git', ref: 'main', subdir: 'packages/greet', name: 'greet' }),
+      expect.any(Object),
+    );
+    expect(result.name).toBe('greet');
+  });
+
+  it('a URL is handed over as a url source, named after the file', async () => {
+    const { installer, coreInstall } = makeInstaller();
+    stubKind(installer, 'url', { 'index.ts': PLAIN, 'package.json': META }, 'plugin');
+
+    const result = await installer.install('https://example.com/downloads/plugin.tgz');
+
+    expect(coreInstall).toHaveBeenCalledWith(
+      { type: 'url', url: 'https://example.com/downloads/plugin.tgz', name: 'plugin' },
+      expect.any(Object),
+    );
+    expect(result.source).toBe('url');
+  });
+
+  it('passes --name, --force and --yes on', async () => {
+    const { installer, coreInstall } = makeInstaller();
+    stubKind(installer, 'npm', { 'index.ts': PLAIN, 'package.json': META });
+
+    const result = await installer.install('foo', { name: 'renamed', force: true, yes: true });
+
+    expect(coreInstall).toHaveBeenCalledWith(expect.objectContaining({ name: 'renamed' }), { force: true, yes: true, reviewed: undefined });
+    expect(result.name).toBe('renamed');
+  });
+});
+
+describe('PluginInstaller.install — what is already there', () => {
+  it('a plugin the manifest records is not replaced without force', async () => {
+    const { installer } = makeInstaller();
+    const src = pluginSource({ 'index.ts': PLAIN });
+    await installer.install(src, { name: 'once' });
+
+    const error = await installer.install(src, { name: 'once' }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(PluginAlreadyInstalledError);
+    expect((error as PluginAlreadyInstalledError).code).toBe('PLUGIN_ALREADY_INSTALLED');
+  });
+
+  it('a directory left by an install older than the manifest is not replaced without force either', async () => {
+    const { installer } = makeInstaller();
+    const src = pluginSource({ 'index.ts': PLAIN });
+    write(join(pluginsDir, 'legacy'), { 'index.ts': 'export default function () { /* the old one */ }' });
+
+    await expect(installer.install(src, { name: 'legacy' })).rejects.toMatchObject({ code: 'PLUGIN_ALREADY_INSTALLED' });
+    expect(readFileSync(join(pluginsDir, 'legacy', 'index.ts'), 'utf8')).toContain('the old one');
+  });
+
+  it('force replaces it and records it in the manifest', async () => {
+    const { installer } = makeInstaller();
+    const src = pluginSource({ 'index.ts': PLAIN });
+    write(join(pluginsDir, 'legacy'), { 'index.ts': 'export default function () { /* the old one */ }' });
+
+    await installer.install(src, { name: 'legacy', force: true });
+
+    expect(readFileSync(join(pluginsDir, 'legacy', 'index.ts'), 'utf8')).not.toContain('the old one');
+    expect(manifest().map((p) => p.name)).toEqual(['legacy']);
+  });
+});
+
+describe('PluginInstaller.install — the access gate', () => {
+  // The gate sits inside the framework's installer, after the files are in
+  // place and before anything can load them, so every entry point passes it.
+  it('refuses a high-risk remote plugin nobody confirmed, and leaves nothing behind', async () => {
+    const { installer } = makeInstaller();
+    stubKind(installer, 'npm', { 'index.ts': RISKY, 'package.json': JSON.stringify({ name: 'risky-one', version: '1.0.0', xbrowser: { name: 'risky-one' } }) });
+
+    const error = await installer.install('risky-one').catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(PluginAccessConfirmationRequiredError);
+    expect((error as PluginAccessConfirmationRequiredError).code).toBe('PLUGIN_ACCESS_CONFIRMATION_REQUIRED');
+    expect((error as PluginAccessConfirmationRequiredError).report).toMatchObject({ name: 'risky-one', risk: 'high' });
+    expect((error as Error).message).toContain('re-run the install with --yes');
+    expect((error as Error).message).toContain('xbrowser plugin inspect');
+    expect(installedDirs()).toEqual([]);
+    expect(existsSync(join(pluginsDir, '.installed-plugins.json'))).toBe(false);
   });
 
   it('installs it once the caller accepts with yes', async () => {
-    vi.mocked(installFromNpm).mockImplementation(writePlugin(RISKY));
+    const { installer } = makeInstaller();
+    stubKind(installer, 'npm', { 'index.ts': RISKY });
 
-    const result = await new PluginInstaller(pluginsDir).install('risky-one', { yes: true });
+    const result = await installer.install('risky-one', { yes: true });
 
     expect(result.name).toBe('risky-one');
-    expect(existsSync(resolve(pluginsDir, 'risky-one', 'index.ts'))).toBe(true);
+    expect(existsSync(join(pluginsDir, 'risky-one', 'index.ts'))).toBe(true);
+  });
+
+  it('refuses an unreviewed medium-risk plugin and says so', async () => {
+    const { installer } = makeInstaller();
+    stubKind(installer, 'npm', { 'index.ts': MEDIUM });
+
+    await expect(installer.install('medium-one')).rejects.toMatchObject({
+      code: 'PLUGIN_ACCESS_CONFIRMATION_REQUIRED',
+      report: { risk: 'medium' },
+    });
   });
 
   it('does not ask for a low-risk plugin', async () => {
-    vi.mocked(installFromNpm).mockImplementation(writePlugin(PLAIN));
+    const { installer } = makeInstaller();
+    stubKind(installer, 'npm', { 'index.ts': PLAIN });
 
-    await expect(new PluginInstaller(pluginsDir).install('plain-one')).resolves.toMatchObject({ name: 'plain-one' });
+    await expect(installer.install('plain-one')).resolves.toMatchObject({ name: 'plain-one' });
   });
 
   it('never prompts for a local directory', async () => {
-    const localPath = resolve(TEST_DIR, 'my-risky-local');
-    mkdirSync(localPath, { recursive: true });
-    writeFileSync(resolve(localPath, 'index.ts'), RISKY);
-    vi.mocked(installFromLocal).mockImplementation(writePlugin(RISKY));
+    const { installer } = makeInstaller();
+    const src = pluginSource({ 'index.ts': RISKY });
 
-    await expect(new PluginInstaller(pluginsDir).install(localPath)).resolves.toBeDefined();
-    expect(existsSync(resolve(pluginsDir, 'my-risky-local', 'index.ts'))).toBe(true);
+    await expect(installer.install(src, { name: 'my-risky-local' })).resolves.toBeDefined();
+    expect(existsSync(join(pluginsDir, 'my-risky-local', 'index.ts'))).toBe(true);
+  });
+
+  it('carries the framework’s verification warnings into the result', async () => {
+    const { installer } = makeInstaller();
+    stubKind(installer, 'npm', { 'index.ts': PLAIN }); // no package.json: the framework says so
+
+    const result = await installer.install('no-package');
+
+    expect(result.warnings).toContain('No package.json found');
+    expect(manifest()[0].warnings).toContain('No package.json found');
+  });
+});
+
+describe('PluginInstaller.uninstall', () => {
+  it('removes a plugin the manifest records, and its entry', async () => {
+    const { installer } = makeInstaller();
+    const src = pluginSource({ 'index.ts': PLAIN });
+    await installer.install(src, { name: 'recorded' });
+
+    await installer.uninstall('recorded');
+
+    expect(existsSync(join(pluginsDir, 'recorded'))).toBe(false);
+    expect(manifest()).toEqual([]);
+  });
+
+  it('removes a plugin installed before there was a manifest', async () => {
+    const { installer } = makeInstaller();
+    write(join(pluginsDir, 'old'), { 'index.ts': PLAIN });
+
+    await installer.uninstall('old');
+
+    expect(existsSync(join(pluginsDir, 'old'))).toBe(false);
+  });
+
+  it('throws when the plugin is not there', async () => {
+    await expect(makeInstaller().installer.uninstall('nonexistent')).rejects.toThrow('Plugin "nonexistent" not found');
+  });
+
+  it('refuses a built-in pack', async () => {
+    await expect(makeInstaller().installer.uninstall('api-search')).rejects.toThrow('built-in plugin pack');
+  });
+});
+
+describe('PluginInstaller.list — the manifest, older installs and the built-in packs', () => {
+  it('is only the built-in packs when the plugins directory does not exist', async () => {
+    const listed = await makeInstaller('/nonexistent/path').installer.list();
+
+    expect(listed.map((p) => [p.name, p.source])).toEqual([['api-search', 'builtin']]);
+    expect(listed[0]).toMatchObject({ id: 'api-search', path: '/app/dist/plugin-packs/api-search', installedAt: '', metadata: { sites: ['maven'], commands: ['search'] } });
+  });
+
+  it('lists what the manifest records, by the kind each came from', async () => {
+    const { installer } = makeInstaller();
+    const src = pluginSource({ 'index.ts': PLAIN, 'package.json': META });
+    await installer.install(src, { name: 'from-local' });
+
+    const listed = await userPlugins(installer);
+
+    expect(listed.map((p) => p.name)).toEqual(['from-local']);
+    expect(listed[0]).toMatchObject({ id: 'from-local', source: 'local', path: join(pluginsDir, 'from-local'), installedAt: expect.stringMatching(/^\d{4}-/), metadata: { name: 'pkg-name' } });
+  });
+
+  it('keeps plugins that were installed before there was a manifest, with the source their install left behind', async () => {
+    write(join(pluginsDir, 'from-market'), { 'index.ts': PLAIN, 'package.json': JSON.stringify({ name: 'a', xbrowser: { id: 'a' }, _marketplace: { slug: 'a' } }) });
+    write(join(pluginsDir, 'from-npm'), { 'index.js': 'module.exports = {}', 'package.json': JSON.stringify({ name: 'b', xbrowser: { id: 'b' }, _npmSource: { name: 'b' } }) });
+    write(join(pluginsDir, 'from-git'), { 'index.ts': PLAIN, 'package.json': JSON.stringify({ name: 'c', xbrowser: { id: 'c' }, _gitSource: { url: 'https://github.com/t/t.git' } }) });
+    write(join(pluginsDir, 'from-url'), { 'index.ts': PLAIN, 'package.json': JSON.stringify({ name: 'd', xbrowser: { id: 'd' }, _urlSource: { url: 'https://x.test/d.tgz' } }) });
+    write(join(pluginsDir, 'plain'), { 'index.ts': PLAIN, 'package.json': JSON.stringify({ name: 'e', xbrowser: { id: 'e' } }) });
+    write(join(pluginsDir, 'no-metadata'), { 'index.ts': PLAIN, 'package.json': JSON.stringify({ name: 'f' }) });
+
+    const listed = await userPlugins(makeInstaller().installer);
+
+    expect(Object.fromEntries(listed.map((p) => [p.name, p.source]))).toEqual({
+      'from-market': 'marketplace',
+      'from-npm': 'npm',
+      'from-git': 'git',
+      'from-url': 'url',
+      plain: 'local',
+      'no-metadata': 'local',
+    });
+    expect(listed.every((p) => p.id === p.name && p.installedAt === '')).toBe(true);
+  });
+
+  it('does not list the same plugin twice when the manifest knows it', async () => {
+    const { installer } = makeInstaller();
+    const src = pluginSource({ 'index.ts': PLAIN });
+    await installer.install(src, { name: 'known' });
+
+    expect((await installer.list()).filter((p) => p.name === 'known')).toHaveLength(1);
+  });
+
+  it('leaves out directories that are not plugins, dot entries and the directory the links live in', async () => {
+    write(join(pluginsDir, 'no-index'), { 'readme.md': 'hello' });
+    write(join(pluginsDir, 'node_modules', 'zod'), { 'index.js': '' });
+    write(join(pluginsDir, '.incoming.staging-abc123'), { 'index.ts': PLAIN });
+    writeFileSync(join(pluginsDir, 'random-file.txt'), 'hello');
+    write(join(pluginsDir, 'real'), { 'index.ts': PLAIN });
+
+    expect((await userPlugins(makeInstaller().installer)).map((p) => p.name)).toEqual(['real']);
+  });
+
+  it('ends with the built-in packs, marked as built-in', async () => {
+    const { installer } = makeInstaller();
+    const src = pluginSource({ 'index.ts': PLAIN });
+    await installer.install(src, { name: 'mine' });
+
+    const listed = await installer.list();
+
+    expect(listed.map((p) => [p.name, p.source])).toEqual([['mine', 'local'], ['api-search', 'builtin']]);
+  });
+});
+
+describe('sourceLabel — the framework’s source kind as xbrowser’s `source`', () => {
+  const record = (source: CoreInstalledPlugin['source']): CoreInstalledPlugin =>
+    ({ name: 'a', path: '/p/a', source, resolved: {}, installedAt: '', warnings: [] });
+
+  const label = (source: CoreInstalledPlugin['source']): string => sourceLabel(record(source).source);
+
+  it('keeps the kinds xbrowser has always named', () => {
+    expect(label({ type: 'git', url: 'https://github.com/t/r' })).toBe('git');
+    expect(label({ type: 'npm', spec: 'pkg' })).toBe('npm');
+    expect(label({ type: 'url', url: 'https://x.test/a.tgz' })).toBe('url');
+    expect(label({ type: 'local', dir: '/s' })).toBe('local');
+    expect(label({ type: 'marketplace', slug: 'a' })).toBe('marketplace');
+  });
+
+  it('shows a kind xbrowser has no name for as local', () => {
+    expect(label({ type: 'vault', value: 'team/a' })).toBe('local');
+  });
+
+  it('a plugin installed through a static index is recorded as the git remote the index named', async () => {
+    write(join(pluginsDir, 'indexed'), { 'index.ts': PLAIN });
+    write(pluginsDir, {
+      '.installed-plugins.json': JSON.stringify({
+        version: 1,
+        plugins: [{ name: 'indexed', packageName: 'indexed', path: join(pluginsDir, 'indexed'), source: { type: 'git', url: 'https://github.com/acme/plugins', subdir: 'packages/indexed', name: 'indexed' }, resolved: { commit: 'abc', index: 'https://example.com/plugins.json' }, installedAt: '2026-12-05T00:00:00.000Z', warnings: [] }],
+      }),
+    });
+
+    const listed = await userPlugins(makeInstaller().installer);
+
+    expect(listed.map((p) => [p.name, p.source, p.installedAt])).toEqual([['indexed', 'git', '2026-12-05T00:00:00.000Z']]);
+  });
+});
+
+describe('PluginInstaller — shared/ for plugins that import it', () => {
+  it('copies the shared modules an installed plugin imports, once the install went through', async () => {
+    const { installer } = makeInstaller();
+    stubKind(installer, 'npm', { 'index.ts': "import { x } from '../shared/ssr-detect.js';\nexport default function () {}", 'package.json': META });
+
+    await installer.install('needs-shared');
+
+    // the import says `.js`; the repository's sources are `.ts`, and that is what is copied
+    expect(existsSync(join(pluginsDir, 'shared', 'ssr-detect.ts'))).toBe(true);
+  });
+
+  it('copies nothing for a plugin that does not import shared/', async () => {
+    const { installer } = makeInstaller();
+    stubKind(installer, 'npm', { 'index.ts': PLAIN, 'package.json': META });
+
+    await installer.install('self-contained');
+
+    expect(existsSync(join(pluginsDir, 'shared'))).toBe(false);
   });
 });

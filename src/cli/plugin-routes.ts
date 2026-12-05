@@ -2,8 +2,9 @@ import { allBuiltins, handlePluginHelp } from '../builtins/index.js';
 import { errMsg } from '../utils/error.js';
 import { PluginInstaller } from '../plugin/installer.js';
 import { describePlugin, discoverPlugins, formatInfoText, formatSearchText } from '../plugin/discovery.js';
-import { analyzePlugin, formatAccessReport } from '../plugin/access-report.js';
+import { analyzePlugin, formatAccessReport, type PluginAccessReport } from '../plugin/access-report.js';
 import { formatValidation, validatePluginDir } from '../plugin/validate.js';
+import { PluginAccessConfirmationRequiredError, PluginAccessDeclinedError } from '@dyyz1993/xcli-core';
 import { existsSync } from 'fs';
 import { resolve } from 'path';
 import { startDaemonProcess, stopDaemonProcess, getDaemonProcessStatus } from '../daemon/daemon.js';
@@ -145,6 +146,30 @@ function handlePluginInspect(args: string[], mode: string, installer: PluginInst
 }
 
 /**
+ * An install the access gate stopped. In a terminal the message — the report
+ * and what to do — is the error; under `--json` / `--yaml` it is the envelope's
+ * `error`, with the code and the report in `data`, and the exit code is 1.
+ */
+function reportRefusedInstall(err: unknown, mode: string): void {
+  const message = err instanceof Error ? err.message : String(err);
+  const { code, report } = err as { code?: unknown; report?: PluginAccessReport };
+  if (mode !== 'json' && mode !== 'yaml') {
+    outputError(message);
+    return;
+  }
+  outputEnvelope(
+    {
+      success: false,
+      message,
+      data: { code, ...(report ? { access: report } : {}) },
+    },
+    { command: 'plugin install' },
+    mode,
+  );
+  process.exitCode = 1;
+}
+
+/**
  * `xbrowser plugin validate <directory>` — check a plugin before it is installed
  * or published. Exits 1 when the plugin cannot work; warnings alone do not fail.
  */
@@ -253,12 +278,21 @@ export async function handlePlugin(
       };
       const sourceFlag = options.source as string | undefined;
       let result;
-      if (options['from-marketplace'] || sourceFlag === 'marketplace') {
-        result = await installer.installFromMarketplace(source, installOpts);
-      } else if (sourceFlag === 'npm') {
-        result = await installer.install(source, installOpts);
-      } else {
-        result = await installer.installWithMarketplaceFallback(source, installOpts);
+      try {
+        if (options['from-marketplace'] || sourceFlag === 'marketplace') {
+          result = await installer.installFromMarketplace(source, installOpts);
+        } else if (sourceFlag === 'npm') {
+          result = await installer.install(source, installOpts);
+        } else {
+          result = await installer.installWithMarketplaceFallback(source, installOpts);
+        }
+      } catch (err) {
+        // the installer's access gate: nobody confirmed the plugin, or the person said no
+        if (err instanceof PluginAccessConfirmationRequiredError || err instanceof PluginAccessDeclinedError) {
+          reportRefusedInstall(err, mode);
+          break;
+        }
+        throw err;
       }
       // Reload the plugin into memory so it's available for immediate use
       try { await (await getGlobalPluginLoader()).reloadPlugin(result.name); } catch { /* not critical */ }

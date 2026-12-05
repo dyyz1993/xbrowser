@@ -11,7 +11,7 @@ import { resolve, basename, dirname } from 'path';
 import { existsSync, readdirSync } from 'fs';
 import { homedir } from 'os';
 import { PluginMetadataParser } from './metadata-parser.js';
-import { ensurePluginDependencies } from './ensure-deps.js';
+import { ensurePluginRuntime } from './ensure-deps.js';
 import { buildPluginContract } from './contract.js';
 import type { PluginCommandContract, PluginContract } from './types.js';
 import { patchLoginRequired } from './login-required-patch.js';
@@ -142,7 +142,13 @@ export class XBrowserPluginLoader {
   async scanAndLoad(): Promise<PluginInstance[]> {
     const cwd = this.options.cwd || process.cwd();
     const globalDir = this.options.globalDir || resolve(homedir(), '.xbrowser/plugins');
-    ensurePluginDependencies(globalDir);
+    // Links to the running framework and `zod` for plugins in the global
+    // directory — an older xbrowser put an `npm install`ed copy of the framework
+    // there instead. Not under vitest: tests reach the real home directory's
+    // plugins, and loading them must not rewrite it.
+    if (!process.env.VITEST_WORKER_ID) {
+      for (const note of ensurePluginRuntime(globalDir)) console.warn(`⚠️  ${note}`);
+    }
     const dirs = [
       resolve(cwd, '.xcli/plugins'),
       resolve(cwd, '../.xcli/plugins'),
