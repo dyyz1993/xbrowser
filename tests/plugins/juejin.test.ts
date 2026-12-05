@@ -608,30 +608,26 @@ describe('juejin plugin', () => {
     }, 15000);
   });
 
-  describe('fetch-articles command (issue #524: creator center + probed selectors)', () => {
-    const ROWS = [
-      { title: 'Post 1', url: 'https://juejin.cn/post/1', views: '100', likes: '5', comments: '2', date: '2026-01-01' },
-      { title: 'Post 2', url: 'https://juejin.cn/post/2', views: '20', likes: '1', comments: '0', date: '2026-02-02' },
-    ];
+  describe('fetch-articles command (issue #532: content API, no DOM scrape)', () => {
+    const FIRST = {
+      article_id: '7412345678901234567',
+      article_info: { title: 'Post 1', view_count: 100, like_count: 5, comment_count: 2, ctime: 1767225600 },
+    };
+    const SECOND = {
+      article_id: '7300000000000000001',
+      article_info: { title: 'Post 2', view_count: 20, like_count: 1, comment_count: 0, ctime: 1706745600 },
+    };
+    const API = 'https://api.juejin.cn/content_api/v1/article/query_list';
 
-    /** page.evaluate as the plugin uses it: the probe (arg = selector list) and a parser (arg = {limit…}) */
-    function listPage(probeCounts: number[], rows: unknown[] = ROWS, probe: Partial<Record<string, unknown>> = {}) {
+    /** page.evaluate as the plugin uses it: one fetch from the page, answered with an API-shaped payload */
+    function apiPage(reply: { status?: number; payload?: unknown; text?: string; error?: string } = {}) {
       const page = createMockPage();
       const calls: Array<{ fn: unknown; arg: unknown }> = [];
+      const text = reply.text ?? JSON.stringify(reply.payload ?? { err_code: 0, err_msg: 'success', data: [FIRST, SECOND], cursor: '2' });
       page.evaluate = vi.fn((fn: unknown, arg?: unknown): Promise<unknown> => {
         calls.push({ fn, arg });
-        if (Array.isArray(arg)) {
-          return Promise.resolve({
-            url: 'https://juejin.cn/creator/center/content?tabtype=Article',
-            title: '掘金创作中心',
-            bodyChars: 1200,
-            riskDialog: false,
-            notFound: false,
-            counts: probeCounts,
-            ...probe,
-          });
-        }
-        return Promise.resolve(rows);
+        const { cursor, limit } = arg as { cursor: string; limit: number };
+        return Promise.resolve({ status: reply.status ?? 200, text, body: { cursor, limit, sort_type: 2 }, error: reply.error });
       });
       return { page, calls };
     }
@@ -641,105 +637,143 @@ describe('juejin plugin', () => {
       await expect(handler({}, { storage: { set: vi.fn() } })).rejects.toThrow('需要浏览器页面');
     });
 
-    it('navigates to the creator center, not the retired /user/center/articles page', async () => {
+    it('navigates to juejin.cn (the cookie domain) before calling the API from the page', async () => {
       const handler = getHandler('fetch-articles');
       const page = createMockPage();
-      page.evaluate = vi.fn((_fn: unknown, arg?: unknown): Promise<unknown> =>
-        Promise.resolve(Array.isArray(arg) ? { url: 'https://juejin.cn/creator/center/content?tabtype=Article', title: '', bodyChars: 10, riskDialog: false, notFound: false, counts: [0, 0, 0, 0] } : []));
-      const ctx = createMockCtx(page);
-      await handler({}, ctx);
-      expect(page.goto).toHaveBeenCalledWith(
-        'https://juejin.cn/creator/center/content?tabtype=Article',
-        expect.objectContaining({ waitUntil: 'domcontentloaded' })
-      );
-      expect(page.goto).not.toHaveBeenCalledWith('https://juejin.cn/user/center/articles', expect.anything());
-    }, 15000);
-
-    it('probes the candidate selectors read-only first, then parses with the first one that matches', async () => {
-      const handler = getHandler('fetch-articles');
-      const { page, calls } = listPage([0, 3, 1, 7]);
+      page.evaluate = vi.fn((): Promise<unknown> => Promise.resolve({ status: 200, text: '{"err_code":0,"data":[],"cursor":"0"}', body: {} }));
+      const order: string[] = [];
+      page.goto.mockImplementation(async () => { order.push('goto'); });
+      page.evaluate.mockImplementation((): Promise<unknown> => { order.push('evaluate'); return Promise.resolve({ status: 200, text: '{"err_code":0,"data":[]}', body: {} }); });
       const result = await handler({}, createMockCtx(page));
-      expect(calls).toHaveLength(2);
-      expect(calls[0].arg).toEqual([
-        '[class*="article-item"]', '[class*="list-item"]', '.item', 'a[href^="/post/"]',
-      ]);
-      expect(calls[1].arg).toEqual(expect.objectContaining({ card: '[class*="list-item"]' }));
+      expect(page.goto).toHaveBeenCalledTimes(1);
+      expect(page.goto).toHaveBeenCalledWith('https://juejin.cn/', expect.objectContaining({ waitUntil: 'domcontentloaded' }));
+      expect(order).toEqual(['goto', 'evaluate']);
       expect(result.success).toBe(true);
-      expect(result.data).toHaveLength(2);
-      expect(result.data[1].title).toBe('Post 2');
-      expect(result.data[1]).toEqual(ROWS[1]);
-      expect(tipsMessages(result.tips).some((t: string) => t.includes('2 篇'))).toBe(true);
     }, 15000);
 
-    it('falls back to generic /post/ links when no known card matches', async () => {
+    it('the request goes to content_api query_list with cursor, limit and sort_type in the JSON body, cookies included', async () => {
       const handler = getHandler('fetch-articles');
-      const { page, calls } = listPage([0, 0, 0, 5]);
-      const result = await handler({}, createMockCtx(page));
-      expect(calls[1].arg).toEqual(expect.objectContaining({ link: 'a[href^="/post/"]', card: 'li, article, tr, [class*="item"]' }));
-      expect(result.data).toHaveLength(2);
-      expect(tipsMessages(result.tips).some((t: string) => t.includes('a[href^="/post/"]'))).toBe(true);
-    }, 15000);
-
-    it('honours --limit (forwarded to the parser)', async () => {
-      const handler = getHandler('fetch-articles');
-      const { page, calls } = listPage([2, 0, 0, 2], ROWS.slice(0, 1));
-      const result = await handler({ limit: 1 }, createMockCtx(page));
-      expect(calls[1].arg).toEqual(expect.objectContaining({ limit: 1 }));
-      expect(result.data).toHaveLength(1);
-    }, 15000);
-
-    it('relative /post/ links become absolute URLs', async () => {
-      const handler = getHandler('fetch-articles');
-      const { page } = listPage([0, 0, 0, 2], [{ title: 'Post 1', url: '/post/1?x=1', views: '', likes: '', comments: '', date: '' }]);
-      const result = await handler({}, createMockCtx(page));
-      expect(result.data[0].url).toBe('https://juejin.cn/post/1');
-    }, 15000);
-
-    it('selectors all miss: ok with an empty array and a tip naming every selector tried', async () => {
-      const handler = getHandler('fetch-articles');
-      const { page, calls } = listPage([0, 0, 0, 0]);
-      const result = await handler({}, createMockCtx(page));
-      expect(result.success).toBe(true);
-      expect(result.data).toEqual([]);
-      expect(calls).toHaveLength(1); // nothing to parse: no second evaluate, nothing clicked
-      const tip = tipsMessages(result.tips).join('\n');
-      expect(tip).toContain('未找到文章卡片');
-      for (const name of ['article-item(0)', 'list-item(0)', 'item(0)', 'a[href^="/post/"](0)']) expect(tip).toContain(name);
-      expect(tip).toContain('https://juejin.cn/creator/center/content?tabtype=Article');
-    }, 15000);
-
-    it('a retired / 404 page is named in the empty-result tip', async () => {
-      const handler = getHandler('fetch-articles');
-      const { page } = listPage([0, 0, 0, 0], [], { notFound: true, url: 'https://juejin.cn/user/center/articles' });
-      const result = await handler({}, createMockCtx(page));
-      expect(result.data).toEqual([]);
-      expect(tipsMessages(result.tips).join('\n')).toContain('页面不存在');
-    }, 15000);
-
-    it('a near-blank page is reported as such, not as "you have no articles"', async () => {
-      const handler = getHandler('fetch-articles');
-      const { page } = listPage([0, 0, 0, 0], [], { bodyChars: 0 });
-      const result = await handler({}, createMockCtx(page));
-      expect(result.data).toEqual([]);
-      expect(tipsMessages(result.tips).join('\n')).toContain('近乎空白');
-    }, 15000);
-
-    it('a risk-control dialog stops the command: empty result, no retry, no second evaluate', async () => {
-      const handler = getHandler('fetch-articles');
-      const { page, calls } = listPage([9, 0, 0, 9], ROWS, { riskDialog: true });
-      const result = await handler({}, createMockCtx(page));
-      expect(result.data).toEqual([]);
+      const { page, calls } = apiPage();
+      await handler({ cursor: '40' }, createMockCtx(page));
       expect(calls).toHaveLength(1);
-      expect(tipsMessages(result.tips).join('\n')).toContain('风控验证');
+      expect(calls[0].arg).toEqual({ url: API, cursor: '40', limit: 20 });
+      const source = String(calls[0].fn);
+      expect(source).toMatch(/credentials: ['"]include['"]/);
+      expect(source).toMatch(/method: ['"]POST['"]/);
+      expect(source).toContain('JSON.stringify(body)');
+      expect(source).toMatch(/sort_type: 2/);
       expect(page.click).not.toHaveBeenCalled();
+    }, 15000);
+
+    it('maps every article to the exact row shape', async () => {
+      const handler = getHandler('fetch-articles');
+      const { page } = apiPage();
+      const result = await handler({}, createMockCtx(page));
+      expect(result.success).toBe(true);
+      expect(result.data).toEqual([
+        { title: 'Post 1', url: 'https://juejin.cn/post/7412345678901234567', views: '100', likes: '5', comments: '2', date: '2026-01-01' },
+        { title: 'Post 2', url: 'https://juejin.cn/post/7300000000000000001', views: '20', likes: '1', comments: '0', date: '2024-02-01' },
+      ]);
+      const tips = tipsMessages(result.tips);
+      expect(tips.some((m: string) => m.includes('2 篇'))).toBe(true);
+      expect(tips.join('\n')).toContain('下一页游标：2');
+    }, 15000);
+
+    it('honours --limit: sent to the API and applied to the rows', async () => {
+      const handler = getHandler('fetch-articles');
+      const { page, calls } = apiPage();
+      const result = await handler({ limit: 1 }, createMockCtx(page));
+      expect(calls[0].arg).toEqual(expect.objectContaining({ limit: 1 }));
+      expect(result.data).toHaveLength(1);
+      expect(result.data[0].title).toBe('Post 1');
+    }, 15000);
+
+    it('limit is clamped to 1..100 and a missing cursor is sent as "0"', async () => {
+      const handler = getHandler('fetch-articles');
+      const { page, calls } = apiPage();
+      await handler({ limit: 5000 }, createMockCtx(page));
+      expect(calls[0].arg).toEqual(expect.objectContaining({ limit: 100, cursor: '0' }));
+    }, 15000);
+
+    it('rows without a usable article_info are dropped, not returned as junk', async () => {
+      const handler = getHandler('fetch-articles');
+      const { page } = apiPage({ payload: { err_code: 0, data: [null, { article_id: '9' }, { article_id: '8', article_info: { title: 'Only title' } }], cursor: '' } });
+      const result = await handler({}, createMockCtx(page));
+      expect(result.data).toEqual([
+        { title: 'Only title', url: 'https://juejin.cn/post/8', views: '0', likes: '0', comments: '0', date: '' },
+      ]);
+      expect(tipsMessages(result.tips).join('\n')).not.toContain('下一页游标');
+    }, 15000);
+
+    it('err_code !== 0: fail with the API code and message, plus what was requested', async () => {
+      const handler = getHandler('fetch-articles');
+      const { page } = apiPage({ payload: { err_code: 4001, err_msg: 'error params' } });
+      const result = await handler({}, createMockCtx(page));
+      expect(result.success).toBe(false);
+      expect(result.message).toContain('err_code 4001');
+      expect(result.message).toContain('error params');
+      const tips = tipsMessages(result.tips).join('\n');
+      expect(tips).toContain(`POST ${API}`);
+      expect(tips).toContain('sort_type');
+    }, 15000);
+
+    it('HTTP 403 with a verification message is reported as is, with the re-login hint', async () => {
+      const handler = getHandler('fetch-articles');
+      const { page } = apiPage({ status: 403, payload: { err_code: -1, err_msg: '验证失败' } });
+      const result = await handler({}, createMockCtx(page));
+      expect(result.success).toBe(false);
+      expect(result.message).toContain('HTTP 403');
+      expect(result.message).toContain('验证失败');
+      expect(tipsMessages(result.tips).join('\n')).toContain('juejin login');
+    }, 15000);
+
+    it('a non-JSON reply (risk page, gateway error) fails with the reply snippet', async () => {
+      const handler = getHandler('fetch-articles');
+      const { page } = apiPage({ status: 502, text: '<html>bad gateway</html>' });
+      const result = await handler({}, createMockCtx(page));
+      expect(result.success).toBe(false);
+      expect(result.message).toContain('HTTP 502');
+      expect(tipsMessages(result.tips).join('\n')).toContain('bad gateway');
+    }, 15000);
+
+    it('a network error inside the page fails with tips', async () => {
+      const handler = getHandler('fetch-articles');
+      const { page } = apiPage({ error: 'Failed to fetch' });
+      const result = await handler({}, createMockCtx(page));
+      expect(result.success).toBe(false);
+      expect(result.message).toContain('Failed to fetch');
+      expect(tipsMessages(result.tips).join('\n')).toContain(API);
     }, 15000);
 
     it('still fails (not ok) when navigation throws', async () => {
       const handler = getHandler('fetch-articles');
       const page = createMockPage();
-      page.goto = vi.fn(async () => { throw new Error('net::ERR_TIMED_OUT'); });
+      page.goto = vi.fn(async () => { throw new Error('net::ERR_NAME_NOT_RESOLVED'); });
       const result = await handler({}, createMockCtx(page));
       expect(result.success).toBe(false);
+      expect(page.goto).toHaveBeenCalledTimes(2); // one retry for a transient failure
+      expect(page.evaluate).not.toHaveBeenCalled();
+    }, 15000);
+
+    it('a non-transient navigation error is not retried', async () => {
+      const handler = getHandler('fetch-articles');
+      const page = createMockPage();
+      page.goto = vi.fn(async () => { throw new Error('Session closed'); });
+      const result = await handler({}, createMockCtx(page));
+      expect(result.success).toBe(false);
+      expect(page.goto).toHaveBeenCalledTimes(1);
+    }, 15000);
+
+    it('a transient navigation failure is retried once and then succeeds', async () => {
+      const handler = getHandler('fetch-articles');
+      const page = createMockPage();
+      page.goto = vi.fn()
+        .mockRejectedValueOnce(new Error('net::ERR_TIMED_OUT'))
+        .mockResolvedValueOnce(undefined);
+      page.evaluate = vi.fn((): Promise<unknown> => Promise.resolve({ status: 200, text: '{"err_code":0,"data":[]}', body: {} }));
+      const result = await handler({}, createMockCtx(page));
+      expect(result.success).toBe(true);
+      expect(page.goto).toHaveBeenCalledTimes(2);
     }, 15000);
   });
 

@@ -31,7 +31,7 @@ xbrowser --cdp 9221 juejin <command>
 | `publish` | 在掘金发布文章（Markdown，含外链） |
 | `draft` | 在掘金保存草稿 |
 | `update-profile` | 更新掘金个人资料（添加外链） |
-| `fetch-articles` | 获取当前登录用户的掘金文章列表 |
+| `fetch-articles` | 获取当前登录用户的掘金文章列表（走掘金内容接口，`--limit` / `--cursor` 翻页） |
 
 ## 使用示例
 
