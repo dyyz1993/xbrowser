@@ -15,6 +15,7 @@ import {
   LOGIN_STATE_TTL_MS,
   resolveCloudLoginDomains,
   resolveCloudProxy,
+  resolveCloudProxyBypass,
   saveLoginState,
   syncCloudLogins,
   toCdpCookie,
@@ -65,6 +66,37 @@ describe('resolveCloudLoginDomains', () => {
     expect(
       resolveCloudLoginDomains({ cloud: { login: ['https://github.com/path', '*', 'com', 'a b', 42, null, '.github.io'] } }),
     ).toEqual(['github.io']);
+  });
+});
+
+describe('resolveCloudProxyBypass', () => {
+  it('is nothing when nothing is configured', () => {
+    expect(resolveCloudProxyBypass({})).toBeUndefined();
+    expect(resolveCloudProxyBypass({ cloud: { login: 'github.com', proxyBypass: ' , , ' } })).toBeUndefined();
+  });
+
+  it('takes a comma-separated string, trimmed, lower-cased and without repeats', () => {
+    expect(resolveCloudProxyBypass({ cloud: { proxyBypass: ' Xiaohongshu.com, juejin.cn ,, xiaohongshu.com' } }))
+      .toEqual(['xiaohongshu.com', 'juejin.cn']);
+  });
+
+  it('takes a list as well', () => {
+    expect(resolveCloudProxyBypass({ cloud: { proxyBypass: ['xiaohongshu.com', 'juejin.cn'] } })).toEqual(['xiaohongshu.com', 'juejin.cn']);
+  });
+
+  it('keeps host rules only: a host with its subdomains, optionally a port; nothing else', () => {
+    expect(
+      resolveCloudProxyBypass({ cloud: { proxyBypass: ['*.github.com', 'example.com:8080', '.gnu.org', 'localhost', '10.0.0.5'] } }),
+    ).toEqual(['github.com', 'example.com:8080', 'gnu.org', 'localhost', '10.0.0.5']);
+  });
+
+  it('drops what Chrome would not treat as a host rule', () => {
+    expect(
+      resolveCloudProxyBypass({ cloud: {
+        proxyBypass: ['https://xiaohongshu.com/', 'xiaohongshu.com/path', '*', '<local>', 'a b', 'exa_mple.com', 'com', 42, null],
+      } }),
+    ).toBeUndefined();   // nothing usable is nothing configured: the browser is not given a bypass list
+    expect(resolveCloudProxyBypass({ cloud: { proxyBypass: 42 } })).toBeUndefined();
   });
 });
 

@@ -6,7 +6,7 @@ import type { Browser } from '../browser-shim.js';
 import type { BrowserCommandContext } from '../context.js';
 import { resolveCDPEndpoint } from '../utils/cdp.js';
 import { errMsg } from '../utils/error.js';
-import { resolveCloudProxy } from '../cloud/login-sync.js';
+import { resolveCloudProxy, resolveCloudProxyBypass } from '../cloud/login-sync.js';
 import { currentCloudOwner, registerCloudSession } from '../cloud/registry.js';
 import type { BrowserLaunchOptions } from './state.js';
 
@@ -110,9 +110,12 @@ export async function createBrowser(options?: BrowserLaunchOptions): Promise<Bro
   // environment routes here too (XBROWSER_CLOUD=1), like the CLI paths do — a
   // library call (createSession, a test) lands on the cloud the same as a command.
   if (options?.cloud === true || (!options?.cloud && !options?.cdpEndpoint && process.env.XBROWSER_CLOUD === '1')) {
-    // The cloud browser takes the route the user's Chrome takes (`cloud.proxy`); none configured, none asked for
+    // The cloud browser takes the route the user's Chrome takes (`cloud.proxy`), except for the hosts Chrome
+    // reaches directly (`cloud.proxyBypass`); none configured, none asked for
     const proxy = resolveCloudProxy();
-    const { browser, cloud } = await launch({ cloud: true, ...(proxy ? { cloudOptions: { proxy } } : {}) });
+    const proxyBypass = resolveCloudProxyBypass();
+    const cloudOptions = { ...(proxy ? { proxy } : {}), ...(proxyBypass ? { proxyBypass } : {}) };
+    const { browser, cloud } = await launch({ cloud: true, ...(Object.keys(cloudOptions).length > 0 ? { cloudOptions } : {}) });
     if (cloud) registerCloudSession(cloud, currentCloudOwner());
     return browser;
   }

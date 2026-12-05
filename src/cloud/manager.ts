@@ -170,6 +170,8 @@ export async function createCloudSession(
   if (options.timezone) body.timezone = options.timezone;
   if (options.storageState) body.storageState = options.storageState;
   if (options.proxy) body.proxy = options.proxy;
+  const bypass = options.proxyBypass?.filter((host) => typeof host === 'string' && host.trim() !== '') ?? [];
+  if (bypass.length > 0) body.proxyBypass = bypass.join(',');
   const { data } = await call(cfg, 'POST', '/api/sessions', body, fetchImpl, timeoutMs);
   const created = (data ?? {}) as { id?: unknown; browserWSEndpoint?: unknown };
   if (typeof created.id !== 'string' || !created.id || typeof created.browserWSEndpoint !== 'string') {
