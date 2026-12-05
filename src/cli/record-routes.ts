@@ -571,7 +571,8 @@ async function handleGeneratePlugin(
   process.stdout.write(`  3. Reference:        ${finalOutputDir}/SITE_KNOWLEDGE.md (for LLM)\n`);
 }
 
-function generatePluginCode(
+/** Generate the plugin source written by `xbrowser record generate-plugin`. Exported for tests. */
+export function generatePluginCode(
   pluginName: string,
   domain: string,
   data: { startUrl: string; actions: { type: string; url?: string; element?: { selector?: string; placeholder?: string } }[]; network: { contentType?: string; url: string }[] },
@@ -614,8 +615,7 @@ function generatePluginCode(
   const commands: string[] = [];
 
   // Command 1: goto main page
-  commands.push(`  site.command({
-    name: 'open',
+  commands.push(`  site.command('open', {
     description: 'Open ${domain}',
     scope: 'browser',
     handler: async (_p: Record<string, unknown>, ctx: CommandContext) => {
@@ -632,11 +632,10 @@ function generatePluginCode(
     ).join('\n');
 
     const fills = inputSelectors.slice(0, 5).map((s) =>
-      `    await page.fill('${s.selector}', p.${s.selector.replace(/[^a-zA-Z0-9]/g, '_').replace(/^_+/, '').toLowerCase() || 'field0'}');`,
+      `    await page.fill('${s.selector}', p.${s.selector.replace(/[^a-zA-Z0-9]/g, '_').replace(/^_+/, '').toLowerCase() || 'field0'});`,
     ).join('\n');
 
-    commands.push(`  site.command({
-    name: 'fill',
+    commands.push(`  site.command('fill', {
     description: 'Fill form on ${domain}',
     scope: 'page',
     parameters: z.object({
@@ -652,8 +651,7 @@ ${fills}
 
   // Command 3: click action (if clicks were recorded)
   if (clickSelectors.length > 0) {
-    commands.push(`  site.command({
-    name: 'click',
+    commands.push(`  site.command('click', {
     description: 'Click element on ${domain}',
     scope: 'page',
     parameters: z.object({
@@ -669,8 +667,7 @@ ${fills}
 
   // Command 4: scrape data (if API endpoints found)
   if (apis.length > 0) {
-    commands.push(`  site.command({
-    name: 'scrape',
+    commands.push(`  site.command('scrape', {
     description: 'Scrape data from ${domain}',
     scope: 'page',
     handler: async (_p: Record<string, unknown>, ctx: CommandContext) => {
@@ -699,7 +696,7 @@ ${fills}
 
 import { z } from 'zod';
 import { ok } from '@dyyz1993/xcli-core';
-import { createSite, type CommandContext } from '@dyyz1993/xcli-core';
+import type { CommandContext, XCLIAPI } from '@dyyz1993/xcli-core';
 
 interface XBPage {
   url(): string;
@@ -715,14 +712,15 @@ function ensurePage(ctx: CommandContext): XBPage {
   return page as XBPage;
 }
 
-export default createSite({
-  name: '${pluginName}',
-  domain: '${domain}',
-  description: 'Auto-generated plugin for ${domain} from recording',
-
-  login: {
+// xcli-core plugin entry: the default export receives the plugin API
+// (there is no standalone createSite export since xcli-core 0.20.0).
+export default function (cli: XCLIAPI): void {
+  const site = cli.createSite({
+    name: '${pluginName}',
     url: '${data.startUrl}',
-    detect: async (ctx: CommandContext) => {
+    description: 'Auto-generated plugin for ${domain} from recording',
+
+    isLogin: async (ctx: CommandContext) => {
       const page = ensurePage(ctx);
       // Best-effort login detection: check for common logged-in indicators.
       // Customize these selectors for your site's specific login state.
@@ -740,11 +738,9 @@ export default createSite({
         return false;
       }
     },
-  },
+  });
 
-  setup(site) {
 ${commands.join('\n\n')}
-  },
-});
+}
 `;
 }
