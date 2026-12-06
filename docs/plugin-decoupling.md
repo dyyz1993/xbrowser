@@ -336,7 +336,9 @@ interface PluginAccessReport {
 
   2026-12-06 实测补充（干净环境里把市场插件逐个装 → 加载 → 卸，v1.44.0 的构建）：市场上已上架 32 个（全部 approved），加上搜得到但不在列表里的 steam 共 33 个。安装、卸载 33 个全过；加载只有 23 个过。没过的 10 个：8 个是 `shared/` 补不齐（xbrowser 侧已修，见 v1.44.0 变更日志），steam 是市场上的 3.0.0 为一份旧构建（和仓库里同版本号的源码不一致，语法错误；已 bump 到 3.0.1 重发），seo 声明了第三方依赖 `imapflow` 而没人装（§9）。**所以重发要解决的不只是「不依赖 `fixSharedDeps` 回退」**：市场包会悄悄落后于仓库源码，重发必须以仓库为准、逐个核对版本号。
 
-  **已定并执行（owner 2026-12-06 批准）**：v1.44.1 把市场上已批准的 32 个插件各 patch + 1，按仓库当前源码重发。执行前抽 6 个市场包和仓库源码逐文件比对，4 个在同一个版本号下内容不一样（doubao、twitter、gemini、zhihu；github、juejin 一致）。已批准的条目发新版本保持 approved，不需要人批；steam 从来没被批准过（pending），要 owner 用管理员账号在 `https://xbrowser.dev/admin` 批准——本机没有管理员凭据。
+  **已定并执行（owner 2026-12-06 批准）**：v1.44.1 把市场上已批准的 32 个插件各 patch + 1，按仓库当前源码重发。执行前抽 6 个市场包和仓库源码逐文件比对，4 个在同一个版本号下内容不一样（doubao、twitter、gemini、zhihu；github、juejin 一致）。已批准的条目发新版本保持 approved，不需要人批（流水线日志：32 个全 `(approved)`、失败 0）；steam 从来没被批准过（pending），要 owner 用管理员账号在 `https://xbrowser.dev/admin` 批准——本机没有管理员凭据。
+
+  **执行结果（2026-12-06 实测）**：33 个市场条目里 32 个发下来的就是新版压缩包、版本和列表一致；**只有 zhihu 例外**——`GET /api/plugins/zhihu` 说 2.2.4，`GET /api/plugins/zhihu/tarball` 发下来的却是一个 base64 文件列表，里面的 package.json 是 `@xbrowser/zhihu` 2.2.3、index.ts 和仓库任何一版都不一样。推断市场里 slug 同为 `zhihu` 的记录有两条（早期叫 `@xbrowser/zhihu` 的那条和现在这条），下载接口 `getTarballInfo`（`where slug = ? limit 1`，没有排序）挑了旧的。这是 xbrowser-marketplace 仓库的事（改选记录的逻辑，或清掉重复记录），合并即上线、CI 很慢，等 owner 定。从 v1.44.2 起 xbrowser 在安装时对「列表说 A、包说 B」给出警告。用 npm 上的 1.44.1 包、全新安装把这 33 个逐个装→加载→卸：安装/卸载 33/33，加载 32/33（只剩 seo）。
 
 ---
 
