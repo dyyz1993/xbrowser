@@ -1,8 +1,8 @@
 # 插件与核心仓库解耦：设计文档
 
-> 状态：设计稿，未实施。调查基线 `origin/master@2162b51`（v1.43.0）；重写于 2026-12-05，按 owner 拍板的最终架构。
+> 状态：设计稿。阶段 0、阶段 1（只剩 `fixSharedDeps`）和阶段 2 的服务脚本部分已实施（2026-12-06 按 master `b5792a3` 复核），其余未实施。调查基线 `origin/master@2162b51`（v1.43.0）；重写于 2026-12-05，按 owner 拍板的最终架构。
 > 每条结论标注来源：**实测**（本机跑命令量到）/ **代码实锤**（读到 file:line）/ **owner 原话** / **推断**（没量到，按代码走向判断）。
-> 带「截至 2026-12-05」的进度都是时间点信息，动手前重新核对。
+> 带「截至 2026-12-0x」的进度都是时间点信息，动手前重新核对；§8 的事实清单停在基线，之后的变化列在表下面。
 
 ## 摘要
 
@@ -126,31 +126,33 @@
 - **安装器重做**，成为唯一实现：`execFile` 参数数组（不拼 shell）、浅克隆、**git 子目录**、**钉 commit**；来源 local / npm / git / url / 静态索引；带已安装清单和访问面闸门。
 - 发版：npm Trusted Publishing（OIDC），不配 token。
 
-现状（截至 2026-12-05）：
+现状（截至 2026-12-06，来源：X CLI 会话 2026-12-06 10:03 的知会 + 本机 `npm view`）：
 
-- 仓库已建（公开），`packages/core` 用 `git subtree split` 搬入，75 个历史提交保留；PR #1、#2 已合并。
-- 开着的 PR 栈：#3（CI + tag 触发发布）→ #4（同步 0.19.1 的契约放宽）→ #5（删默认值，breaking）→ #6（访问面报告与安装闸门）→ #7…。都在等合并。
-- npm 上 `@dyyz1993/xcli-core` 仍是 0.19.1，`repository` 仍指向 mpage（实测）。
-- npm 侧 Trusted Publisher 连接已建（repo `dyyz1993/xcli` + workflow `publish.yml`），状态 Pending validation，**要求 2026-12-07 07:24 UTC 前用 `publish.yml` 发布一次**，否则连接作废（交接文档 §6）。
-- #4 必须排在 #5 前面：xbrowser 的 `src/` 有 47 处用到 0.19.1 那组契约，没有 #4 就发新版会破坏 xbrowser（STATUS.md，xbrowser 侧实测）。
+- 仓库已建（公开），`packages/core` 用 `git subtree split` 搬入，75 个历史提交保留。
+- PR 栈全部合并并发版：npm 上有 0.19.2、0.20.0（第一个破坏性版本：`.xcli` 默认值全删）和 0.21.0（`CORE_VERSION`、`killAllDaemon()` 在没有配置目录的机器上不再抛 `ENOENT`）；`create-xcli` 0.4.0 也在 npm 上。`latest` 是 0.21.0（实测）。
+- npm 侧 Trusted Publisher 连接已校验（0.19.2 起都由 `dyyz1993/xcli` 的 `publish.yml` 经 OIDC 发布），「两天内首发一次」的时限已满足。
+- mpage 由 owner 在 2026-12-05 21:47 归档；它本地那个没推送的提交 `e3985ce` 已原样搬进 xcli（PR #4）。
+- xbrowser 侧已升级并实测：0.21.0 的产物里 `".xcli"` 出现 0 次（`grep -c '"\.xcli"' dist/index.js`，实测）；xbrowser 从 core 导入的 50 个运行时符号在 0.21.0 里全部还在（实测，脚本 `output/.scripts/export-compat.mjs`）。
 
-不在本设计范围、但要记一笔：版本号发 0.20.0 还是 1.0.0，owner 未定。
+不在本设计范围、但要记一笔：版本号发 0.20.0 还是 1.0.0，owner 未定（实际发的是 0.20.0）。
 
 ### 3.2 第二层：`dyyz1993/xbrowser`（xbrowser 会话负责）
 
-现状（截至 2026-12-05）：依赖 `@dyyz1993/xcli-core ^0.19.1`（`package.json:98`）；`src/plugin/install-sources/{local,npm,git,url,marketplace}.ts` 还在；`loader.ts` 还扫 `.xcli`。桥接运行时已并入 npm 包（PR #547，2026-12-05 合并，master `01362b8`）：服务脚本在仓库根 `bridge/`，构建拷进 `dist/bridge/`，daemon 自启经 `resolveBridgeServerPath()` 找它，`.xcli/plugins/chrome-bridge/` 下只剩薄转发；**扩展文件随包分发还没做**（见下面 #7 的验收口径）。
+现状（截至 2026-12-06，master `b5792a3`）：依赖 `@dyyz1993/xcli-core ^0.20.0`（v1.44.0 起 `^0.21.0`）；自己的安装器已换成 core 安装器的门面（PR #549，2026-12-06 合并）：`src/plugin/install-sources/` 五个文件只剩 `marketplace.ts`（它只负责把市场的文件取到暂存目录，注册成 core 的一种来源）；loader 只扫检出的 `.xcli/plugins`、`~/.xbrowser/plugins` 和内置包，`~/.xcli/plugins` 与上级目录不再是插件根，有回归测试（`tests/plugin/loader-xcli-roots.test.ts`）。桥接运行时已并入 npm 包（PR #547，2026-12-05 合并，master `01362b8`）：服务脚本在仓库根 `bridge/`，构建拷进 `dist/bridge/`，daemon 自启经 `resolveBridgeServerPath()` 找它，`.xcli/plugins/chrome-bridge/` 下只剩薄转发；**扩展文件随包分发还没做**（见下面 #7 的验收口径）。
+
+用真实安装逐条量过的（2026-12-05/06，隔离 HOME + 死端口 `XBROWSER_BRIDGE_HTTP`，现网 daemon 未受影响）：npm / url / git（子目录、钉 commit）三种来源装→加载→卸；访问闸门在非终端下拒绝 medium / high，`--yes` 放行；市场往返——`plugin search` 同时列市场和 npm 来源、按短名安装落到 marketplace、`plugin list` 标对来源、卸载干净。
 
 #### 3.2.1 升级清单
 
-| # | 做什么 | 位置（基线行号） | 门禁 |
-|---|---|---|---|
-| 1 | **升级 xcli-core** 到「目录显式传入」的新版 | `package.json:98` | `npm run validate`；`grep -c '"\.xcli"' node_modules/@dyyz1993/xcli-core/dist/index.js` 为 0 |
-| 2 | **删 `src/plugin/install-sources/`**（5 个文件）和 `installer.ts` 里自己那份编排，改调底层安装器 | `src/plugin/install-sources/*`、`src/plugin/installer.ts`、`installer-types.ts` | `tests/plugin/installer*.test.ts` 改为断言「调了底层安装器、传参正确」 |
-| 3 | **删 `loader.ts` 的 `.xcli` 路径** | `src/plugin/loader.ts:31`（`DEFAULT_PLUGIN_DIRS`）、`:58-61`、`:147-149` | 新增回归测试：临时 HOME 里放 `~/.xcli/plugins/evil/index.ts`，`scanAndLoad()` 之后没被加载 |
-| 4 | **删 `fixSharedDeps`** 和 GitHub-raw 回退 | `src/plugin/installer.ts:111-236`，调用点 `:77`、`:241`（后者没 `await`，是既有的 fire-and-forget） | `git grep fixSharedDeps src/` 为空 |
-| 5 | **删掉 `~/.xcli` 的其余引用** | `lint-scripts/check-plugin-metadata.mjs:10`、`check-plugin-requires-login.js:10`（把 `~/.xcli/plugins` 纳入 lint 范围）；注释 `src/browser/bridge-endpoint.ts:4`、`src/daemon/daemon-main.ts:190` | 本机 lint 结果不再受 `~/.xcli/plugins` 内容影响 |
-| 6 | `browser-session-manager.ts` 的 `setPersistence(...)` 直接删（运行时没人构造 `BrowserSessionManager`，STATUS.md 实测）；该行已由 #5 的破坏性变更波及，PR #546 已提前删掉（2026-12-05 合并，master `2e9d6d7`） | `src/session/browser-session-manager.ts:56-57`（已删） | — |
-| 7 | 发版物带上桥接运行时（服务脚本部分已由 PR #547 合并；**扩展文件随包分发还没做**） | `bridge/` → `dist/bridge/` | `npm pack --dry-run` 列出 `dist/bridge/server.mjs` 与 `extension/manifest.json`；`xbrowser chrome-bridge acceptance` 通过（扩展 manifest 版本已 bump） |
+| # | 做什么 | 位置（基线行号） | 门禁 | 状态（2026-12-06） |
+|---|---|---|---|---|
+| 1 | **升级 xcli-core** 到「目录显式传入」的新版 | `package.json:98` | `npm run validate`；`grep -c '"\.xcli"' node_modules/@dyyz1993/xcli-core/dist/index.js` 为 0 | **已完成**：PR #548（`^0.20.0`），v1.44.0 起 `^0.21.0`；grep 为 0（实测） |
+| 2 | **删 `src/plugin/install-sources/`**（5 个文件）和 `installer.ts` 里自己那份编排，改调底层安装器 | `src/plugin/install-sources/*`、`src/plugin/installer.ts`、`installer-types.ts` | `tests/plugin/installer*.test.ts` 改为断言「调了底层安装器、传参正确」 | **已完成**：PR #549。`PluginInstaller` 保留类名与方法名，是 core `PluginInstaller` 的门面；五个文件只剩 `marketplace.ts`（取件的来源适配器）。门禁按真实安装量过，不按单测 |
+| 3 | **删 `loader.ts` 的 `.xcli` 路径** | `src/plugin/loader.ts:31`（`DEFAULT_PLUGIN_DIRS`）、`:58-61`、`:147-149` | 新增回归测试：临时 HOME 里放 `~/.xcli/plugins/evil/index.ts`，`scanAndLoad()` 之后没被加载 | **已完成**：PR #549。回归测试在 `tests/plugin/loader-xcli-roots.test.ts`；检出自带的 `.xcli/plugins` 留到阶段 4 |
+| 4 | **删 `fixSharedDeps`** 和 GitHub-raw 回退 | 基线 `src/plugin/installer.ts:111-236`，调用点 `:77`、`:241`（后者没 `await`，是既有的 fire-and-forget） | `git grep fixSharedDeps src/` 为空 | **未做**（阶段 3，kit 上线后删）。现状：`installer.ts:185`，调用点 `:317`（现在有 `await`） |
+| 5 | **删掉 `~/.xcli` 的其余引用** | `lint-scripts/check-plugin-metadata.mjs:10`、`check-plugin-requires-login.js:10`（把 `~/.xcli/plugins` 纳入 lint 范围）；注释 `src/browser/bridge-endpoint.ts:4`、`src/daemon/daemon-main.ts:190` | 本机 lint 结果不再受 `~/.xcli/plugins` 内容影响 | **已完成**：PR #549 之后两个脚本只扫 `.xcli/plugins` 和 `~/.xbrowser/plugins`；`daemon-main.ts` 那条注释随 #547 消失；`bridge-endpoint.ts:4` 说的是检出路径，留到阶段 4 |
+| 6 | `browser-session-manager.ts` 的 `setPersistence(...)` 直接删（运行时没人构造 `BrowserSessionManager`，STATUS.md 实测）；该行已由 #5 的破坏性变更波及，PR #546 已提前删掉（2026-12-05 合并，master `2e9d6d7`） | `src/session/browser-session-manager.ts:56-57`（已删） | — | **已完成**（PR #546） |
+| 7 | 发版物带上桥接运行时（服务脚本部分已由 PR #547 合并；**扩展文件随包分发还没做**） | `bridge/` → `dist/bridge/` | `npm pack --dry-run` 列出 `dist/bridge/server.mjs` 与 `extension/manifest.json`；`xbrowser chrome-bridge acceptance` 通过（扩展 manifest 版本已 bump） | **部分完成**：服务脚本已随 PR #547 进 `dist/bridge/`，v1.44.0 起随 npm 包发；扩展文件随包分发未做 |
 
 #### 3.2.2 loader 的最终搜索顺序
 
@@ -174,6 +176,8 @@
 
 来源靠插件 `package.json` 里的标记恢复：`_marketplace` / `_npmSource` / `_gitSource` / `_urlSource`（`installer.ts` 的 `list()`）；git 来源现在只写 `_gitSource: { url }`（`install-sources/git.ts:81-83`）。
 约束：底层安装器**返回的结果和落盘的记录**都要能还原出 `repo`、`path`、`ref`、`commit`、索引 URL；xbrowser 的 `list()` / `plugin list` / 发现层据此判断「已安装、从哪装的、能不能更新」。字段名以底层为准，xbrowser 侧做一层映射；新增来源（静态索引）要在 `source` 里可区分。
+
+2026-12-06 核对（core 0.20+ 的实际形状）：安装结果的 `source` 是对象、取 `.type` 区分来源，没有 `id`；xbrowser 的 `list()` = core 的安装清单 + 清单出现之前留下的目录（靠 `_marketplace` / `_npmSource` / `_gitSource` / `_urlSource` 标记认来源）+ 内置包。
 
 **(b) `--yes` 语义**（`src/plugin/access-gate.ts:83-112`，原样保留）：
 
@@ -220,7 +224,7 @@ interface PluginAccessReport {
 
 ### 3.3 第三层：`dyyz1993/xbrowser-plugins`（xbrowser 会话负责，新仓库）
 
-现状（截至 2026-12-05）：尚未建。
+现状（截至 2026-12-06）：尚未建。
 
 要做：
 
@@ -234,7 +238,7 @@ interface PluginAccessReport {
   import type { Page } from '@xbrowser/plugin-kit/types';
   ```
 
-  运行时装法：kit 加进 `ensure-deps` 的依赖表，装到 `~/.xbrowser/plugins/node_modules/`，插件 import 裸包名——和今天 `zod`、xcli-core 的解析路径相同（代码实锤 `ensure-deps.ts:7-50`；jiti 对 `exports` 子路径的解析未实测，见 §9）。
+  运行时装法要重新定（PR #549 之后的事实）：`ensurePluginRuntime` 已经不按依赖表 `npm install` 了，它只把宿主正在运行的那一份 core 链接进 `~/.xbrowser/plugins/node_modules/`（代码实锤 `src/plugin/ensure-deps.ts`）；core 的安装器则把链接放进 `<pluginsDir>/node_modules/`。kit 要么作为宿主依赖被同样链接，要么写进每个插件的 `dependencies` 交给安装器解析——二选一没定，jiti 对 `exports` 子路径的解析也没实测，见 §9。
 - **上架脚本和 6 个插件 lint 脚本迁过来**；插件仓库自己的 CI 跑 lint / typecheck / 测试。
 - **`index.json` 放在这个仓库**，由它的 CI 发布到静态托管（§4）。
 
@@ -290,6 +294,8 @@ interface PluginAccessReport {
 
 每个阶段独立可发、独立可回滚。阶段 0 在 X CLI 侧；1–5 在 xbrowser 侧，**1 和 2 可以并行**（1 等底层发版，2 不用等）。
 
+**状态（2026-12-06，master `b5792a3`）**：阶段 0 已完成（core 0.19.2 / 0.20.0 / 0.21.0 在 npm 上）；阶段 1 除 `fixSharedDeps`（§3.2.1 #4，归阶段 3）外已完成（#546、#548、#549）；阶段 2 的服务脚本部分已完成（#547，v1.44.0 起随 npm 包发），扩展文件未做；阶段 3–6 未开始。
+
 | 阶段 | 做什么 | 依赖 | 完成门禁 | 回滚 |
 |---|---|---|---|---|
 | **0. 底层** | X CLI 侧：合并 #3 → #4 → #5（→ #6）；mpage 停发 core；2026-12-07 07:24 UTC 前用 `publish.yml` 发一次完成校验；发含安装器重做的版本 | 无 | `npm view @dyyz1993/xcli-core version` ≥ 目标版本；`repository` 指向 `dyyz1993/xcli`；`grep -c '"\.xcli"' dist/index.js` 为 0 | — |
@@ -302,7 +308,7 @@ interface PluginAccessReport {
 
 **顺序约束**：0 → 1 → 3 → 4 → 6 串行；2 任意时间；5 在 4 之后、与 6 可并行。
 
-**最要紧的一条时序**：owner 机器上 `~/.xbrowser/plugins` 是指向核心仓库 `.xcli/plugins` 的软链（实测）。`.xcli/plugins` 从 master 删除（阶段 4 合并）那一刻，本机全局 xbrowser 会同时失去全部 117 个插件**和 chrome-bridge server**。所以用户机器迁移必须在阶段 4 合并**之前**做完——它因此从「阶段 6 的第一步」提前到「阶段 4 的前置」，并依赖阶段 2 的 npm 发版（桥在 `dist/` 里）。阶段 6 里剩下的只是删空目录和改文案。
+**最要紧的一条时序**：owner 机器上 `~/.xbrowser/plugins` 是指向核心仓库 `.xcli/plugins` 的软链（实测）。`.xcli/plugins` 从 master 删除（阶段 4 合并）那一刻，本机全局 xbrowser 会同时失去全部 117 个插件**和 chrome-bridge server**。所以用户机器迁移必须在阶段 4 合并**之前**做完——它因此从「阶段 6 的第一步」提前到「阶段 4 的前置」，并依赖阶段 2 的 npm 发版（桥在 `dist/` 里；这个发版是 v1.44.0，2026-12-06）。桥服务本身从 v1.44.0 起在包里，前提是用户的全局 xbrowser 已经升过去；会丢的只有插件。阶段 6 里剩下的只是删空目录和改文案。
 
 **对现有用户的保证**：已安装插件在 `~/.xbrowser/plugins/<name>/`，是拷贝不是链接，源码搬去哪对它们零影响。受影响的只有：仍用相对路径 import `../shared/` 的老 tar 包重装（§3.3），以及 owner 自己这台机器（软链）。
 
@@ -324,9 +330,11 @@ interface PluginAccessReport {
 
 另外三件不是清理、但也要 owner 点头的：
 
-- **mpage 本地那个没推送的提交**：`~/Project/study-node-ts/mpage` 本地 master 比 origin/master 多 1 个提交 `e3985ce`（2026-09-08，把 core 改到 0.19.1；npm 上的 0.19.1 就是当天从本机发的）。它是线上 0.19.1 的唯一源码，只存在于这台机器的磁盘上。X CLI 侧已经把它原样搬进 xcli（PR #4），mpage 这边推不推由 owner 定；建议推上去，只是 `git push`，不改代码。
+- **mpage 本地那个没推送的提交**：已了结。`~/Project/study-node-ts/mpage` 本地 master 曾比 origin/master 多 1 个提交 `e3985ce`（2026-09-08，把 core 改到 0.19.1；npm 上的 0.19.1 就是当天从本机发的）。X CLI 侧已把它原样搬进 xcli（PR #4），owner 在 2026-12-05 21:47 归档了 mpage。
 - **默认索引地址**：现在不设；什么时候定、定成哪个域名，是运营决定。
 - **旧市场的 44 个插件要不要 patch +1 重发一次**（让它们不再依赖已删除的 `fixSharedDeps` 回退）。不发的话这些条目只能装、重装会坏；发的话是冻结前最后一次用旧上架链路。推荐发一次，之后旧市场不再动。
+
+  2026-12-06 实测补充（干净环境里把市场插件逐个装 → 加载 → 卸，v1.44.0 的构建）：市场上已上架 32 个（全部 approved），加上搜得到但不在列表里的 steam 共 33 个。安装、卸载 33 个全过；加载只有 23 个过。没过的 10 个：8 个是 `shared/` 补不齐（xbrowser 侧已修，见 v1.44.0 变更日志），steam 是市场上的 3.0.0 为一份旧构建（和仓库里同版本号的源码不一致，语法错误；已 bump 到 3.0.1 重发），seo 声明了第三方依赖 `imapflow` 而没人装（§9）。**所以重发要解决的不只是「不依赖 `fixSharedDeps` 回退」**：市场包会悄悄落后于仓库源码，重发必须以仓库为准、逐个核对版本号。
 
 ---
 
@@ -383,6 +391,16 @@ interface PluginAccessReport {
 | 27 | `dyyz1993/xcli` 开着的 PR：#3–#9（#5 删默认值、#6 访问面报告与安装闸门） | 实测 | `gh pr list`，2026-12-05 |
 | 28 | `lint:docs` 不要求新文档登记进 AGENTS.md 索引（`DOC_FILES` 是固定列表） | 代码实锤 | `check-docs-consistency.mjs:45-61` |
 
+**2026-12-06 复核（master `b5792a3`）**——上表里已经被改变的事实：
+
+- 事实 7、8：loader 只扫检出的 `.xcli/plugins`、`~/.xbrowser/plugins` 和内置包（`src/plugin/loader.ts:37`）；core 0.21.0 的产物里 `".xcli"` 出现 0 次（实测）。
+- 事实 10：`ensurePluginDependencies` 没了。`ensurePluginRuntime` 只把宿主正在运行的 core 链接进插件目录，旧的 `^0.19.0` 副本退役（`src/plugin/ensure-deps.ts`）。
+- 事实 11：xbrowser 的 git 安装换成 core 安装器的实现：支持子目录和钉 commit；`--name` 优先于子目录名（实测装过 `…#master:.xcli/plugins/steam` 这类来源）。
+- 事实 16：桥服务从仓库根 `bridge/` 来，构建拷进 `dist/bridge/`；`resolveBridgeServerPath()` 依次找 `XBROWSER_BRIDGE_SERVER`、包内 `dist/bridge/`、仓库 `bridge/`，旧的 `<cwd>/.xcli/plugins/chrome-bridge/` 只作兼容（`src/bridge/server-path.ts`）。
+- 事实 19：两个 lint 脚本不再扫 `~/.xcli/plugins`，改扫 `.xcli/plugins` 和 `~/.xbrowser/plugins`。
+- 事实 26、27：依赖是 `^0.20.0`（v1.44.0 起 `^0.21.0`）；npm 上 `latest` 是 0.21.0；xcli 的 PR 栈已全部合并。
+- 事实 9、15（`fixSharedDeps`、来源标记）：还在，`fixSharedDeps` 的调用点现在带 `await`（`installer.ts:317`）。
+
 ---
 
 ## 9. 未决问题
@@ -392,10 +410,11 @@ interface PluginAccessReport {
 3. **`check-docs-consistency.mjs` 的 `pluginCommands()`** 在插件搬走后如何校验文档里的 `xbrowser <site> <cmd>`：降级为只校验内置包（简单、有漏），还是插件仓库 CI 产出清单给核心读（准确、跨仓库耦合）。推荐前者。
 4. **浅克隆 + 任意 commit 号**：`commit` 给的是任意 sha 时，`git fetch --depth 1 origin <sha>` 能否成功取决于服务端（推断，GitHub 一般允许，未逐一验证）；失败时要回退到完整克隆还是直接报错，由底层定。
 5. **旧市场的 44 个插件要不要重发一次**（§6）。
-6. **`~/.xcli/plugins/adsense` 的来源**：owner 未确认，确认前不动。
-7. **npm 用户今天到底能不能用 chrome-bridge**：#16 + #17 推断为「不能自启」，没在干净机器上实测。阶段 2 的并行子任务应该量一次。
+6. **`~/.xcli/plugins/adsense` 的来源**：已了结——owner 在 2026-12-06 选了「不再加载」（`~/.xcli/plugins` 不是插件根之后它自然失效），文件留在原地没动。
+7. **npm 用户到底能不能用 chrome-bridge**：服务脚本随 PR #547 进了 `dist/bridge/`，v1.44.0 起随 npm 包发；扩展文件仍未随包分发，用户要自己装。干净机器上的端到端实测还没做——发版后用全局安装验一次「包内 `dist/bridge/server.mjs` 能被 daemon 拉起」。
 8. **插件数口径**：本次实测 119 个目录 / 117 个插件（`2162b51`）；任务输入与 STATUS.md 写「120 个插件」；旧稿的讨论里出现过 122 / 127。差异可能来自统计时点与口径（是否含 `chrome-bridge`、`login-bridge`、内置包）。本文用实测数，搬家时以 `ls` 为准。
 9. **123 / 127 从未被调用**：旧稿引用，本次没有重新量，来源不明。写对外材料前要补量或去掉。
 10. **kit 放哪**：交接文档写 `shared/` → `@xbrowser/plugin-kit` 归插件仓库；旧稿 §2.2 论证过它该放核心（核心的 console 面板引用 `bridge-endpoint.ts`、核心的 `tests/plugin/*` 要测它）。本文按交接文档写在插件仓库，但 `bridge-endpoint.ts` 这类被核心引用的模块要么随桥接入核、要么核心改为不依赖 kit——实施时定。
-11. **底层安装器记录字段的最终名字**：§3.2.3 (a) 只约束「要能还原」，名字以 X CLI 侧实现为准。
+11. **底层安装器记录字段的最终名字**：core 0.20+ 的实际形状——安装结果的 `source` 是对象、取 `.type` 区分来源，没有 `id`；落盘清单是 `~/.xbrowser/plugins/.installed-plugins.json`。xbrowser 侧按这个做了映射（§3.2.3 (a)）。git 来源能不能从清单还原出 `ref` / `commit`，还没有逐字段核对。
 12. **并列时的解析顺序**（§4.3）是提案，owner 未逐条确认。
+13. **插件声明的第三方依赖由谁装**：seo 是 33 个市场插件里唯一声明第三方依赖的（`imapflow`）。安装器不装插件自己的依赖，干净机器上它加载失败，owner 机器上能用只是因为很久以前手工装过。是让安装器装（在插件目录跑 `npm install --ignore-scripts`？要不要过访问闸门？），还是规定插件不带第三方依赖，需要 owner 定；建议随阶段 3 的 kit 一并定。
