@@ -1,6 +1,6 @@
 {
   "name": "xbrowser-plugin-cnblogs",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "博客园 - 老牌中文技术博客平台发布 (DA 80+, 百度权重极高)",
   "main": "index.ts",
   "type": "module",
@@ -21,7 +21,7 @@
   "xbrowser": {
     "name": "cnblogs",
     "slug": "cnblogs",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "author": "dyyz1993",
     "description": "博客园 - 老牌中文技术博客平台发布 (DA 80+, 百度权重极高)",
     "site": "https://www.cnblogs.com",

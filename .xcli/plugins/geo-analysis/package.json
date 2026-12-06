@@ -77,7 +77,7 @@
     "ai.360.com"
   ],
   "type": "module",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "xbrowser": {
     "author": "dyyz1993",
     "commands": [
@@ -100,6 +100,6 @@
     "tags": [
       "geo-analysis"
     ],
-    "version": "4.0.0"
+    "version": "4.0.1"
   }
 }

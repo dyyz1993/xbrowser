@@ -1,6 +1,6 @@
 {
   "name": "xbrowser-plugin-npm",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "main": "index.ts",
   "type": "module",
   "keywords": [
@@ -19,7 +19,7 @@
   "xbrowser": {
     "name": "npm",
     "slug": "npm",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "author": "dyyz1993",
     "description": "npm registry 查询（search/package/downloads）+ 访问令牌全生命周期管理（登录创建 Granular Token / 列出 / 撤销，chrome-bridge 通道）",
     "site": "https://www.npmjs.com",

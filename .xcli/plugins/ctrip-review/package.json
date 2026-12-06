@@ -1,6 +1,6 @@
 {
   "name": "xbrowser-plugin-ctrip-review",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "携程景点评论爬取 - 支持自动翻页和 CDP 登录态",
   "author": "xbrowser-agent",
   "license": "MIT",
@@ -38,6 +38,6 @@
       "reviews",
       "scraping"
     ],
-    "version": "1.0.0"
+    "version": "1.0.1"
   }
 }

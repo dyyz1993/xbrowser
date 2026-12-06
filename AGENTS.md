@@ -831,6 +831,7 @@ xbrowser plugin validate <目录> [--json]             # 装之前 / 发之前�
 - **安装器是 `@dyyz1993/xcli-core` 的**（2026-12-05 起，core ≥ 0.20.0）：`src/plugin/installer.ts` 只是 xbrowser 的门面——插件目录 `~/.xbrowser/plugins`、元数据字段 `xbrowser`、把 marketplace 注册成一种来源（`install-sources/marketplace.ts`，只负责把文件取到暂存目录）、装完拷 `shared/`。校验、闸门、原子就位、清单（`~/.xbrowser/plugins/.installed-plugins.json`）对所有来源一致，由 core 做。`plugin list` = 清单里的 + 清单之前装的（磁盘上有目录）+ 内置包。`analyzePlugin` / `formatAccessReport` 同样转调 core（`src/plugin/access-report.ts` 只补 xbrowser 的基础设施域名和 `loginWithHandoff`）。
 - **能力清单**（可在 `package.json` 的 `xbrowser.permissions` 里声明；不声明时 `validate` 会提示）：`shell` `dynamic-code` `env-secrets` `filesystem-write` `filesystem-read` `network` `cookies` `clipboard` `process-control`。声明了但不齐，`validate` 逐条警告 `uses "<能力>" but xbrowser.permissions does not declare it`。
 - **这是披露，不是沙箱**：静态读源码，不执行任何代码，也不阻止插件做这些事。真正的强制隔离（权限拒绝 / 进程外运行）是后续工作，别把这层当成安全边界。
+- **插件声明的第三方依赖没人装**（2026-12-06 实测：seo 的 `imapflow`，是 33 个市场插件里唯一一个在干净机器上加载失败的）：安装器只把 `zod` 和 xcli-core 链接进插件目录，不为任何插件跑 `npm install`。`plugin install` 的结果 `warnings` 里写明缺哪个、装到哪；加载失败的提示同样指路（`src/plugin/plugin-dependencies.ts`）。安装器要不要替插件装依赖，由 owner 随 kit 阶段定——**在此之前插件不要新增第三方运行时依赖**。
 - 改判定的用例：故意写的坏样本（导入 `child_process`、读 `GITHUB_TOKEN`、POST 到外部主机）必须判 `high` 且证据落在对应行——`tests/plugin/access-report.test.ts` 第一组；它一旦变成「无害」，检测器就是摆设。
 - MCP：`plugin_inspect`（同 inspect）、`plugin_validate`（同 validate）。
 
