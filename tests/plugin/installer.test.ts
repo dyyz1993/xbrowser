@@ -607,3 +607,59 @@ describe('PluginInstaller — a plugin that declares a third-party dependency', 
     expect(result.warnings ?? []).toEqual([]);
   });
 });
+
+// 2026-12-06: the marketplace listing for `zhihu` said 2.2.4 while its download gave
+// `@xbrowser/zhihu` 2.2.3 — two records for one name. The install has to say so instead of
+// looking like a clean success.
+describe('PluginInstaller — a marketplace package that is not the one the listing promised', () => {
+  const PACKAGE = (name: string, version: string): string =>
+    JSON.stringify({ name, version, description: 'd', xbrowser: { name: 'zhihu', description: 'd', version, commands: ['run'] } });
+
+  /** The marketplace's detail endpoint for one listing; anything else is refused so no request leaves the test. */
+  function listing(detail: Record<string, unknown>): void {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string): Promise<{ ok: boolean; json: () => Promise<unknown> }> => {
+        if (String(url).endsWith('/api/plugins/zhihu')) return { ok: true, json: async () => ({ success: true, data: detail }) };
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('names the mismatch between the listing and the package it handed out', async () => {
+    listing({ slug: 'zhihu', name: 'zhihu', version: '2.2.4', status: 'approved' });
+    const { installer } = makeInstaller();
+    stubKind(installer, 'marketplace', { 'index.ts': PLAIN, 'package.json': PACKAGE('@xbrowser/zhihu', '2.2.3') }, 'zhihu');
+
+    const result = await installer.installFromMarketplace('zhihu');
+
+    expect(result.warnings ?? []).toEqual([
+      expect.stringMatching(
+        /^the marketplace listing says zhihu 2\.2\.4, but the package it handed out says @xbrowser\/zhihu 2\.2\.3: the marketplace has more than one record for this name/,
+      ),
+    ]);
+  });
+
+  it('says nothing when the package is the one the listing promised', async () => {
+    listing({ slug: 'zhihu', name: 'zhihu', version: '2.2.4', status: 'approved' });
+    const { installer } = makeInstaller();
+    stubKind(installer, 'marketplace', { 'index.ts': PLAIN, 'package.json': PACKAGE('xbrowser-plugin-zhihu', '2.2.4') }, 'zhihu');
+
+    const result = await installer.installFromMarketplace('zhihu');
+
+    expect(result.warnings ?? []).toEqual([]);
+  });
+
+  it('does not judge a package that did not come from a listing', async () => {
+    const { installer } = makeInstaller();
+    stubKind(installer, 'npm', { 'index.ts': PLAIN, 'package.json': PACKAGE('xbrowser-plugin-zhihu', '2.2.3') });
+
+    const result = await installer.install('xbrowser-plugin-zhihu');
+
+    expect(result.warnings ?? []).toEqual([]);
+  });
+});
