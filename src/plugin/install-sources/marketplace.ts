@@ -1,114 +1,184 @@
-import {
-  existsSync,
-  mkdirSync,
-  writeFileSync,
-  readFileSync,
-  rmSync,
-  cpSync,
-} from 'fs';
-import { resolve, join, dirname } from 'path';
-import { tmpdir } from 'os';
+/**
+ * The xbrowser marketplace as a source kind for the framework's plugin
+ * installer.
+ *
+ * A source kind does one thing: bring the plugin's files into the staging
+ * directory the installer hands it. Checking the files, the access gate,
+ * moving them into place and recording them in the manifest are the
+ * installer's, and are the same for this kind as for git, npm, url and local.
+ *
+ * The marketplace answers in two shapes — a tarball, or a gzipped JSON list
+ * of `{ path, content }` files (base64) — and both are unpacked here.
+ */
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, cpSync } from 'fs';
+import { dirname, join } from 'path';
 import { gunzipSync } from 'zlib';
-import type { InstalledPlugin, InstallOptions } from '../installer-types.js';
 import {
+  PluginInvalidError,
+  PluginNotFoundError,
   downloadToFile,
   extractTarGz,
   flattenPackageRoot,
-  verifyPlugin,
-  safeCleanup,
+  type AcquireContext,
+  type AcquireResult,
 } from '@dyyz1993/xcli-core';
 import { getMarketplaceUrl } from '../../config.js';
-import { ensureProxyFetch } from '../../utils/proxy-fetch.js';
-import { gateOnPluginAccess } from '../access-gate.js';
 
-export async function installFromMarketplace(
-  pluginsDir: string,
-  slug: string,
-  options?: InstallOptions
-): Promise<InstalledPlugin> {
-  await ensureProxyFetch();
-  const baseUrl = getMarketplaceUrl();
+/** What the marketplace lists for a plugin. */
+export interface MarketplaceListing {
+  slug: string;
+  name: string;
+  version: string;
+  /** the listing's review state; `approved` is what the access gate honours for medium risk */
+  status?: string;
+  [field: string]: unknown;
+}
 
-  const detailUrl = `${baseUrl}/api/plugins/${slug}`;
-  const detailResponse = await fetch(detailUrl);
+/** The source shape of this kind: `{ type: 'marketplace', slug }`. */
+export interface MarketplaceSource {
+  type: 'marketplace';
+  /** the slug as asked for; for a shorthand `marketplace:<rest>` string, `<rest>` */
+  value?: string;
+  /** the listing's own slug, when it differs from the one asked for */
+  slug?: string;
+  [field: string]: unknown;
+}
 
-  if (!detailResponse.ok) {
-    throw new Error(`Plugin "${slug}" not found on marketplace (HTTP ${detailResponse.status})`);
+/** How long a listing looked up before an install stands for the install itself: a moment, not the life of the process. */
+const LISTING_MEMORY_MS = 30_000;
+
+interface Remembered {
+  at: number;
+  listing: Promise<MarketplaceListing>;
+}
+
+/**
+ * The marketplace as a source kind, with a short memory: a listing looked up
+ * just before an install (`lookup`, on the marketplace-first path) is not
+ * fetched again when the plugin is acquired a moment later.
+ */
+export class MarketplaceSourceKind {
+  private readonly listings = new Map<string, Remembered>();
+
+  constructor(private readonly baseUrl: () => string = getMarketplaceUrl) {}
+
+  /**
+   * The listing of `slug`. Throws `PluginNotFoundError` when the marketplace
+   * does not know it.
+   */
+  lookup(slug: string): Promise<MarketplaceListing> {
+    return this.listing(slug);
   }
 
-  const detailData = (await detailResponse.json()) as {
-    success: boolean;
-    data: Record<string, unknown>;
+  /** The source kind's handler: fill `context.stagingDir` with the plugin's files. */
+  acquire = async (source: MarketplaceSource, context: AcquireContext): Promise<AcquireResult> => {
+    // `value` is the slug as it was asked for (the key a lookup was cached under); `slug` the listing's own
+    const slug = source.value ?? source.slug ?? '';
+    const listing = await this.listing(slug);
+    // looked up for this install alone: the next install asks the marketplace again
+    this.listings.delete(slug.trim());
+    const baseUrl = this.baseUrl();
+    await this.unpack(baseUrl, listing.slug, context);
+
+    if (!hasEntry(context.stagingDir)) {
+      throw new PluginInvalidError(
+        `Invalid marketplace plugin: no index.ts or index.js ("${listing.slug}") — nothing was installed; the published package is broken, not this install.`
+      );
+    }
+    writeMarketplacePackageJson(listing, baseUrl, context.stagingDir);
+    return {
+      name: listing.slug,
+      version: listing.version,
+      resolved: { slug: listing.slug, version: listing.version, marketplace: baseUrl },
+    };
   };
 
-  if (!detailData.success || !detailData.data) {
-    throw new Error(`Failed to fetch plugin details for "${slug}"`);
+  /** Count an install, as the marketplace asks its clients to. Best effort. */
+  trackInstall(slug: string, fetchFn: typeof fetch = fetch): void {
+    fetchFn(`${this.baseUrl()}/api/plugins/${slug}/install`, { method: 'POST' }).catch(() => {});
   }
 
-  const plugin = detailData.data;
-  const name = (options?.name || String(plugin.slug || slug)) as string;
-  const targetDir = resolve(pluginsDir, name);
+  private listing(slug: string): Promise<MarketplaceListing> {
+    const asked = slug.trim();
+    if (!asked) {
+      return Promise.reject(new PluginNotFoundError('Plugin "" not found on marketplace (no slug given)'));
+    }
+    const remembered = this.listings.get(asked);
+    if (remembered && Date.now() - remembered.at < LISTING_MEMORY_MS) return remembered.listing;
 
-  if (existsSync(targetDir) && !options?.force) {
-    throw new Error(`Plugin "${name}" already exists. Use --force to overwrite.`);
-  }
-
-  mkdirSync(targetDir, { recursive: true });
-
-  const tmpDir = join(tmpdir(), `xbrowser-marketplace-${Date.now()}`);
-  mkdirSync(tmpDir, { recursive: true });
-
-  const realSlug = String(plugin.slug || slug);
-
-  try {
-    await downloadAndExtractMarketplaceTarball(baseUrl, realSlug, tmpDir, targetDir);
-  } catch (err) {
-    // 下载/解压失败时清掉空壳 targetDir——残留会让 plugin list 显示一个
-    // 调不通的幽灵插件（github-seo 实测案例）
-    safeCleanup(targetDir);
-    throw err;
-  } finally {
-    safeCleanup(tmpDir);
-  }
-
-  writeMarketplacePackageJson(plugin, slug, name, baseUrl, targetDir);
-
-  // No entry file = a broken package. An earlier version fabricated a stub plugin
-  // here whose every command answered "executed": the install looked successful
-  // and nothing worked. Fail loudly and leave nothing behind.
-  const verify = verifyPlugin(targetDir, { metadataField: 'xbrowser' });
-  if (!verify.valid) {
-    safeCleanup(targetDir);
-    throw new Error(
-      `Invalid marketplace plugin: ${verify.error} ("${name}") — nothing was installed; the published package is broken, not this install.`,
-    );
-  }
-
-  // The install only counts once the access report has been accepted. A declined
-  // or unanswered report leaves nothing behind.
-  try {
-    await gateOnPluginAccess({
-      dir: targetDir,
-      source: 'marketplace',
-      reviewed: plugin.status === 'approved',
-      yes: options?.yes,
+    const listing = this.fetchListing(asked).catch((error: unknown) => {
+      this.listings.delete(asked);
+      throw error;
     });
-  } catch (err) {
-    safeCleanup(targetDir);
-    throw err;
+    this.listings.set(asked, { at: Date.now(), listing });
+    return listing;
   }
 
-  const trackUrl = `${baseUrl}/api/plugins/${realSlug}/install`;
-  fetch(trackUrl, { method: 'POST' }).catch(() => {});
+  private async fetchListing(slug: string): Promise<MarketplaceListing> {
+    const baseUrl = this.baseUrl();
+    const response = await fetch(`${baseUrl}/api/plugins/${slug}`);
+    if (!response.ok) {
+      throw new PluginNotFoundError(`Plugin "${slug}" not found on marketplace (HTTP ${response.status})`);
+    }
+    const detail = (await response.json()) as { success?: boolean; data?: Record<string, unknown> };
+    if (detail.success === false || !detail.data) {
+      throw new PluginNotFoundError(`Failed to fetch plugin details for "${slug}"`);
+    }
+    const data = detail.data;
+    return {
+      ...data,
+      slug: String(data.slug || slug),
+      name: String(data.name || slug),
+      version: String(data.version || '1.0.0'),
+      status: typeof data.status === 'string' ? data.status : undefined,
+    };
+  }
 
-  return {
-    id: name,
-    name,
-    path: targetDir,
-    source: 'marketplace',
-    installedAt: new Date().toISOString(),
-    warnings: verify.warnings,
-  };
+  /** Download the plugin's package and unpack it into `stagingDir`. */
+  private async unpack(baseUrl: string, slug: string, context: AcquireContext): Promise<void> {
+    const tarballUrl = `${baseUrl}/api/plugins/${slug}/tarball`;
+    const response = await context.fetch(tarballUrl, { redirect: 'manual' });
+    if (!response.ok) {
+      throw new PluginNotFoundError(`Failed to get tarball for "${slug}" (HTTP ${response.status})`);
+    }
+
+    // The marketplace redirects to the package: a tarball, or a gzipped file list
+    const location = response.headers?.get('location') ?? null;
+    if (location) {
+      const tarballPath = join(context.workDir, `${slug}.tar.gz`);
+      await downloadToFile(location, tarballPath, { fetch: context.fetch, timeoutMs: context.timeoutMs });
+      this.unpackDownload(readFileSync(tarballPath), slug, context);
+      return;
+    }
+
+    const buffer = Buffer.from(await response.arrayBuffer());
+    this.unpackDownload(buffer, slug, context);
+  }
+
+  private unpackDownload(buffer: Buffer, slug: string, context: AcquireContext): void {
+    const manifest = tryParseAsGzippedManifest(buffer);
+    if (manifest) {
+      extractManifestToDir(manifest, context.stagingDir);
+      return;
+    }
+
+    const tarballPath = join(context.workDir, `${slug}.tar.gz`);
+    writeFileSync(tarballPath, buffer);
+    try {
+      const extractDir = join(context.workDir, 'extracted');
+      extractTarGz(tarballPath, extractDir);
+      flattenPackageRoot(extractDir);
+      cpSync(extractDir, context.stagingDir, { recursive: true, force: true });
+    } catch {
+      throw new PluginInvalidError(
+        `Downloaded tarball for "${slug}" is neither a gzipped JSON manifest nor a valid tar.gz archive.`
+      );
+    }
+  }
+}
+
+function hasEntry(dir: string): boolean {
+  return existsSync(join(dir, 'index.ts')) || existsSync(join(dir, 'index.js'));
 }
 
 type ManifestFile = { path: string; content: string };
@@ -124,7 +194,7 @@ function extractManifestToDir(manifest: ManifestFile[], targetDir: string): void
   mkdirSync(targetDir, { recursive: true });
 
   for (const file of manifest) {
-    const filePath = resolve(targetDir, file.path);
+    const filePath = join(targetDir, file.path);
     mkdirSync(dirname(filePath), { recursive: true });
     writeFileSync(filePath, Buffer.from(file.content, 'base64'));
   }
@@ -149,114 +219,48 @@ function tryParseAsGzippedManifest(buffer: Buffer): ManifestFile[] | null {
   return null;
 }
 
-async function downloadAndExtractMarketplaceTarball(
-  baseUrl: string,
-  slug: string,
-  tmpDir: string,
-  targetDir: string
-): Promise<void> {
-  const tarballUrl = `${baseUrl}/api/plugins/${slug}/tarball`;
-  const tarballRes = await fetch(tarballUrl, { redirect: 'manual' });
-
-  if (!tarballRes.ok) {
-    throw new Error(`Failed to get tarball for "${slug}" (HTTP ${tarballRes.status})`);
-  }
-
-  if (tarballRes.status === 302 || tarballRes.headers.get('location')) {
-    const redirectUrl = tarballRes.headers.get('location')!;
-    const tarballPath = join(tmpDir, `${slug}.tar.gz`);
-    await downloadToFile(redirectUrl, tarballPath);
-
-    const buffer = readFileSync(tarballPath);
-
-    const manifest = tryParseAsGzippedManifest(buffer);
-    if (manifest) {
-      extractManifestToDir(manifest, targetDir);
-      return;
-    }
-
-    const extractDir = join(tmpDir, 'extracted');
-    extractTarGz(tarballPath, extractDir);
-    flattenPackageRoot(extractDir);
-
-    if (existsSync(targetDir)) {
-      rmSync(targetDir, { recursive: true, force: true });
-    }
-    cpSync(extractDir, targetDir, { recursive: true, force: true });
-  } else {
-    const buffer = Buffer.from(await tarballRes.arrayBuffer());
-
-    const manifest = tryParseAsGzippedManifest(buffer);
-    if (manifest) {
-      extractManifestToDir(manifest, targetDir);
-      return;
-    }
-
-    const tarballPath = join(tmpDir, `${slug}.tar.gz`);
-    writeFileSync(tarballPath, buffer);
-
-    try {
-      const extractDir = join(tmpDir, 'extracted');
-      extractTarGz(tarballPath, extractDir);
-      flattenPackageRoot(extractDir);
-
-      if (existsSync(targetDir)) {
-        rmSync(targetDir, { recursive: true, force: true });
-      }
-      cpSync(extractDir, targetDir, { recursive: true, force: true });
-    } catch {
-      throw new Error(
-        `Downloaded tarball for "${slug}" is neither a gzipped JSON manifest nor a valid tar.gz archive.`
-      );
-    }
-  }
-}
-
-function writeMarketplacePackageJson(
-  plugin: Record<string, unknown>,
-  slug: string,
-  name: string,
-  baseUrl: string,
-  targetDir: string
-): void {
+/**
+ * Write the package.json an installed marketplace plugin carries: the
+ * listing's metadata under `xbrowser`, and `_marketplace` — the marker
+ * `plugin list` knows an install that predates the manifest by.
+ */
+function writeMarketplacePackageJson(listing: MarketplaceListing, baseUrl: string, stagingDir: string): void {
+  const xbrowser = {
+    slug: listing.slug,
+    name: listing.name,
+    description: String(listing.description ?? ''),
+    version: listing.version,
+    author: String(listing.authorName ?? 'Unknown'),
+    commands: (listing.commands as string[] | undefined) ?? [],
+    tags: (listing.tags as string[] | undefined) ?? [],
+    sites: (listing.siteUrls as string[] | undefined) ?? [],
+  };
   const packageJson = {
-    name,
-    version: String(plugin.version || '1.0.0'),
-    description: String(plugin.description || ''),
-    author: String(plugin.authorName || 'Unknown'),
-    license: String(plugin.license || 'MIT'),
-    homepage: plugin.homepageUrl || undefined,
-    repository: plugin.repositoryUrl ? { url: plugin.repositoryUrl } : undefined,
-    xbrowser: {
-      slug: String(plugin.slug || slug),
-      name: String(plugin.name || name),
-      description: String(plugin.description || ''),
-      version: String(plugin.version || '1.0.0'),
-      author: String(plugin.authorName || 'Unknown'),
-      commands: plugin.commands || [],
-      tags: plugin.tags || [],
-      sites: plugin.siteUrls || [],
-    },
-    _marketplace: {
-      slug: String(plugin.slug || slug),
-      url: baseUrl,
-    },
+    name: listing.slug,
+    version: listing.version,
+    description: String(listing.description ?? ''),
+    author: String(listing.authorName ?? 'Unknown'),
+    license: String(listing.license ?? 'MIT'),
+    homepage: listing.homepageUrl || undefined,
+    repository: listing.repositoryUrl ? { url: listing.repositoryUrl } : undefined,
+    xbrowser,
+    _marketplace: { slug: listing.slug, url: baseUrl },
   };
 
-  const pkgPath = resolve(targetDir, 'package.json');
+  const pkgPath = join(stagingDir, 'package.json');
   if (!existsSync(pkgPath)) {
     writeFileSync(pkgPath, JSON.stringify(packageJson, null, 2));
-  } else {
-    try {
-      const existing = JSON.parse(readFileSync(pkgPath, 'utf-8'));
-      const merged = {
-        ...existing,
-        xbrowser: { ...existing.xbrowser, ...packageJson.xbrowser },
-        _marketplace: packageJson._marketplace,
-      };
-      writeFileSync(pkgPath, JSON.stringify(merged, null, 2));
-    } catch {
-      writeFileSync(pkgPath, JSON.stringify(packageJson, null, 2));
-    }
+    return;
+  }
+  try {
+    const existing = JSON.parse(readFileSync(pkgPath, 'utf-8')) as Record<string, unknown>;
+    const merged = {
+      ...existing,
+      xbrowser: { ...(existing.xbrowser as object | undefined), ...xbrowser },
+      _marketplace: packageJson._marketplace,
+    };
+    writeFileSync(pkgPath, JSON.stringify(merged, null, 2));
+  } catch {
+    writeFileSync(pkgPath, JSON.stringify(packageJson, null, 2));
   }
 }

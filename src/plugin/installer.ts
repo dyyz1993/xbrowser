@@ -8,36 +8,66 @@ import {
   readFileSync,
   writeFileSync,
 } from 'fs';
-import { resolve, basename, dirname } from 'path';
+import { join, resolve, basename, dirname } from 'path';
 import { homedir } from 'os';
+import {
+  PluginAlreadyInstalledError,
+  PluginInstaller as CorePluginInstaller,
+  normalizePluginSource,
+  parsePluginSource,
+  pluginNameFromPackageName,
+  stripNpmVersion,
+  type InstallIo,
+  type InstalledPlugin as CoreInstalledPlugin,
+  type PluginSource,
+} from '@dyyz1993/xcli-core';
 import { readJsonFile } from '../utils/json-file.js';
 import type { PluginListOptions } from './types.js';
 import type { InstalledPlugin, InstallOptions } from './installer-types.js';
 import { PluginMetadataParser } from './metadata-parser.js';
-import { installFromLocal } from './install-sources/local.js';
-import { installFromNpm } from './install-sources/npm.js';
-import { installFromGit } from './install-sources/git.js';
-import { installFromUrl } from './install-sources/url.js';
-import { installFromMarketplace } from './install-sources/marketplace.js';
+import { MarketplaceSourceKind } from './install-sources/marketplace.js';
 import { ensureProxyFetch } from '../utils/proxy-fetch.js';
-import { getMarketplaceUrl, resolveNpmPackageWithFallback } from '../config.js';
-import { ensurePluginDependencies } from './ensure-deps.js';
-import { safeCleanup } from '@dyyz1993/xcli-core';
-import { gateOnPluginAccess } from './access-gate.js';
+import { resolveNpmPackageWithFallback } from '../config.js';
+import { ensurePluginRuntime } from './ensure-deps.js';
 import { isBuiltinPack, listBuiltinPacks } from './builtin-packs.js';
 
 export type { InstalledPlugin, InstallOptions } from './installer-types.js';
 
+export type PluginSourceType = 'local' | 'npm' | 'git' | 'url';
+
+/** Hosts that are xbrowser's own package infrastructure rather than a plugin's site. */
+const INFRASTRUCTURE_HOSTS = ['xbrowser.dev', 'marketplace.xbrowser.dev'];
+
 /**
  * Manages installation, uninstallation, and listing of plugins.
  *
- * Supports local paths, npm packages, git repositories, and URL sources.
+ * The work of an install — fetching from git, npm, a URL, a local directory or
+ * the marketplace, checking the files, the access gate, moving them into
+ * place, the manifest of what is installed — is the framework's
+ * (`@dyyz1993/xcli-core` `PluginInstaller`). This class is xbrowser's front
+ * for it: the plugins directory, the `xbrowser` metadata field, the
+ * marketplace as a source kind, and what xbrowser adds around an install —
+ * the npm name candidates a bare name stands for, `shared/` for plugins that
+ * import it, and the listing shape its CLI prints.
  */
 export class PluginInstaller {
   private pluginsDir: string;
+  /** The framework's installer everything goes through. */
+  readonly core: CorePluginInstaller;
+  private readonly marketplace: MarketplaceSourceKind;
 
-  constructor(pluginsDir?: string) {
-    this.pluginsDir = pluginsDir || resolve(homedir(), '.xbrowser/plugins');
+  constructor(pluginsDir?: string, options: { io?: InstallIo } = {}) {
+    this.pluginsDir = pluginsDir ? resolve(pluginsDir) : resolve(homedir(), '.xbrowser/plugins');
+    this.marketplace = new MarketplaceSourceKind();
+    this.core = new CorePluginInstaller({
+      pluginsDir: this.pluginsDir,
+      metadataField: 'xbrowser',
+      productName: 'xbrowser',
+      infrastructureHosts: INFRASTRUCTURE_HOSTS,
+      ...(options.io ? { io: options.io } : {}),
+    });
+    // The marketplace is a source kind like git or npm: it brings the files over, nothing else
+    this.core.sources.register('marketplace', this.marketplace.acquire);
   }
 
   getPluginsDir(): string {
@@ -50,52 +80,96 @@ export class PluginInstaller {
    * @param source - The plugin source (local path, npm name, git URL, or HTTP URL).
    * @param options - Install options including name override and force flag.
    * @returns Information about the installed plugin.
-   * @throws If the plugin already exists without `force`, or if installation fails.
+   * @throws If the plugin already exists without `force`, if the access gate
+   *   needs an answer nobody gave (`PluginAccessConfirmationRequiredError`,
+   *   `PluginAccessDeclinedError`), or if installation fails.
    */
-  async install(source: string, options?: InstallOptions): Promise<InstalledPlugin> {
+  async install(source: string, options: InstallOptions = {}): Promise<InstalledPlugin> {
+    await ensureProxyFetch();
     const type = this.detectSourceType(source);
-    const name = options?.name || this.deriveName(source, type);
-    const targetDir = resolve(this.pluginsDir, name);
+    const { source: coreSource, name } = await this.toCoreSource(source, type, options.name);
+    this.assertNotOccupied(name, options);
+    return this.settled(await this.core.install(coreSource, coreOptions(options)));
+  }
 
-    if (existsSync(targetDir) && !options?.force) {
-      throw new Error(`Plugin "${name}" already exists. Use --force to overwrite.`);
+  /** Install a plugin from the xbrowser marketplace by its slug. */
+  async installFromMarketplace(slug: string, options: InstallOptions = {}): Promise<InstalledPlugin> {
+    await ensureProxyFetch();
+    const listing = await this.marketplace.lookup(slug);
+    const name = options.name ?? listing.slug;
+    this.assertNotOccupied(name, options);
+    const plugin = await this.settled(
+      await this.core.install(
+        { type: 'marketplace', value: slug, slug: listing.slug, name },
+        // An approved listing was reviewed: medium risk is disclosed, not asked. High risk is never waived by it.
+        coreOptions(options, { reviewed: listing.status === 'approved' }),
+      ),
+    );
+    // Counted only once the gate let the plugin through
+    this.marketplace.trackInstall(listing.slug);
+    return plugin;
+  }
+
+  /**
+   * xbrowser's marketplace-first policy: a bare name is looked up on the
+   * marketplace, and installed from there when it is listed; otherwise the
+   * source is installed as `install` reads it (npm by a bare name, a local
+   * path, a git remote, a URL).
+   */
+  async installWithMarketplaceFallback(source: string, options: InstallOptions = {}): Promise<InstalledPlugin> {
+    if (this.detectSourceType(source) !== 'npm') {
+      return this.install(source, options);
     }
-
-    mkdirSync(targetDir, { recursive: true });
-
-    const resolvedSource = type === 'npm' ? await resolveNpmPackageWithFallback(source) : source;
-
-    // 失败清理（小白用户实测踩坑）：下载/解压抛错时 targetDir 空壳残留——
-    // 之后 `plugin list` 会显示一个调不通的插件（github-seo 案例）。统一包一层：
-    // 安装失败即清目录再抛原错误；装完必须存在入口文件，否则视为坏包同样清理。
-    const withCleanup = async (fn: () => Promise<InstalledPlugin>): Promise<InstalledPlugin> => {
-      try {
-        const r = await fn();
-        // Nothing may load the plugin before its access report has been accepted;
-        // a declined or unanswered gate falls through to the cleanup below.
-        await gateOnPluginAccess({ dir: targetDir, source: type, yes: options?.yes });
-        await this.fixSharedDeps(targetDir);
-        ensurePluginDependencies(this.pluginsDir);
-        if (!existsSync(resolve(targetDir, 'index.ts')) && !existsSync(resolve(targetDir, 'index.js'))) {
-          throw new Error('installed package has no index.ts/js entry');
-        }
-        return r;
-      } catch (err) {
-        safeCleanup(targetDir);
-        throw err;
-      }
-    };
-
-    switch (type) {
-      case 'local':
-        return await withCleanup(() => installFromLocal(source, name, targetDir));
-      case 'npm':
-        return await withCleanup(() => installFromNpm(resolvedSource, name, targetDir));
-      case 'git':
-        return await withCleanup(() => installFromGit(source, name, targetDir));
-      case 'url':
-        return await withCleanup(() => installFromUrl(source, name, targetDir));
+    // Only the lookup is best effort: an install the marketplace has refused —
+    // the gate, a broken package — is reported as what it is, not retried from npm.
+    let listed = false;
+    try {
+      await ensureProxyFetch();
+      await this.marketplace.lookup(source);
+      listed = true;
+    } catch {
+      // marketplace unavailable, fall back to npm
     }
+    return listed ? this.installFromMarketplace(source, options) : this.install(source, options);
+  }
+
+  /**
+   * Uninstall a plugin by name.
+   *
+   * @param name - The plugin directory name to remove.
+   * @throws If the plugin is not installed.
+   */
+  async uninstall(name: string): Promise<void> {
+    if (isBuiltinPack(name)) {
+      throw new Error(`"${name}" is a built-in plugin pack: it ships with xbrowser and cannot be uninstalled.`);
+    }
+    if (await this.core.isInstalled(name)) {
+      await this.core.uninstall(name);
+      return;
+    }
+    // Installed before there was a manifest: the directory is all there is
+    const targetDir = this.legacyDir(name);
+    if (!existsSync(targetDir)) {
+      throw new Error(`Plugin "${name}" not found`);
+    }
+    rmSync(targetDir, { recursive: true, force: true });
+  }
+
+  /**
+   * List all installed plugins with metadata: those the manifest records, those
+   * installed before there was a manifest (a directory is all they left), and
+   * the built-in packs.
+   *
+   * @returns Array of installed plugin information.
+   */
+  async list(_options?: PluginListOptions): Promise<InstalledPlugin[]> {
+    const recorded = await this.core.list();
+    const names = new Set(recorded.map((plugin) => plugin.name));
+    return [
+      ...recorded.map((plugin) => this.toInstalledPlugin(plugin)),
+      ...this.listUnrecorded(names),
+      ...this.listBuiltin(),
+    ];
   }
 
   /**
@@ -236,92 +310,65 @@ export class PluginInstaller {
     }
   }
 
-  async installFromMarketplace(slug: string, options?: InstallOptions): Promise<InstalledPlugin> {
-    const result = await installFromMarketplace(this.pluginsDir, slug, options);
-    const targetDir = resolve(this.pluginsDir, result.name);
-    this.fixSharedDeps(targetDir);
-    ensurePluginDependencies(this.pluginsDir);
-    return result;
+  // ---- what xbrowser adds around the framework's install ---------------------------------
+
+  /** An installed plugin with `shared/` where it is imported from, and the framework linked for the directory. */
+  private async settled(plugin: CoreInstalledPlugin): Promise<InstalledPlugin> {
+    await this.fixSharedDeps(plugin.path);
+    for (const warning of ensurePluginRuntime(this.pluginsDir)) console.warn(`⚠️  ${warning}`);
+    return this.toInstalledPlugin(plugin);
   }
 
-  async installWithMarketplaceFallback(source: string, options?: InstallOptions): Promise<InstalledPlugin> {
-    const type = this.detectSourceType(source);
-    if (type !== 'npm') {
-      return this.install(source, options);
-    }
-    try {
-      await ensureProxyFetch();
-      const baseUrl = getMarketplaceUrl();
-      const detailUrl = `${baseUrl}/api/plugins/${source}`;
-      const resp = await fetch(detailUrl);
-      if (resp.ok) {
-        const data = (await resp.json()) as { success?: boolean; data?: Record<string, unknown> };
-        if (data.success !== false && data.data) {
-          return this.installFromMarketplace(source, options);
-        }
-      }
-    } catch {
-      // marketplace unavailable, fallback to npm
-    }
-    return this.install(source, options);
+  private toInstalledPlugin(plugin: CoreInstalledPlugin): InstalledPlugin {
+    return {
+      id: plugin.name,
+      name: plugin.name,
+      path: plugin.path,
+      source: sourceLabel(plugin.source),
+      installedAt: plugin.installedAt,
+      metadata: PluginMetadataParser.parseFromPackageJson(plugin.path) ?? undefined,
+      warnings: plugin.warnings,
+    };
   }
 
   /**
-   * Uninstall a plugin by name.
-   *
-   * @param name - The plugin directory name to remove.
-   * @throws If the plugin is not installed.
+   * A plugin of that name is installed already and `force` was not set: the
+   * framework's installer knows the ones in the manifest; this also covers a
+   * directory left by an install that predates the manifest, which would
+   * otherwise be replaced without a word.
    */
-  async uninstall(name: string): Promise<void> {
-    if (isBuiltinPack(name)) {
-      throw new Error(`"${name}" is a built-in plugin pack: it ships with xbrowser and cannot be uninstalled.`);
-    }
-    const targetDir = resolve(this.pluginsDir, name);
-    if (!existsSync(targetDir)) {
-      throw new Error(`Plugin "${name}" not found`);
-    }
-    rmSync(targetDir, { recursive: true, force: true });
+  private assertNotOccupied(name: string, options: InstallOptions): void {
+    if (options.force || !existsSync(this.legacyDir(name))) return;
+    throw new PluginAlreadyInstalledError(name, this.legacyDir(name));
   }
 
-  /**
-   * List all installed plugins with metadata.
-   *
-   * @returns Array of installed plugin information.
-   */
-  async list(_options?: PluginListOptions): Promise<InstalledPlugin[]> {
-    if (!existsSync(this.pluginsDir)) return this.listBuiltin();
+  /** The directory a plugin called `name` occupies, whether or not the manifest knows it. */
+  private legacyDir(name: string): string {
+    return join(this.pluginsDir, basename(name));
+  }
 
-    const entries = readdirSync(this.pluginsDir, { withFileTypes: true });
+  /** Plugins on disk that the manifest does not record, as `plugin list` always showed them. */
+  private listUnrecorded(recorded: Set<string>): InstalledPlugin[] {
+    if (!existsSync(this.pluginsDir)) return [];
+
     const plugins: InstalledPlugin[] = [];
-
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+    for (const entry of readdirSync(this.pluginsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      if (recorded.has(entry.name)) continue;
       const pluginPath = resolve(this.pluginsDir, entry.name);
-      const indexPath = resolve(pluginPath, 'index.ts');
-      const indexJsPath = resolve(pluginPath, 'index.js');
-      if (!existsSync(indexPath) && !existsSync(indexJsPath)) continue;
+      if (!existsSync(resolve(pluginPath, 'index.ts')) && !existsSync(resolve(pluginPath, 'index.js'))) continue;
 
       const metadata = PluginMetadataParser.parseFromPackageJson(pluginPath);
-
-      let source: InstalledPlugin['source'] = 'local';
-      const pkg = readJsonFile<Record<string, unknown>>(resolve(pluginPath, 'package.json'), {});
-      if (pkg._marketplace) source = 'marketplace';
-      else if (pkg._npmSource) source = 'npm';
-      else if (pkg._gitSource) source = 'git';
-      else if (pkg._urlSource) source = 'url';
-
       plugins.push({
         id: entry.name,
         name: entry.name,
         path: pluginPath,
-        source: metadata ? source : 'local',
+        source: metadata ? unrecordedSource(pluginPath) : 'local',
         installedAt: '',
         metadata: metadata || undefined,
       });
     }
-
-    // Built-in packs are plugins too: `plugin list` and discovery should see them.
-    return [...plugins, ...this.listBuiltin()];
+    return plugins;
   }
 
   private listBuiltin(): InstalledPlugin[] {
@@ -343,7 +390,8 @@ export class PluginInstaller {
     }));
   }
 
-  private detectSourceType(source: string): 'local' | 'npm' | 'git' | 'url' {
+  /** Where the files come from: a local path, an npm name, a git remote or a URL. */
+  private detectSourceType(source: string): PluginSourceType {
     if (source.startsWith('http://') || source.startsWith('https://')) {
       if (source.includes('github.com/')) return 'git';
       if (source.endsWith('.git')) return 'git';
@@ -358,14 +406,52 @@ export class PluginInstaller {
     return 'npm';
   }
 
-  private deriveName(source: string, type: 'local' | 'npm' | 'git' | 'url'): string {
+  /**
+   * The source as the framework's installer takes it, and the name the plugin
+   * will have: `--name` when given, else what the source is called.
+   */
+  private async toCoreSource(
+    source: string,
+    type: PluginSourceType,
+    explicitName: string | undefined
+  ): Promise<{ source: PluginSource | string; name: string }> {
+    const name = explicitName ?? this.deriveName(source, type);
     switch (type) {
       case 'local':
-        return basename(source);
-      case 'npm':
-        return source.replace(/^@[^/]+\//, '');
+        return { source: { type: 'local', dir: resolve(source), name }, name };
+      case 'npm': {
+        // a bare name stands for `@xbrowser/xbrowser-plugin-<name>`, `@xbrowser/<name>`, `xbrowser-plugin-<name>`
+        const spec = await resolveNpmPackageWithFallback(source);
+        return { source: { type: 'npm', spec, name }, name };
+      }
+      case 'url':
+        if (source.startsWith('file://')) {
+          // `file:///dir` names a directory on this machine, as `./dir` does
+          return { source: { type: 'local', dir: decodeURIComponent(new URL(source).pathname), name }, name };
+        }
+        return { source: { type: 'url', url: source, name }, name };
       case 'git': {
-        const base = basename(source, '.git');
+        // The framework reads a git remote's forms itself (scheme, scp-style,
+        // `owner/repo`, `#ref:subdir`). The plugin's name is `--name`, else —
+        // for one directory of a repository — that directory's name, else the
+        // repository's.
+        const remote = normalizePluginSource(parsePluginSource(source));
+        if (remote.type !== 'git') return { source: remote, name };
+        const pluginName = explicitName ?? remote.subdir?.split('/').filter(Boolean).pop() ?? name;
+        return { source: { ...remote, name: pluginName }, name: pluginName };
+      }
+    }
+  }
+
+  /** What to call the plugin when `--name` is not given: what the source is called. */
+  private deriveName(source: string, type: PluginSourceType): string {
+    switch (type) {
+      case 'local':
+        return basename(resolve(source));
+      case 'npm':
+        return pluginNameFromPackageName(stripNpmVersion(source));
+      case 'git': {
+        const base = basename(source.split('#')[0], '.git');
         return base;
       }
       case 'url': {
@@ -375,5 +461,42 @@ export class PluginInstaller {
         return derived;
       }
     }
+  }
+}
+
+/** The installer's options, as the framework's `install` takes them. */
+function coreOptions(options: InstallOptions, extra: { reviewed?: boolean } = {}): {
+  force?: boolean;
+  yes?: boolean;
+  reviewed?: boolean;
+} {
+  return { force: options.force, yes: options.yes, ...extra };
+}
+
+/** An install that predates the manifest left its origin in package.json. */
+function unrecordedSource(pluginPath: string): InstalledPlugin['source'] {
+  const pkg = readJsonFile<Record<string, unknown>>(join(pluginPath, 'package.json'), {});
+  if (pkg._marketplace) return 'marketplace';
+  if (pkg._npmSource) return 'npm';
+  if (pkg._gitSource) return 'git';
+  if (pkg._urlSource) return 'url';
+  return 'local';
+}
+
+/**
+ * The `source` xbrowser prints for what the manifest recorded. The framework's
+ * kinds keep their names; an entry installed through a static index is
+ * recorded as the git remote it names; anything else is shown as `local`.
+ */
+export function sourceLabel(source: CoreInstalledPlugin['source']): NonNullable<InstalledPlugin['source']> {
+  switch (source.type) {
+    case 'npm':
+    case 'git':
+    case 'url':
+    case 'local':
+    case 'marketplace':
+      return source.type;
+    default:
+      return 'local';
   }
 }

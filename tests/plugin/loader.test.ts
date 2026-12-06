@@ -116,9 +116,10 @@ describe('PluginInstaller', () => {
     writeFileSync(resolve(localPlugin, 'index.ts'), 'export default function() {}');
 
     await installer.install(localPlugin, { name: 'dupe' });
-    await expect(installer.install(localPlugin, { name: 'dupe' })).rejects.toThrow(
-      'already exists'
-    );
+    // the framework installer's error, passed on as it is
+    await expect(installer.install(localPlugin, { name: 'dupe' })).rejects.toMatchObject({
+      code: 'PLUGIN_ALREADY_INSTALLED',
+    });
   });
 
   it('should allow duplicate install with force', async () => {

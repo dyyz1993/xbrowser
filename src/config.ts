@@ -99,8 +99,14 @@ const NPM_NAME_ALIASES: Record<string, string> = {
   '1688': 'alibaba-1688',
 };
 
+/** Whether `name` is a package name already — `xbrowser-plugin-<x>`, or any scoped one — rather than a short name that stands for several. */
+export function isFullNpmPackageName(name: string): boolean {
+  return name.startsWith('@') || name.startsWith('xbrowser-plugin-');
+}
+
 export function generateNpmCandidates(name: string): string[] {
-  if (name.startsWith('@')) return [name];
+  // already a package name: it is its own only candidate
+  if (isFullNpmPackageName(name)) return [name];
   const resolved = NPM_NAME_ALIASES[name] ?? name;
   return [
     `${NPM_SCOPE}xbrowser-plugin-${resolved}`,
@@ -120,7 +126,7 @@ export async function resolveNpmPackageWithFallback(name: string): Promise<strin
       continue;
     }
   }
-  return resolveNpmPackageName(name);
+  return isFullNpmPackageName(name) ? name : resolveNpmPackageName(name);
 }
 
 export function getCaptchaConfig(): CaptchaConfig {
