@@ -2,6 +2,26 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；由 `npm run lint:changelog` 约束（版本条目齐全、格式、去重、降序）。
 
+## [1.44.0] - 2026-12-06
+
+### Added
+- **chrome-bridge 服务随 npm 包分发**：桥服务的源码（`server.mjs` / `guard.mjs` 等）从 `.xcli/plugins/chrome-bridge/` 移到仓库根的 `bridge/`，构建时原样拷进 `dist/bridge/`；daemon 自启和 `xbrowser chrome-bridge serve` 都经 `resolveBridgeServerPath()` 找它（`XBROWSER_BRIDGE_SERVER` → 包内 `dist/bridge/` → 仓库 `bridge/` → 旧的 `<cwd>/.xcli/plugins/chrome-bridge/`）。此前它只存在于 `.xcli/plugins/chrome-bridge/`——npm 包不带这个目录，用 npm 装的用户桥服务起不来。发版冒烟新增断言：产物里的 `dist/bridge/server.mjs`、`guard.mjs` 存在且语法检查通过（#547）。
+
+### Changed
+- **插件安装改用框架（xcli-core）的安装器**：xbrowser 自己那套——五个 `installFromX`，各自下载、校验、拷贝，访问闸门只在其中一个里调用——换成 xcli-core 0.20+ 的安装器，对所有来源一视同仁；校验、访问闸门、原子就位、安装清单都由框架做，CLI / 命令链 / MCP 都走这一处。`PluginInstaller` 保留类名和方法名，作为门面：插件目录 `~/.xbrowser/plugins`、元数据字段 `xbrowser`、市场注册为一种来源，再加上 xbrowser 自己的部分（短名对应的 npm 包名候选、`shared/`、CLI 打印的结果形状）。`plugin list` = 安装清单 + 清单出现之前装的（只留下一个目录）+ 内置插件包；旧安装留下的目录没有 `--force` 不覆盖；被闸门拒绝的 `plugin install --json` 把 `data.code`（`PLUGIN_ACCESS_CONFIRMATION_REQUIRED`）和 `data.access`（访问面报告）放进信封（#549）。
+- **`@dyyz1993/xcli-core` 升到 `^0.21.0`**（0.20.0 是第一个来自独立仓库 `dyyz1993/xcli` 的版本）：框架里所有默认写到 `~/.xcli` 的路径都移除了。`record generate-plugin` 生成的插件入口改成框架真正加载的形状（`export default function (cli) { cli.createSite(...) }`，不再是框架从未导出过的独立 `createSite`），并去掉一个让生成的 fill 处理器无法解析的多余引号；`BrowserSessionManager` 不再注册依赖 `~/.xcli/sessions` 默认目录的持久化适配器（运行时本就没有代码构造它）（#546、#548）。
+- **插件目录里不再装第二份框架**：此前启动时会往插件目录 npm install 一份 `@dyyz1993/xcli-core@^0.19.0`，现在改成链接到宿主正在运行的那一份，旧副本退役（#549）。
+
+### Fixed
+- **chrome-bridge 扩展 `cdp-detach` 之后，该 tab 上的命令全部失败**（`Debugger is not attached to the tab`，直到关掉 tab）：扩展自己调 `detach()` 时 `chrome.debugger.onDetach` 不触发，tab 留在常驻调试器登记表里，后续命令以为调试器还挂着。现在 `cdp-detach` 后把它从登记表里删掉，下一条命令自动重新附着；`cdp` / `evaluate` 遇到「未附着」错误会清掉过期登记、重新附着并重试一次。扩展版本 1.5.7 → 1.5.8（需要重新加载扩展）（#545）。
+- **按完整 npm 包名安装插件失败**：`xbrowser-plugin-steam` 被再加一次前缀，变成三个都 404 的候选。名字本身已经是包名（`xbrowser-plugin-…` 或带 scope）时它就是唯一的候选，短名仍保留三个候选（#549）。
+- **git 子目录安装时 `--name` 被忽略**：装仓库里的一个子目录时插件总以那个目录命名，`plugin uninstall <name>` 因此找不到它。`--name` 重新优先（#549）。
+- **`package.json` 没有 `xbrowser` 字段的包被安装器直接拒绝**：旧安装器带着警告照装，加载器也不需要这个字段——恢复成带警告安装（#549）。
+- **`plugin validate --json` 的信封里 `error` 是 `null`**：路由把说明传在了 `error` 键上，而信封从 `message` 取。现在 `error` 是完整说明，`data` 和文本模式不变（#549）。
+
+### Removed
+- **插件不再从 `~/.xcli/plugins` 和上级目录的 `../.xcli/plugins` 加载**：剩下的插件根只有当前检出的 `.xcli/plugins/`、`~/.xbrowser/plugins/` 和内置插件包；两个插件 lint 脚本同样只看检出里的插件，此前它们报什么取决于那两个目录里有什么（#549）。
+
 ## [1.43.0] - 2026-12-05
 
 ### Added
