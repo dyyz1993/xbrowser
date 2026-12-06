@@ -13,6 +13,8 @@
 - **插件目录里不再装第二份框架**：此前启动时会往插件目录 npm install 一份 `@dyyz1993/xcli-core@^0.19.0`，现在改成链接到宿主正在运行的那一份，旧副本退役（#549）。
 
 ### Fixed
+- **干净机器上，引用 `shared/` 的市场 / npm 插件装上后加载失败**（2026-12-06 实测：市场的 33 个插件里 8 个，报 `Cannot find module '../shared/…'`）。市场和 npm 包不带 `shared/`，靠安装后补齐，而补齐的逻辑有三处问题：把目标目录 `~/.xbrowser/plugins/shared` 自己当成本地来源，第一个插件建好目录之后，后面的插件再也不去下载；远程只下载插件直接引用的文件，公共模块自己引用的同目录文件不带（`publishing/index.ts` 需要 `./md-to-html.js`）；下载 10 秒超时不重试，失败只在控制台提一句。现在按依赖闭包补齐，每个文件依次找「已在目录里 → 当前检出的仓库 → GitHub」，下载失败重试 3 次，补不到的文件写进安装结果的 `warnings`。
+- **市场上的 steam 插件（3.0.0）装上后加载即失败**（`ParseError`）：那份包是早于仓库源码的构建，`index.ts` 有语法错误；仓库里的版本没有问题。重新发布为 3.0.1。
 - **chrome-bridge 扩展 `cdp-detach` 之后，该 tab 上的命令全部失败**（`Debugger is not attached to the tab`，直到关掉 tab）：扩展自己调 `detach()` 时 `chrome.debugger.onDetach` 不触发，tab 留在常驻调试器登记表里，后续命令以为调试器还挂着。现在 `cdp-detach` 后把它从登记表里删掉，下一条命令自动重新附着；`cdp` / `evaluate` 遇到「未附着」错误会清掉过期登记、重新附着并重试一次。扩展版本 1.5.7 → 1.5.8（需要重新加载扩展）（#545）。
 - **按完整 npm 包名安装插件失败**：`xbrowser-plugin-steam` 被再加一次前缀，变成三个都 404 的候选。名字本身已经是包名（`xbrowser-plugin-…` 或带 scope）时它就是唯一的候选，短名仍保留三个候选（#549）。
 - **git 子目录安装时 `--name` 被忽略**：装仓库里的一个子目录时插件总以那个目录命名，`plugin uninstall <name>` 因此找不到它。`--name` 重新优先（#549）。

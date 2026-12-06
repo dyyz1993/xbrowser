@@ -1,14 +1,5 @@
-import {
-  existsSync,
-  readdirSync,
-  mkdirSync,
-  rmSync,
-  copyFileSync,
-  cpSync,
-  readFileSync,
-  writeFileSync,
-} from 'fs';
-import { join, resolve, basename, dirname } from 'path';
+import { existsSync, readdirSync, rmSync } from 'fs';
+import { join, resolve, basename } from 'path';
 import { homedir } from 'os';
 import {
   PluginAlreadyInstalledError,
@@ -29,6 +20,7 @@ import { MarketplaceSourceKind } from './install-sources/marketplace.js';
 import { ensureProxyFetch } from '../utils/proxy-fetch.js';
 import { resolveNpmPackageWithFallback } from '../config.js';
 import { ensurePluginRuntime } from './ensure-deps.js';
+import { ensureSharedDeps, githubSharedFetcher, type SharedSources } from './shared-deps.js';
 import { isBuiltinPack, listBuiltinPacks } from './builtin-packs.js';
 
 export type { InstalledPlugin, InstallOptions } from './installer-types.js';
@@ -55,8 +47,10 @@ export class PluginInstaller {
   /** The framework's installer everything goes through. */
   readonly core: CorePluginInstaller;
   private readonly marketplace: MarketplaceSourceKind;
+  /** Where `shared/` is read from for plugins that import it. */
+  private readonly shared: SharedSources;
 
-  constructor(pluginsDir?: string, options: { io?: InstallIo } = {}) {
+  constructor(pluginsDir?: string, options: { io?: InstallIo; shared?: Partial<SharedSources> } = {}) {
     this.pluginsDir = pluginsDir ? resolve(pluginsDir) : resolve(homedir(), '.xbrowser/plugins');
     this.marketplace = new MarketplaceSourceKind();
     this.core = new CorePluginInstaller({
@@ -68,6 +62,10 @@ export class PluginInstaller {
     });
     // The marketplace is a source kind like git or npm: it brings the files over, nothing else
     this.core.sources.register('marketplace', this.marketplace.acquire);
+    this.shared = {
+      localDirs: options.shared?.localDirs ?? [resolve(process.cwd(), '.xcli/plugins/shared')],
+      fetchRemote: options.shared?.fetchRemote ?? githubSharedFetcher(),
+    };
   }
 
   getPluginsDir(): string {
@@ -173,153 +171,30 @@ export class PluginInstaller {
   }
 
   /**
-   * Fix missing `../shared/` dependencies after installation.
-   *
-   * Some marketplace/npm packages import from `../shared/` (e.g. ssr-detect.js,
-   * ai-chat-base.ts) but the `shared/` directory is not included in the package.
-   * This method scans every .ts/.js source file in the installed plugin (not just
-   * index.ts — media plugins like gemini import shared modules from generate.ts,
-   * history.ts, music.ts, etc.) for such imports and copies the missing files
-   * from the local repository's `.xcli/plugins/shared/` directory (if available).
+   * `shared/` for a plugin that imports it: the files it needs, directly or
+   * through another shared module, from a checkout of this repository or from
+   * GitHub. What no source had comes back as warnings — the plugin does not
+   * load until the files are there.
    */
-  private async fixSharedDeps(pluginDir: string): Promise<void> {
-    const sourceFiles: string[] = [];
-    const collectSourceFiles = (dir: string): void => {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
-        const full = resolve(dir, entry.name);
-        if (entry.isDirectory()) {
-          collectSourceFiles(full);
-        } else if (/\.(ts|js)$/.test(entry.name)) {
-          sourceFiles.push(full);
-        }
-      }
-    };
-    if (!existsSync(pluginDir)) return;
-    collectSourceFiles(pluginDir);
-    if (sourceFiles.length === 0) return;
-
-    let content: string;
-    try {
-      content = sourceFiles.map((f) => readFileSync(f, 'utf8')).join('\n');
-    } catch {
-      return;
-    }
-
-    // Find all `from '../shared/xxx'` or `from "../shared/xxx"` imports
-    const sharedImportRegex = /from\s+['"]\.\.\/shared\/([^'"]+)['"]/g;
-    const missingFiles: string[] = [];
-    let match: RegExpExecArray | null;
-    while ((match = sharedImportRegex.exec(content)) !== null) {
-      missingFiles.push(match[1]);
-    }
-
-    if (missingFiles.length === 0) return;
-
-    // Check which shared/ files are actually missing.
-    // Imports use TS ESM specifiers (`../shared/media-contract.js`) while the
-    // repo sources are .ts — resolve the real filename per source when copying.
-    const sharedDir = resolve(pluginDir, '..', 'shared');
-    const toCopy: string[] = [];
-    for (const file of missingFiles) {
-      if (!existsSync(resolve(sharedDir, file)) && !toCopy.includes(file)) {
-        toCopy.push(file);
-      }
-    }
-
-    if (toCopy.length === 0) return;
-
-    // Try to find shared/ in local repo (.xcli/plugins/shared/)
-    const repoSharedDirs = [
-      resolve(process.cwd(), '.xcli/plugins/shared'),
-      resolve(homedir(), '.xbrowser/plugins/shared'),
-    ];
-
-    let sourceSharedDir: string | null = null;
-    for (const dir of repoSharedDirs) {
-      if (existsSync(dir)) {
-        sourceSharedDir = dir;
-        break;
-      }
-    }
-
-    if (!sourceSharedDir) {
-      // Fallback: try downloading from GitHub raw
-      const GITHUB_RAW = 'https://raw.githubusercontent.com/dyyz1993/xbrowser/master/.xcli/plugins/shared';
-      mkdirSync(sharedDir, { recursive: true });
-      let allDownloaded = true;
-      for (const file of toCopy) {
-        try {
-          // Import specifiers are .js but repo sources are .ts — try both.
-          const candidates = file.endsWith('.js') ? [file, file.replace(/\.js$/, '.ts')] : [file];
-          let downloaded = false;
-          for (const candidate of candidates) {
-            const url = `${GITHUB_RAW}/${candidate}`;
-            const resp = await fetch(url, { signal: AbortSignal.timeout(10000) });
-            if (resp.ok) {
-              const fileContent = await resp.text();
-              const dst = resolve(sharedDir, candidate);
-              const dstDir = dirname(dst);
-              if (!existsSync(dstDir)) mkdirSync(dstDir, { recursive: true });
-              writeFileSync(dst, fileContent, 'utf-8');
-              console.log(`✅ Downloaded shared/${candidate} from GitHub`);
-              downloaded = true;
-              break;
-            }
-          }
-          if (!downloaded) {
-            allDownloaded = false;
-            break;
-          }
-        } catch {
-          allDownloaded = false;
-          break;
-        }
-      }
-      if (!allDownloaded) {
-        console.warn(`⚠️  Plugin "${basename(pluginDir)}" imports shared files but they are missing: ${toCopy.join(', ')}`);
-        console.warn(`   Could not download from GitHub. Try: git clone https://github.com/dyyz1993/xbrowser.git && cp -r xbrowser/.xcli/plugins/shared/ ~/.xbrowser/plugins/shared/`);
-      }
-      return;
-    }
-
-    // Copy missing shared files
-    mkdirSync(sharedDir, { recursive: true });
-    for (const file of toCopy) {
-      // Import specifiers are .js but repo sources are .ts — try both.
-      const candidates = file.endsWith('.js') ? [file, file.replace(/\.js$/, '.ts')] : [file];
-      const src = candidates.map((c) => resolve(sourceSharedDir!, c)).find((p) => existsSync(p));
-      if (!src) {
-        console.warn(`⚠️  Could not copy shared/${file}: not found in ${sourceSharedDir!}`);
-        continue;
-      }
-      const dst = resolve(sharedDir, basename(src));
-      {
-        try {
-          cpSync(dirname(src), dirname(dst), { recursive: true });
-          console.log(`✅ Copied shared/${basename(src)} for plugin "${basename(pluginDir)}"`);
-        } catch {
-          try {
-            copyFileSync(src, dst);
-            console.log(`✅ Copied shared/${basename(src)} for plugin "${basename(pluginDir)}"`);
-          } catch {
-            console.warn(`⚠️  Could not copy shared/${file}`);
-          }
-        }
-      }
-    }
+  private async fixSharedDeps(pluginDir: string): Promise<string[]> {
+    const outcome = await ensureSharedDeps(pluginDir, this.shared, (line) => (line.startsWith('⚠️') ? console.warn(line) : console.log(line)));
+    return outcome.missing.map(
+      (file) =>
+        `shared/${file} is missing: the plugin imports it, and neither a checkout of the repository nor GitHub has it. ` +
+        `The plugin does not load until the file is in ${join(this.pluginsDir, 'shared')}`,
+    );
   }
 
   // ---- what xbrowser adds around the framework's install ---------------------------------
 
   /** An installed plugin with `shared/` where it is imported from, and the framework linked for the directory. */
   private async settled(plugin: CoreInstalledPlugin): Promise<InstalledPlugin> {
-    await this.fixSharedDeps(plugin.path);
+    const missing = await this.fixSharedDeps(plugin.path);
     for (const warning of ensurePluginRuntime(this.pluginsDir)) console.warn(`⚠️  ${warning}`);
-    return this.toInstalledPlugin(plugin);
+    return this.toInstalledPlugin(plugin, missing);
   }
 
-  private toInstalledPlugin(plugin: CoreInstalledPlugin): InstalledPlugin {
+  private toInstalledPlugin(plugin: CoreInstalledPlugin, missingShared: string[] = []): InstalledPlugin {
     return {
       id: plugin.name,
       name: plugin.name,
@@ -327,7 +202,7 @@ export class PluginInstaller {
       source: sourceLabel(plugin.source),
       installedAt: plugin.installedAt,
       metadata: PluginMetadataParser.parseFromPackageJson(plugin.path) ?? undefined,
-      warnings: plugin.warnings,
+      warnings: [...(plugin.warnings ?? []), ...missingShared],
     };
   }
 

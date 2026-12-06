@@ -199,7 +199,10 @@ export class XBrowserPluginLoader {
           // Always warn on load failure — silent failures cause "Unknown command" confusion
           console.warn(`⚠️  Plugin "${entry.name}" load failed: ${errMsg}`);
           if (errMsg.includes("Cannot find module") && errMsg.includes("shared/")) {
-            console.warn(`   💡 This plugin needs shared/ dependencies. Try: xbrowser plugin install shared`);
+            // `shared/` is filled in by the installer, from a checkout of the repository or from GitHub
+            console.warn(
+              `   💡 This plugin needs shared/ modules. xbrowser fetches them when the plugin is installed (from a checkout of the repository, or from GitHub): xbrowser plugin install ${entry.name} --force`,
+            );
           }
         }
       }
