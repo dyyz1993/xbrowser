@@ -12,6 +12,7 @@ import { existsSync, readdirSync } from 'fs';
 import { homedir } from 'os';
 import { PluginMetadataParser } from './metadata-parser.js';
 import { ensurePluginRuntime } from './ensure-deps.js';
+import { dependencyHint } from './plugin-dependencies.js';
 import { buildPluginContract } from './contract.js';
 import type { PluginCommandContract, PluginContract } from './types.js';
 import { patchLoginRequired } from './login-required-patch.js';
@@ -198,6 +199,9 @@ export class XBrowserPluginLoader {
           const errMsg = err instanceof Error ? err.message : String(err);
           // Always warn on load failure — silent failures cause "Unknown command" confusion
           console.warn(`⚠️  Plugin "${entry.name}" load failed: ${errMsg}`);
+          // a dependency the plugin declares, which nobody installed: the installer does not install a plugin's dependencies
+          const dependency = dependencyHint(errMsg, pluginDir);
+          if (dependency) console.warn(`   ${dependency}`);
           if (errMsg.includes("Cannot find module") && errMsg.includes("shared/")) {
             // `shared/` is filled in by the installer, from a checkout of the repository or from GitHub
             console.warn(

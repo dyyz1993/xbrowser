@@ -578,3 +578,32 @@ export const index = (): void => void toHtml;`;
     });
   });
 });
+
+// A plugin that declares a third-party dependency: the installer installs nothing for it and says
+// so (2026-12-06: seo is the one of the 33 marketplace plugins that does not load on a fresh machine).
+describe('PluginInstaller — a plugin that declares a third-party dependency', () => {
+  const PKG = (dependencies: Record<string, string>): string => JSON.stringify({ ...JSON.parse(META), dependencies });
+
+  it('does not install it, and names it in the result', async () => {
+    const { installer } = makeInstaller();
+    stubKind(installer, 'npm', { 'index.ts': PLAIN, 'package.json': PKG({ imapflow: '^1.0.0', zod: '^3.24.0' }) });
+
+    const result = await installer.install('needs-imapflow');
+
+    expect(result.warnings ?? []).toEqual([
+      expect.stringMatching(/^imapflow@\^1\.0\.0 is declared by this plugin and is not installed under /),
+    ]);
+    expect(existsSync(join(pluginsDir, 'node_modules', 'imapflow'))).toBe(false);
+  });
+
+  it('says nothing when the dependency is installed under the plugins directory', async () => {
+    mkdirSync(join(pluginsDir, 'node_modules', 'imapflow'), { recursive: true });
+    writeFileSync(join(pluginsDir, 'node_modules', 'imapflow', 'package.json'), '{"name":"imapflow"}');
+    const { installer } = makeInstaller();
+    stubKind(installer, 'npm', { 'index.ts': PLAIN, 'package.json': PKG({ imapflow: '^1.0.0' }) });
+
+    const result = await installer.install('has-imapflow');
+
+    expect(result.warnings ?? []).toEqual([]);
+  });
+});

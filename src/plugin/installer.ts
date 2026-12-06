@@ -21,6 +21,7 @@ import { ensureProxyFetch } from '../utils/proxy-fetch.js';
 import { resolveNpmPackageWithFallback } from '../config.js';
 import { ensurePluginRuntime } from './ensure-deps.js';
 import { ensureSharedDeps, githubSharedFetcher, type SharedSources } from './shared-deps.js';
+import { dependencyWarnings } from './plugin-dependencies.js';
 import { isBuiltinPack, listBuiltinPacks } from './builtin-packs.js';
 
 export type { InstalledPlugin, InstallOptions } from './installer-types.js';
@@ -187,14 +188,18 @@ export class PluginInstaller {
 
   // ---- what xbrowser adds around the framework's install ---------------------------------
 
-  /** An installed plugin with `shared/` where it is imported from, and the framework linked for the directory. */
+  /**
+   * An installed plugin with `shared/` where it is imported from and the framework
+   * linked for the directory. What it still lacks comes back in `warnings`: shared
+   * files no source had, and dependencies it declares that nobody installs.
+   */
   private async settled(plugin: CoreInstalledPlugin): Promise<InstalledPlugin> {
-    const missing = await this.fixSharedDeps(plugin.path);
+    const missing = [...(await this.fixSharedDeps(plugin.path)), ...dependencyWarnings(plugin.path, this.pluginsDir)];
     for (const warning of ensurePluginRuntime(this.pluginsDir)) console.warn(`⚠️  ${warning}`);
     return this.toInstalledPlugin(plugin, missing);
   }
 
-  private toInstalledPlugin(plugin: CoreInstalledPlugin, missingShared: string[] = []): InstalledPlugin {
+  private toInstalledPlugin(plugin: CoreInstalledPlugin, missing: string[] = []): InstalledPlugin {
     return {
       id: plugin.name,
       name: plugin.name,
@@ -202,7 +207,7 @@ export class PluginInstaller {
       source: sourceLabel(plugin.source),
       installedAt: plugin.installedAt,
       metadata: PluginMetadataParser.parseFromPackageJson(plugin.path) ?? undefined,
-      warnings: [...(plugin.warnings ?? []), ...missingShared],
+      warnings: [...(plugin.warnings ?? []), ...missing],
     };
   }
 
