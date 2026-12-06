@@ -1,15 +1,12 @@
 /**
- * Third-party dependencies a plugin declares and nobody installs.
+ * Declared dependencies of a plugin and the load-failure hint for them.
  *
- * The installer does not run `npm install` for a plugin: `zod` and the framework
- * are linked for the plugins directory, and nothing else is. A plugin that
- * declares more (`seo` needs `imapflow`) loads only where someone installed it
- * by hand — measured on 2026-12-06, it is the one of the 33 marketplace plugins
- * that does not load on a machine without a checkout of the repository.
- *
- * Whether an install may install a plugin's dependencies is an open decision
- * (owner, 2026-12-06: no new third-party runtime dependencies in plugins until
- * it is taken). Until then the install says what is missing and where it goes.
+ * The install-side reporting lives in the framework installer since core 0.23
+ * (`installDependencies`, on by default in xbrowser): what a plugin declares and nobody
+ * installs is reported in the install result's warnings there. This module keeps the
+ * loader-side hint — when a plugin fails to load with `Cannot find module '<name>'` and
+ * `<name>` is one it declares, the message names the dependency and where to install it
+ * (before core 0.23 this module also produced the install-time warnings).
  */
 import { existsSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
@@ -48,15 +45,6 @@ export function uninstalledDependencies(pluginDir: string, pluginsDir: string): 
     missing.push({ name, range: typeof range === 'string' ? range : '*' });
   }
   return missing;
-}
-
-/** One line per missing dependency, for the install result's `warnings`. */
-export function dependencyWarnings(pluginDir: string, pluginsDir: string): string[] {
-  return uninstalledDependencies(pluginDir, pluginsDir).map(
-    ({ name, range }) =>
-      `${name}@${range} is declared by this plugin and is not installed under ${pluginsDir}: the plugin does not load until it is. ` +
-      `xbrowser does not install a plugin's dependencies — install it there yourself: cd ${pluginsDir} && npm install ${name}`,
-  );
 }
 
 /**

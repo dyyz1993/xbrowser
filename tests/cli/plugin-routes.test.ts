@@ -894,10 +894,13 @@ describe('plugin inspect / validate / install --yes', () => {
   });
 
   describe('plugin install — refused by the access gate', () => {
+    // The access report grows with the framework: core 0.23 added `dependencies`
+    // (what the plugin declares), and formatAccessReport reads it unconditionally —
+    // a fixture without it crashed the constructor, not the route.
     const RISKY_REPORT = {
       name: 'gated', version: '1.0.0', dir: '/plugins/gated', sites: [], infrastructureHosts: [], usesLoginState: false,
       loginEvidence: [], capabilities: [{ id: 'shell', what: 'Run shell commands on this machine as your user', evidence: ['index.ts:1  execSync("ls")'] }],
-      declared: [], undeclared: [], risk: 'high', filesScanned: 1,
+      declared: [], undeclared: [], risk: 'high', filesScanned: 1, dependencies: [],
     };
 
     it('text: the message — report and all — is the error, exit code 1', async () => {

@@ -2,6 +2,15 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；由 `npm run lint:changelog` 约束（版本条目齐全、格式、去重、降序）。
 
+## [1.45.0] - 2026-12-06
+
+### Added
+- **安装插件时默认安装它声明的 `dependencies`**（core 0.23+ 的 `installDependencies`，xbrowser 默认开）：由 npm 以 `--ignore-scripts` 安装（任何包的 preinstall / install / postinstall 都不跑）、在访问闸门放行之后装、装进插件自己的 `node_modules`、插件自带的 `node_modules` 不动、插件自带的 lockfile 被尊重。安装了什么记录在插件和清单的 `installedDependencies` 里。要关掉：安装器的构造参数或单次调用的 `installDependencies`。这解决了 seo（声明 `imapflow`）在干净机器上加载失败的问题——2026-12-06 实测它是 33 个市场插件里唯一加载失败的。
+
+### Changed
+- **`@dyyz1993/xcli-core` 升到 `^0.23.0`**（0.22 + 0.23 的行为变化）：①加载器会等插件的异步默认导出落定（它 reject 算加载失败；默认导出不是函数也算失败；插件目录里的非插件散文件列在 `failed`）；②`loadPlugin` 接受插件目录；③安装器发现子目录要求同时有入口文件和自己的 `package.json`；④已知 git 托管的归档地址（`…/archive/refs/tags/<t>.tar.gz` 等）按 URL 来源处理，`.zip` 拒绝；⑤依赖声明报告与 `installDependencies` 开关（上面那条）。升前实测：118 个插件静态扫描全部是同步函数默认导出、单测 2563/2563、市场 33 插件体检通过。
+- **安装结果里 xbrowser 自写的「声明了没人装的依赖」警告退役**：core 0.23 的安装器自己报告（1.44.1 加的那份与它重复）。加载失败时的依赖提示（指向声明与安装位置）保留。
+
 ## [1.44.2] - 2026-12-06
 
 ### Added

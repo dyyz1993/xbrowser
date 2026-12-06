@@ -12,7 +12,6 @@ import { tmpdir } from 'os';
 import {
   PROVIDED_DEPENDENCIES,
   dependencyHint,
-  dependencyWarnings,
   uninstalledDependencies,
 } from '../../src/plugin/plugin-dependencies.js';
 
@@ -80,26 +79,6 @@ describe('uninstalledDependencies', () => {
     expect(uninstalledDependencies(join(root, 'nowhere'), pluginsDir)).toEqual([]);
     writeFileSync(join(pluginDir, 'package.json'), '{ not json');
     expect(uninstalledDependencies(pluginDir, pluginsDir)).toEqual([]);
-  });
-});
-
-describe('dependencyWarnings', () => {
-  it('says which dependency is missing, that the plugin does not load, and where to install it', () => {
-    plugin({ imapflow: '^1.0.0' });
-
-    const [line] = dependencyWarnings(pluginDir, pluginsDir);
-
-    expect(line).toBe(
-      `imapflow@^1.0.0 is declared by this plugin and is not installed under ${pluginsDir}: the plugin does not load until it is. ` +
-        `xbrowser does not install a plugin's dependencies — install it there yourself: cd ${pluginsDir} && npm install imapflow`,
-    );
-  });
-
-  it('says nothing when nothing is missing', () => {
-    plugin({ zod: '^3.24.0', imapflow: '^1.0.0' });
-    installed(pluginsDir, 'imapflow');
-
-    expect(dependencyWarnings(pluginDir, pluginsDir)).toEqual([]);
   });
 });
 
