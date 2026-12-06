@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { tip } from '@dyyz1993/xcli-core';
-import { outputEnvelope } from '../../src/cli/output.js';
+import { outputEnvelope, outputWarnings } from '../../src/cli/output.js';
 
 let logSpy: ReturnType<typeof vi.spyOn>;
 let errorSpy: ReturnType<typeof vi.spyOn>;
@@ -123,5 +123,22 @@ describe('a result\'s tips in text mode', () => {
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('nope'));
     expect(process.exitCode).toBe(1);
     expect(stdout()).not.toContain('warnings');
+  });
+});
+
+describe('outputWarnings — warnings that go with a text-mode result', () => {
+  it('prints each on stderr with the marker the envelope’s tips use, nothing on stdout', () => {
+    outputWarnings(['first', 'second']);
+
+    expect(stderr()).toBe('  ⚠️ first\n  ⚠️ second');
+    expect(stdout()).toBe('');
+  });
+
+  it('prints nothing when there is nothing to say, or a message is empty', () => {
+    outputWarnings([]);
+    outputWarnings(['']);
+
+    expect(stderr()).toBe('');
+    expect(process.exitCode).toBe(0);
   });
 });

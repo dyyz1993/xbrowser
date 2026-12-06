@@ -49,6 +49,17 @@ export function outputSuccess(message: string): void {
 }
 
 /**
+ * Warnings that go with a text-mode result: on stderr, with the marker the envelope's
+ * tips use, so they are not mixed into the data on stdout. In JSON / YAML mode the same
+ * messages travel as `tips` and end up in the envelope's `meta.warnings`.
+ */
+export function outputWarnings(messages: readonly string[]): void {
+  for (const message of messages) {
+    if (message) console.error(`  \u{26A0}\u{FE0F} ${message}`);
+  }
+}
+
+/**
  * Metadata for the outputEnvelope wrapper.
  */
 export interface OutputEnvelopeMeta {
