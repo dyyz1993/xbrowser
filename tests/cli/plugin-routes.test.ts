@@ -5,10 +5,11 @@ import { tmpdir } from 'os';
 import { PluginAccessConfirmationRequiredError, PluginAccessDeclinedError } from '@dyyz1993/xcli-core';
 
 
-const { mockGetPluginsDir, mockOutputEnvelope, mockOutputError, mockInstallerInstall, mockInstallerInstallFromMarketplace, mockInstallerInstallWithMarketplaceFallback, mockInstallerUninstall, mockInstallerList, mockReloadPlugin, mockGetPluginContract, mockGetPluginLoader } = vi.hoisted(() => ({
+const { mockGetPluginsDir, mockOutputEnvelope, mockOutputError, mockOutputWarnings, mockInstallerInstall, mockInstallerInstallFromMarketplace, mockInstallerInstallWithMarketplaceFallback, mockInstallerUninstall, mockInstallerList, mockReloadPlugin, mockGetPluginContract, mockGetPluginLoader } = vi.hoisted(() => ({
   mockGetPluginsDir: vi.fn(),
   mockOutputEnvelope: vi.fn(),
   mockOutputError: vi.fn(),
+  mockOutputWarnings: vi.fn(),
   mockInstallerInstall: vi.fn(),
   mockInstallerInstallFromMarketplace: vi.fn(),
   mockInstallerInstallWithMarketplaceFallback: vi.fn(),
@@ -31,6 +32,7 @@ vi.mock('../../src/cli/output.js', () => ({
   outputEnvelope: mockOutputEnvelope,
   outputResult: vi.fn(),
   outputError: mockOutputError,
+  outputWarnings: mockOutputWarnings,
 }));
 
 vi.mock('../../src/plugin/installer.js', () => ({
@@ -121,6 +123,46 @@ describe('plugin-routes', () => {
         { command: 'plugin install' },
         'text'
       );
+    });
+
+    // 2026-12-06: the installer says what the plugin still lacks — a shared file no source had, a
+    // dependency nobody installs. The route printed name / source / path only, so the warning
+    // reached neither the person nor the agent that ran the install.
+    it("passes the install's warnings on: into meta.warnings for JSON, onto stderr for text", async () => {
+      const warning = 'imapflow@^1.0.0 is declared by this plugin and is not installed under /plugins';
+      const seo = { name: 'seo', source: 'marketplace', path: '/plugins/seo', warnings: [warning] };
+      const payload = {
+        success: true,
+        data: { name: 'seo', source: 'marketplace', path: '/plugins/seo' },
+        tips: [{ level: 'warn', message: warning }],
+      };
+
+      mockInstallerInstallWithMarketplaceFallback.mockResolvedValueOnce(seo);
+      await handlePlugin(['install', 'seo'], {}, 'json');
+
+      // the envelope prints the tips itself in JSON mode, and lists them in meta.warnings
+      expect(mockOutputEnvelope).toHaveBeenLastCalledWith(payload, { command: 'plugin install' }, 'json');
+      expect(mockOutputWarnings).not.toHaveBeenCalled();
+
+      mockInstallerInstallWithMarketplaceFallback.mockResolvedValueOnce(seo);
+      await handlePlugin(['install', 'seo'], {}, 'text');
+
+      expect(mockOutputEnvelope).toHaveBeenLastCalledWith(payload, { command: 'plugin install' }, 'text');
+      expect(mockOutputWarnings).toHaveBeenCalledTimes(1);
+      expect(mockOutputWarnings).toHaveBeenCalledWith([warning]);
+    });
+
+    it('prints nothing extra for an install without warnings', async () => {
+      mockInstallerInstallWithMarketplaceFallback.mockResolvedValueOnce({ name: 'plain', source: 'npm', path: '/tmp/plain' });
+
+      await handlePlugin(['install', 'plain'], {}, 'text');
+
+      expect(mockOutputEnvelope).toHaveBeenLastCalledWith(
+        { success: true, data: { name: 'plain', source: 'npm', path: '/tmp/plain' } },
+        { command: 'plugin install' },
+        'text'
+      );
+      expect(mockOutputWarnings).toHaveBeenCalledWith([]);
     });
 
     it('should install plugin with --name and --force options', async () => {

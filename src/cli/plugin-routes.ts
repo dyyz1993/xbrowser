@@ -4,12 +4,12 @@ import { PluginInstaller } from '../plugin/installer.js';
 import { describePlugin, discoverPlugins, formatInfoText, formatSearchText } from '../plugin/discovery.js';
 import { analyzePlugin, formatAccessReport, type PluginAccessReport } from '../plugin/access-report.js';
 import { formatValidation, validatePluginDir } from '../plugin/validate.js';
-import { PluginAccessConfirmationRequiredError, PluginAccessDeclinedError } from '@dyyz1993/xcli-core';
+import { PluginAccessConfirmationRequiredError, PluginAccessDeclinedError, tip } from '@dyyz1993/xcli-core';
 import { existsSync } from 'fs';
 import { resolve } from 'path';
 import { startDaemonProcess, stopDaemonProcess, getDaemonProcessStatus } from '../daemon/daemon.js';
 import { currentDaemonPort } from '../daemon/registry.js';
-import { outputEnvelope, outputError } from './output.js';
+import { outputEnvelope, outputError, outputWarnings } from './output.js';
 import { getPluginLoader as getGlobalPluginLoader } from '../utils/plugin-singleton.js';
 import type { PluginCommandContract, PluginContract } from '../plugin/types.js';
 
@@ -312,8 +312,13 @@ export async function handlePlugin(
           });
         }
       } catch { /* daemon not running — skip */ }
+      // What the plugin still lacks — a shared file no source had, a dependency nobody installs —
+      // is said out loud: on stderr, and in the envelope's `meta.warnings` for whoever reads the JSON
+      const installed = { name: result.name, source: result.source, path: result.path };
+      const warnings: string[] = result.warnings ?? [];
+      if (mode !== 'json' && mode !== 'yaml') outputWarnings(warnings);
       outputEnvelope(
-        { success: true, data: { name: result.name, source: result.source, path: result.path } },
+        warnings.length > 0 ? { success: true, data: installed, tips: warnings.map((message) => tip.warn(message)) } : { success: true, data: installed },
         { command: 'plugin install' },
         mode
       );

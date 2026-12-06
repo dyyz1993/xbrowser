@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, rmSync } from 'fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'fs';
 import { join, resolve, basename } from 'path';
 import { homedir } from 'os';
 import {
@@ -30,6 +30,28 @@ export type PluginSourceType = 'local' | 'npm' | 'git' | 'url';
 
 /** Hosts that are xbrowser's own package infrastructure rather than a plugin's site. */
 const INFRASTRUCTURE_HOSTS = ['xbrowser.dev', 'marketplace.xbrowser.dev'];
+
+/**
+ * The marketplace listing and the package it handed out do not agree. Measured on
+ * 2026-12-06: the listing for `zhihu` said 2.2.4, the package its download gave was
+ * `@xbrowser/zhihu` 2.2.3 — the marketplace had two records for that name and the
+ * download picked the old one. Without this the install looks like a clean success.
+ */
+function stalePackageWarnings(pluginDir: string, listing?: { version: string; name: string }): string[] {
+  if (!listing) return [];
+  let pkg: { name?: string; version?: string } = {};
+  try {
+    pkg = JSON.parse(readFileSync(join(pluginDir, 'package.json'), 'utf-8')) as { name?: string; version?: string };
+  } catch {
+    return [];
+  }
+  if (!pkg.version || pkg.version === listing.version) return [];
+  return [
+    `the marketplace listing says ${listing.name} ${listing.version}, but the package it handed out says ` +
+      `${pkg.name ?? 'an unnamed package'} ${pkg.version}: the marketplace has more than one record for this name, ` +
+      'and what got installed may be stale. Install the npm package by its full name instead.',
+  ];
+}
 
 /**
  * Manages installation, uninstallation, and listing of plugins.
@@ -103,6 +125,7 @@ export class PluginInstaller {
         // An approved listing was reviewed: medium risk is disclosed, not asked. High risk is never waived by it.
         coreOptions(options, { reviewed: listing.status === 'approved' }),
       ),
+      { version: listing.version, name: listing.name },
     );
     // Counted only once the gate let the plugin through
     this.marketplace.trackInstall(listing.slug);
@@ -190,11 +213,17 @@ export class PluginInstaller {
 
   /**
    * An installed plugin with `shared/` where it is imported from and the framework
-   * linked for the directory. What it still lacks comes back in `warnings`: shared
-   * files no source had, and dependencies it declares that nobody installs.
+   * linked for the directory. What it still lacks or what is off comes back in
+   * `warnings`: shared files no source had, dependencies it declares that nobody
+   * installs, and — for a marketplace install — a package that is not the one the
+   * listing promised.
    */
-  private async settled(plugin: CoreInstalledPlugin): Promise<InstalledPlugin> {
-    const missing = [...(await this.fixSharedDeps(plugin.path)), ...dependencyWarnings(plugin.path, this.pluginsDir)];
+  private async settled(plugin: CoreInstalledPlugin, listing?: { version: string; name: string }): Promise<InstalledPlugin> {
+    const missing = [
+      ...(await this.fixSharedDeps(plugin.path)),
+      ...dependencyWarnings(plugin.path, this.pluginsDir),
+      ...stalePackageWarnings(plugin.path, listing),
+    ];
     for (const warning of ensurePluginRuntime(this.pluginsDir)) console.warn(`⚠️  ${warning}`);
     return this.toInstalledPlugin(plugin, missing);
   }
