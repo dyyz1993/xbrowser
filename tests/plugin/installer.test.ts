@@ -44,6 +44,7 @@ vi.mock('../../src/plugin/builtin-packs.js', () => ({
 
 import { PluginInstaller, sourceLabel } from '../../src/plugin/installer.js';
 import type { InstalledPlugin } from '../../src/plugin/installer-types.js';
+import type { SharedSources } from '../../src/plugin/shared-deps.js';
 
 const RISKY = "import { execSync } from 'child_process';\nexport default function () { execSync('ls'); }";
 const MEDIUM = "import { mkdirSync } from 'fs';\nexport default function () { mkdirSync('out'); }";
@@ -71,8 +72,11 @@ function pluginSource(files: Record<string, string>): string {
  * has none), with a spy on the framework's `install` — the one call everything
  * goes through.
  */
-function makeInstaller(dir: string = pluginsDir): { installer: PluginInstaller; coreInstall: MockInstance<CorePluginInstaller['install']> } {
-  const installer = new PluginInstaller(dir, { io: { input: new PassThrough(), output: new PassThrough() } });
+function makeInstaller(
+  dir: string = pluginsDir,
+  shared?: Partial<SharedSources>,
+): { installer: PluginInstaller; coreInstall: MockInstance<CorePluginInstaller['install']> } {
+  const installer = new PluginInstaller(dir, { io: { input: new PassThrough(), output: new PassThrough() }, ...(shared ? { shared } : {}) });
   const coreInstall = vi.spyOn(installer.core, 'install');
   return { installer, coreInstall };
 }
@@ -512,5 +516,65 @@ describe('PluginInstaller — shared/ for plugins that import it', () => {
     await installer.install('self-contained');
 
     expect(existsSync(join(pluginsDir, 'shared'))).toBe(false);
+  });
+
+  // A machine without a checkout of this repository: the plugins directory only ever holds what
+  // installs put there. 2026-12-06, before this was fixed: 8 of the 33 marketplace plugins did not load.
+  describe('on a machine without a checkout of the repository', () => {
+    const IMPORTS = (...names: string[]): string =>
+      names.map((n) => `import { ${n} } from '../shared/${n}.js';`).join('\n') +
+      `\nexport default function () { ${names.map((n) => `void ${n};`).join(' ')} }`;
+
+    it('downloads from GitHub what the plugin names and what those modules need', async () => {
+      const asked: string[] = [];
+      const { installer } = makeInstaller(pluginsDir, {
+        localDirs: [],
+        fetchRemote: async (file: string): Promise<string | null> => {
+          asked.push(file);
+          if (file === 'publishing/index.ts') return `import { toHtml } from './md-to-html.js';
+export const index = (): void => void toHtml;`;
+          return file === 'publishing/md-to-html.ts' ? 'export const toHtml = 1;' : null;
+        },
+      });
+      stubKind(installer, 'npm', { 'index.ts': IMPORTS('publishing/index'), 'package.json': META });
+
+      const result = await installer.install('needs-shared');
+
+      expect(existsSync(join(pluginsDir, 'shared', 'publishing', 'index.ts'))).toBe(true);
+      expect(existsSync(join(pluginsDir, 'shared', 'publishing', 'md-to-html.ts'))).toBe(true);
+      expect(asked).toEqual(['publishing/index.ts', 'publishing/md-to-html.ts']);
+      expect(result.warnings ?? []).toEqual([]);
+    });
+
+    it('keeps fetching for the next plugin once shared/ exists: the directory is not a source for what it lacks', async () => {
+      // what the first plugin left behind: a shared/ that holds one file and lacks another
+      write(pluginsDir, { 'shared/humanize.ts': 'export const humanize = 1;' });
+      const asked: string[] = [];
+      const { installer } = makeInstaller(pluginsDir, {
+        localDirs: [],
+        fetchRemote: async (file: string): Promise<string | null> => {
+          asked.push(file);
+          return file === 'media-contract.ts' ? 'export const media = 1;' : null;
+        },
+      });
+      stubKind(installer, 'npm', { 'index.ts': IMPORTS('humanize', 'media-contract'), 'package.json': META });
+
+      await installer.install('second-plugin');
+
+      expect(existsSync(join(pluginsDir, 'shared', 'media-contract.ts'))).toBe(true);
+      expect(asked).toEqual(['media-contract.ts']);
+    });
+
+    it('puts a file that no source has into the result, not only on the console', async () => {
+      const { installer } = makeInstaller(pluginsDir, { localDirs: [], fetchRemote: async (): Promise<null> => null });
+      stubKind(installer, 'npm', { 'index.ts': IMPORTS('nowhere'), 'package.json': META });
+
+      const result = await installer.install('needs-what-nobody-has');
+
+      expect(result.warnings ?? []).toEqual([
+        expect.stringMatching(/^shared\/nowhere is missing: the plugin imports it, and neither a checkout of the repository nor GitHub has it\./),
+      ]);
+      expect(existsSync(join(pluginsDir, 'shared', 'nowhere.ts'))).toBe(false);
+    });
   });
 });

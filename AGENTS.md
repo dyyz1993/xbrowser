@@ -2070,7 +2070,7 @@ node dist/cli.js record stop --session regression
 
 | 现象 | 根因 | 修复 |
 |------|------|------|
-| douyin/xiaohongshu Unknown command | npm 包 import `../shared/ssr-detect.js` 但 shared/ 未打包 | 安装器 `fixSharedDeps()` 自动扫描 + 复制 |
+| douyin/xiaohongshu Unknown command | npm 包 import `../shared/ssr-detect.js` 但 shared/ 未打包 | 安装器 `fixSharedDeps()`（`src/plugin/shared-deps.ts`）按依赖闭包补：已在 `~/.xbrowser/plugins/shared/` 的不重取 → 当前检出的 `.xcli/plugins/shared/` → GitHub raw（每个文件重试 3 次）；补不到的进安装结果的 `warnings`。2026-12-06 之前只补插件直接引用的文件、还把目标目录自己当成本地来源，干净机器上 33 个市场插件有 8 个加载失败 |
 | plugin install 后命令不可用 | daemon 缓存旧插件列表 | `plugins:reload` RPC + `resetPluginLoader()` |
 | 插件加载失败静默 | loader 只在 `XBROWSER_DEBUG` 下打印 | 改为始终打印 |
 | setCookie 数字值报错 | zod `z.string()` 拒绝 number | 改为 `z.coerce.string()` |
