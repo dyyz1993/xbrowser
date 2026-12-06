@@ -1,6 +1,6 @@
 {
   "name": "xbrowser-plugin-stats",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "国家统计局 — 分省年度经济数据（GDP、社消零售、人口等）",
   "author": "dyyz1993",
   "main": "index.ts",
@@ -20,7 +20,7 @@
   "xbrowser": {
     "name": "stats",
     "slug": "stats",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "author": "dyyz1993",
     "description": "国家统计局 — 分省年度经济数据（新版 API 模式，数据查询接口待官方上线后可用）",
     "site": "https://data.stats.gov.cn/",

@@ -5,7 +5,7 @@
   },
   "_npmSource": {
     "name": "@xbrowser/baidu",
-    "version": "2.1.0"
+    "version": "2.1.1"
   },
   "author": "dyyz1993",
   "dependencies": {
@@ -24,7 +24,7 @@
     "@dyyz1993/xcli-core": ">=1.0.0"
   },
   "type": "module",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "xbrowser": {
     "author": "dyyz1993",
     "commands": [
@@ -49,6 +49,6 @@
       "baidu",
       "search-engine"
     ],
-    "version": "2.1.0"
+    "version": "2.1.1"
   }
 }
