@@ -21,7 +21,6 @@ import { ensureProxyFetch } from '../utils/proxy-fetch.js';
 import { resolveNpmPackageWithFallback } from '../config.js';
 import { ensurePluginRuntime } from './ensure-deps.js';
 import { ensureSharedDeps, githubSharedFetcher, type SharedSources } from './shared-deps.js';
-import { dependencyWarnings } from './plugin-dependencies.js';
 import { isBuiltinPack, listBuiltinPacks } from './builtin-packs.js';
 
 export type { InstalledPlugin, InstallOptions } from './installer-types.js';
@@ -73,7 +72,17 @@ export class PluginInstaller {
   /** Where `shared/` is read from for plugins that import it. */
   private readonly shared: SharedSources;
 
-  constructor(pluginsDir?: string, options: { io?: InstallIo; shared?: Partial<SharedSources> } = {}) {
+  constructor(
+    pluginsDir?: string,
+    options: {
+      io?: InstallIo;
+      shared?: Partial<SharedSources>;
+      /** off by default in the framework; xbrowser turns it on (see InstallOptions) */
+      installDependencies?: boolean;
+      /** where npm installs a plugin's dependencies from; unset = the user's npm configuration */
+      registry?: string;
+    } = {},
+  ) {
     this.pluginsDir = pluginsDir ? resolve(pluginsDir) : resolve(homedir(), '.xbrowser/plugins');
     this.marketplace = new MarketplaceSourceKind();
     this.core = new CorePluginInstaller({
@@ -81,6 +90,8 @@ export class PluginInstaller {
       metadataField: 'xbrowser',
       productName: 'xbrowser',
       infrastructureHosts: INFRASTRUCTURE_HOSTS,
+      installDependencies: options.installDependencies ?? true,
+      ...(options.registry ? { registry: options.registry } : {}),
       ...(options.io ? { io: options.io } : {}),
     });
     // The marketplace is a source kind like git or npm: it brings the files over, nothing else
@@ -219,9 +230,9 @@ export class PluginInstaller {
    * listing promised.
    */
   private async settled(plugin: CoreInstalledPlugin, listing?: { version: string; name: string }): Promise<InstalledPlugin> {
+    // declared-and-missing dependencies are reported by the framework installer itself (core 0.23+)
     const missing = [
       ...(await this.fixSharedDeps(plugin.path)),
-      ...dependencyWarnings(plugin.path, this.pluginsDir),
       ...stalePackageWarnings(plugin.path, listing),
     ];
     for (const warning of ensurePluginRuntime(this.pluginsDir)) console.warn(`⚠️  ${warning}`);
@@ -378,8 +389,9 @@ function coreOptions(options: InstallOptions, extra: { reviewed?: boolean } = {}
   force?: boolean;
   yes?: boolean;
   reviewed?: boolean;
+  installDependencies?: boolean;
 } {
-  return { force: options.force, yes: options.yes, ...extra };
+  return { force: options.force, yes: options.yes, installDependencies: options.installDependencies, ...extra };
 }
 
 /** An install that predates the manifest left its origin in package.json. */
