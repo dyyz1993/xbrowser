@@ -170,24 +170,31 @@ export async function handleEvalScript(parts: string[], argv: string[]): Promise
   }
 
   let frame: string | undefined;
+  // eval 之后的 token 分两类：已知的旗标，和脚本的行。脚本自己可以以 `--` 开头
+  // （JS 自减），所以不能「见到 -- 开头就跳过」；只能按这张表跳过已知的旗标——
+  // 表漏一个，`--flag\n<脚本>` 就会被发到页面上（#559 的 `--expression`、更早的
+  // `--bridge` 都是这样坏的）。新增全局旗标时同步这里。
+  const VALUE_FLAGS = new Set(['--frame', '--session', '--cdp', '--expression']);
+  const VALUELESS_FLAGS = new Set(['--json', '--yaml', '-j', '--bridge', '--headed', '--cloud']);
   const scriptLines: string[] = [];
+  const expressionLines: string[] = [];
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
-    if (part === '--frame' && parts[i + 1]) {
-      frame = parts[i + 1];
-      i++;
+    const eq = part.startsWith('--') ? part.indexOf('=') : -1;
+    const name = eq === -1 ? part : part.slice(0, eq);
+    if (VALUE_FLAGS.has(name)) {
+      // `--flag value` 与 `--flag=value` 两种写法都认
+      const value = eq === -1 ? parts[i + 1] : part.slice(eq + 1);
+      if (eq === -1) i++;
+      if (name === '--frame') frame = value;
+      else if (name === '--expression') expressionLines.push(value ?? '');
       continue;
     }
-    if (part === '--session' || part === '--cdp' || part === '--frame') {
-      i++;
-      continue;
-    }
-    // --bridge/--headed/--cloud 是无值布尔 flag：不跳过就会被当成脚本的第 2 行（`document.title\n--bridge`
-    // 解析成 `document.title-- bridge` → ReferenceError: bridge is not defined）
-    if (part === '--json' || part === '--yaml' || part === '-j' || part === '--bridge' || part === '--headed' || part === '--cloud') continue;
+    if (VALUELESS_FLAGS.has(name)) continue;
     scriptLines.push(part);
   }
-  const script = scriptLines.join('\n');
+  // `--expression <js>`（eval --help 列出的写法）与位置参数二选一；两个都有时只认旗标
+  const script = (expressionLines.length ? expressionLines : scriptLines).join('\n');
   if (!script.trim()) {
     console.error('Error: eval requires a script (usage: xbrowser eval <js...>)');
     throw new Error('Command failed');
