@@ -10,6 +10,7 @@ Usage:
   echo "cmd" | xbrowser                 Execute from pipe/stdin
   xbrowser run commands.txt             Execute commands from file
   xbrowser -e cmd1 -e cmd2             Execute multiple -e commands
+  xbrowser goto <url> --session work --bridge   Same commands, in your own Chrome (its logins, in a background tab group)
 
 Commands:
   session close [--session <name>]  Close session
@@ -146,12 +147,18 @@ Selector Syntax:
   xbrowser click btn                 Auto-prefix # (treated as #btn)
   xbrowser click .class              Class selector
   xbrowser click [data-id=x]         Attribute selector
+  xbrowser click -s "[data-id=x]"    Attribute selector in flag form: quote it
   xbrowser fill -s #input -v hello   Fill with flags (-v = --value)
 
 Global Flags:
   --json                            Output as JSON
   --yaml                            Output as YAML
   --session <name>                  Use specific session
+  --bridge                          Run in the user's own Chrome through the chrome-bridge extension
+                                    (keeps their logins; sticky per session name: later commands on
+                                    the same session stay there)
+  --cloud                           Run on the cloud browser instead of this machine
+                                    (billed per minute; always 'session close' when done)
   --headed                          Start a headed browser hidden (macOS; no window, no focus steal)
   --cdp <endpoint>                  Connect via CDP (url, port, or 'auto')
   --help, -h                        Show help

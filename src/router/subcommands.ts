@@ -21,6 +21,7 @@ import {
   handleCloud,
 } from '../cli/index.js';
 import { handleRemote, handleServe, startMcpServer } from './services.js';
+import { handleCommandHelp } from './help-routing.js';
 
 export interface SubcommandRequest {
   command: string;
@@ -106,6 +107,12 @@ export async function dispatchSubcommand(request: SubcommandRequest): Promise<bo
       await handleOverview(cmdArgs, options, mode);
       return true;
     case 'help':
+      // `xbrowser help <cmd>` 与 `xbrowser <cmd> --help` 给同一条命令的帮助
+      // （#564：此前无视参数，一律打印总帮助）
+      if (cmdArgs[0]) {
+        await handleCommandHelp(cmdArgs[0], cmdArgs, mode);
+        return true;
+      }
       showMainHelp();
       return true;
     case 'test':
