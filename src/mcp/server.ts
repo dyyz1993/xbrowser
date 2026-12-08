@@ -302,7 +302,8 @@ export const TOOLS: McpTool[] = [
       type: 'object',
       properties: {
         element: { type: 'string', description: 'Human-readable element description (optional)' },
-        ref: { type: 'string', description: 'Element ref from browser_snapshot (e.g. e1)' },
+        ref: { type: 'string', description: 'Element ref from browser_snapshot (e.g. e1 or @obs-1:e1)' },
+        observationId: { type: 'string', description: 'Optional observation ID (e.g. obs-1) that produced ref' },
         selector: { type: 'string', description: 'Direct CSS selector (alternative to ref)' },
         session: { type: 'string', description: 'Session name (default: mcp)' },
         bridge: { type: 'boolean', description: 'Run in the user own Chrome (their logins) instead of a managed browser' },
@@ -318,7 +319,8 @@ export const TOOLS: McpTool[] = [
       type: 'object',
       properties: {
         element: { type: 'string', description: 'Human-readable element description (optional)' },
-        ref: { type: 'string', description: 'Element ref from browser_snapshot' },
+        ref: { type: 'string', description: 'Element ref from browser_snapshot (e.g. e1 or @obs-1:e1)' },
+        observationId: { type: 'string', description: 'Optional observation ID (e.g. obs-1) that produced ref' },
         selector: { type: 'string', description: 'Direct CSS selector (alternative to ref)' },
         text: { type: 'string', description: 'Text to type' },
         submit: { type: 'boolean', description: 'Press Enter after typing' },
@@ -349,7 +351,8 @@ export const TOOLS: McpTool[] = [
       type: 'object',
       properties: {
         element: { type: 'string', description: 'Human-readable element description (optional)' },
-        ref: { type: 'string', description: 'Element ref from browser_snapshot' },
+        ref: { type: 'string', description: 'Element ref from browser_snapshot (e.g. e1 or @obs-1:e1)' },
+        observationId: { type: 'string', description: 'Optional observation ID (e.g. obs-1) that produced ref' },
         selector: { type: 'string', description: 'Direct CSS selector (alternative to ref)' },
         values: { type: 'array', items: { type: 'string' }, description: 'Option values to select' },
         session: { type: 'string', description: 'Session name (default: mcp)' },
@@ -365,7 +368,8 @@ export const TOOLS: McpTool[] = [
       type: 'object',
       properties: {
         element: { type: 'string', description: 'Human-readable element description (optional)' },
-        ref: { type: 'string', description: 'Element ref from browser_snapshot' },
+        ref: { type: 'string', description: 'Element ref from browser_snapshot (e.g. e1 or @obs-1:e1)' },
+        observationId: { type: 'string', description: 'Optional observation ID (e.g. obs-1) that produced ref' },
         selector: { type: 'string', description: 'Direct CSS selector (alternative to ref)' },
         session: { type: 'string', description: 'Session name (default: mcp)' },
         bridge: { type: 'boolean', description: 'Run in the user own Chrome' },
@@ -513,16 +517,19 @@ export const TOOLS: McpTool[] = [
 
 const DEFAULT_SESSION = 'mcp';
 
-/** Playwright 的 ref（快照里给的形式）→ xbrowser 的 @ref 选择器。 */
-function refSelector(ref: unknown): string | undefined {
+/** Playwright 的 ref（快照里给的形式）→ xbrowser 的 @ref / @obs-N:ref 选择器。 */
+function refSelector(ref: unknown, observationId?: unknown): string | undefined {
   if (typeof ref !== 'string' || !ref.trim()) return undefined;
   const bare = ref.trim().replace(/^@/, '');
-  return bare ? `@${bare}` : undefined;
+  if (!bare) return undefined;
+  const obs = typeof observationId === 'string' ? observationId.trim() : '';
+  if (obs && !bare.includes(':')) return `@${obs}:${bare}`;
+  return `@${bare}`;
 }
 
 /** ref / selector 二选一；都没有返回 undefined（调用方提示先跑 browser_snapshot）。 */
 function targetSelector(args: Record<string, unknown>): string | undefined {
-  return refSelector(args.ref) ?? (typeof args.selector === 'string' && args.selector.trim() ? args.selector : undefined);
+  return refSelector(args.ref, args.observationId) ?? (typeof args.selector === 'string' && args.selector.trim() ? args.selector : undefined);
 }
 
 /**

@@ -34,7 +34,7 @@ interface DaemonExecResult {
   duration?: number;
 }
 
-const COMPACT_COVERS = new Set(['url', 'title', 'screenHash', 'total', 'targets', 'compact', 'selectors']);
+const COMPACT_COVERS = new Set(['url', 'title', 'screenHash', 'observationId', 'docToken', 'root', 'total', 'targets', 'compact', 'selectors']);
 const CHAIN_OPERATORS = new Set(['&&', '||', ';', ',', '->', '+']);
 const DEFAULT_OUTPUT_CAP = 8_000;
 
