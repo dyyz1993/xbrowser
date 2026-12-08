@@ -72,6 +72,14 @@ describe('help', () => {
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('--cdp'));
   });
 
+  it('lists --bridge and --cloud: the two ways to run somewhere other than a self-launched browser (#564)', () => {
+    showMainHelp();
+    const help = logSpy.mock.calls.map((c) => String(c[0])).join('\n');
+    const globalFlags = help.slice(help.indexOf('Global Flags:'));
+    expect(globalFlags).toContain('--bridge');
+    expect(globalFlags).toContain('--cloud');
+  });
+
   it('should include plugin commands', () => {
     showMainHelp();
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('plugin install'));
