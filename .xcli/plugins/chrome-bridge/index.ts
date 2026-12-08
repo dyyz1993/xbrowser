@@ -59,6 +59,41 @@ const attachResult = z.object({
   title: z.string().optional(),
 });
 
+const bridgeTabItem = z.object({
+  id: z.number(),
+  title: z.string().optional(),
+  url: z.string().optional(),
+  active: z.boolean().optional(),
+  groupId: z.number().optional(),
+  task: z.string().optional(),
+});
+
+const tabsResult = z.object({
+  tabs: z.array(bridgeTabItem),
+  total: z.number(),
+  task: z.string().optional(),
+  groupId: z.number().optional(),
+});
+
+const finishGroupSummary = z.object({
+  name: z.string(),
+  kind: z.string().optional(),
+  title: z.string().optional(),
+  status: z.string().optional(),
+  state: z.string().optional(),
+  groupId: z.number().optional(),
+  tabs: z.number(),
+});
+
+const finishResult = z.object({
+  closed: z.number(),
+  ungrouped: z.number(),
+  task: z.string().optional(),
+  all: z.boolean().optional(),
+  dryRun: z.boolean().optional(),
+  groups: z.array(finishGroupSummary).optional(),
+});
+
 const cdpResult = z.object({
   method: z.string(),
   result: z.json(),
@@ -158,6 +193,55 @@ export default function (xcli: XCLIAPI): void {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     }).then(r => r.json()).catch(() => null);
+  }
+
+  /** 兼容传任务名或完整分组标题（xb-task-<名> / 🤖 <名> [· 状态]）。 */
+  function stripTaskPrefix(raw: string): string {
+    let body = raw.trim();
+    if (body.startsWith('xb-task-')) body = body.slice('xb-task-'.length);
+    else if (body.startsWith('\u{1F916} ')) body = body.slice('\u{1F916} '.length);
+    const sep = body.indexOf(' · ');
+    return (sep >= 0 ? body.slice(0, sep) : body).replace(/\s+/g, ' ').trim();
+  }
+
+  interface BridgeTab {
+    id: number;
+    title?: string;
+    url?: string;
+    active?: boolean;
+    groupId?: number;
+    task?: string;
+  }
+
+  interface TaskListGroup {
+    name?: string;
+    kind?: string;
+    title?: string;
+    status?: string;
+    state?: string;
+    groupId?: number;
+    tabs?: unknown[];
+  }
+
+  function filterBridgeTabs(
+    raw: unknown,
+    filter: { task?: string; groupId?: number },
+  ): { tabs: BridgeTab[]; tips: string[] } {
+    const items = Array.isArray(raw) ? (raw as BridgeTab[]) : [];
+    const wantedTask = filter.task?.trim() ? stripTaskPrefix(filter.task) : undefined;
+    let filtered = items;
+    if (wantedTask) {
+      filtered = items.filter((t) => typeof t.task === 'string' && stripTaskPrefix(t.task) === wantedTask);
+    } else if (filter.groupId != null) {
+      filtered = items.filter((t) => t.groupId === filter.groupId);
+    }
+    const tips: string[] = [];
+    if (wantedTask && filtered.length === 0) {
+      tips.push(`未找到任务组 "${wantedTask}" 的 tab；查看活跃任务组：xbrowser chrome-bridge task --action list`);
+    } else if (filter.groupId != null && filtered.length === 0) {
+      tips.push(`未找到分组 groupId=${filter.groupId} 的 tab；查看活跃任务组：xbrowser chrome-bridge task --action list`);
+    }
+    return { tabs: filtered, tips };
   }
 
   /**
@@ -344,7 +428,7 @@ export default function (xcli: XCLIAPI): void {
   }
 
   site.command('attach', {
-    description: '显式接管用户当前活跃 tab：打入 🤖 任务组（可见标签），返回 tabId；后续命令加 --tab-id 落到该 tab，绝不刷新页面。收尾用 finish（用户 tab 脱组保留）',
+    description: '显式接管用户当前活跃 tab：打入 🤖 任务组（可见标签），返回 tabId；后续命令加 --tab-id 落到该 tab，绝不刷新页面。收尾用 finish --task <任务名>（用户 tab 脱组保留）',
     result: attachResult,
     scope: 'project',
     loginRequired: 'none',
@@ -354,7 +438,7 @@ export default function (xcli: XCLIAPI): void {
     examples: [
       { cmd: 'xbrowser chrome-bridge attach --task "帮填表单"', description: '接管当前 tab 并打上任务组' },
       { cmd: 'xbrowser chrome-bridge exec --cmd evaluate --args \'{"expression":"document.title"}\' --tab-id 885225922', description: '在被接管的 tab 上操作' },
-      { cmd: 'xbrowser chrome-bridge finish', description: '任务完成收尾：自建 tab 关闭，用户 tab 脱组保留' },
+      { cmd: 'xbrowser chrome-bridge finish --task "帮填表单"', description: '只收尾当前任务组：自建 tab 关闭，用户 tab 脱组保留' },
     ],
     handler: async (params) => {
       const body = { cmd: 'attach', args: { ...(params.task ? { task: params.task } : {}) } };
@@ -363,26 +447,143 @@ export default function (xcli: XCLIAPI): void {
       if (r.ok !== true) return fail(r.error || 'extension error');
       const d = r.data as { tabId?: number; groupId?: number; url?: string; title?: string };
       if (!d?.tabId) return fail('未找到活跃 tab');
+      const attachedTask = params.task?.trim() || 'xbrowser';
+      const taskArg = /\s/.test(attachedTask) ? JSON.stringify(attachedTask) : attachedTask;
       return ok(
         { tabId: d.tabId, groupId: d.groupId, url: d.url, title: d.title },
-        [`已接管 tab ${d.tabId} 并打入组（${d.title ?? d.url ?? ''}）`, `后续命令加 --tab-id ${d.tabId} 即落在该 tab；不带 --tab-id 的命令仍只走任务组自建 tab`, '任务完成后跑 xbrowser chrome-bridge finish 收尾'],
+        [`已接管 tab ${d.tabId} 并打入组（${d.title ?? d.url ?? ''}）`, `后续命令加 --tab-id ${d.tabId} 即落在该 tab；不带 --tab-id 的命令仍只走任务组自建 tab`, `任务完成后跑 xbrowser chrome-bridge finish --task ${taskArg} 收尾`],
       );
     },
   });
 
-  site.command('finish', {
-    description: '任务完成收尾：关闭桥自建任务 tab、用户 attach 入组的 tab 脱组保留、消掉 🤖 分组',
-    result: z.object({ closed: z.number(), ungrouped: z.number() }),
+  site.command('tabs', {
+    description: '列出浏览器标签页（每项标注所属任务组 groupId / task，用户自己的 tab 不带）；支持按 --task / --group / --session 过滤',
+    result: tabsResult,
     scope: 'project',
     loginRequired: 'none',
-    parameters: z.object({}),
-    examples: [{ cmd: 'xbrowser chrome-bridge finish', description: '收尾清理任务组' }],
-    handler: async () => {
-      const r = await postBridge({ cmd: 'task-close', args: {} });
+    parameters: z.object({
+      task: z.string().optional().describe('只看指定任务组的 tab（与 --group / --session 同义）'),
+      group: z.string().optional().describe('--task 同义词：按任务组名过滤'),
+      session: z.string().optional().describe('--task 同义词：按会话/任务组名过滤'),
+      groupId: z.number().optional().describe('按 Chrome 分组数字 ID 过滤'),
+      client: z.string().optional().describe('目标浏览器连接（默认 auto）'),
+    }),
+    examples: [
+      { cmd: 'xbrowser chrome-bridge tabs', description: '列出全部 tab 并标出任务组归属' },
+      { cmd: 'xbrowser chrome-bridge tabs --task mytask', description: '只看 mytask 任务组的 tab' },
+    ],
+    handler: async (params) => {
+      const filterTask = (params.task ?? params.group ?? params.session)?.trim() || undefined;
+      const args: Record<string, unknown> = {};
+      if (filterTask) args.task = filterTask;
+      if (params.groupId != null) args.groupId = params.groupId;
+      const r = await fetch(`${BRIDGE_HTTP}/exec` + (params.client ? `?client=${encodeURIComponent(params.client)}` : ''), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cmd: 'tabs', args, ...(params.client ? { client: params.client } : {}) }),
+      }).then(res => res.json()).catch(() => null) as { ok?: boolean; data?: unknown; error?: string } | null;
+      if (!r) return fail('bridge 未启动或无扩展连接');
+      if (r.ok !== true) return fail(r.error || 'extension error');
+      const { tabs, tips } = filterBridgeTabs(r.data, { task: filterTask, groupId: params.groupId });
+      if (!filterTask && params.groupId == null) {
+        const inTask = tabs.filter((t) => typeof t.task === 'string').length;
+        tips.push(`共 ${tabs.length} 个 tab（${inTask} 个在任务组，${tabs.length - inTask} 个为用户 tab）；按组过滤用 --task <名>`);
+      }
+      return ok({
+        tabs,
+        total: tabs.length,
+        ...(filterTask ? { task: stripTaskPrefix(filterTask) } : {}),
+        ...(params.groupId != null ? { groupId: params.groupId } : {}),
+      }, tips);
+    },
+  });
+
+  site.command('finish', {
+    description: '任务完成收尾：加 --task <名>（同 --name / --session）只关闭指定任务组（自建 tab 关闭、用户 tab 脱组保留）；不带参数不关任何组，仅列出活跃组；加 --all 才关闭全部任务组',
+    result: finishResult,
+    scope: 'project',
+    loginRequired: 'none',
+    parameters: z.object({
+      task: z.string().optional().describe('只收尾指定任务组（与 --name / --session 同义）'),
+      name: z.string().optional().describe('--task 同义词：只收尾指定任务组'),
+      session: z.string().optional().describe('--task 同义词：只收尾指定任务组'),
+      all: z.boolean().optional().describe('关闭全部任务组（含其他会话的组；旧版默认行为，现须显式指定）'),
+    }),
+    examples: [
+      { cmd: 'xbrowser chrome-bridge finish', description: '只查看当前活跃任务组，不关闭任何 tab' },
+      { cmd: 'xbrowser chrome-bridge finish --task mytask', description: '只收尾 mytask 任务组' },
+      { cmd: 'xbrowser chrome-bridge finish --all', description: '关闭全部任务组（含其他会话）' },
+    ],
+    handler: async (params) => {
+      const rawTarget = (params.task ?? params.name ?? params.session)?.trim();
+      if (params.all && rawTarget) {
+        return fail('不能同时指定 --all 和 --task/--name', [
+          '只收单个组：xbrowser chrome-bridge finish --task <名>',
+          '关闭全部组：xbrowser chrome-bridge finish --all',
+        ]);
+      }
+
+      if (params.all) {
+        const r = await postBridge({ cmd: 'task-close', args: {} });
+        if (!r) return fail('bridge 未启动或无扩展连接');
+        if (r.ok !== true) return fail(r.error || 'extension error');
+        const d = r.data as { closed?: number; ungrouped?: number };
+        return ok(
+          { closed: d?.closed ?? 0, ungrouped: d?.ungrouped ?? 0, all: true },
+          [`已关闭全部任务组：关闭 ${d?.closed ?? 0} 个自建 tab，${d?.ungrouped ?? 0} 个你的 tab 已脱组保留`],
+        );
+      }
+
+      const listResp = await postBridge({ cmd: 'task-list', args: {} });
+      if (!listResp) return fail('bridge 未启动或无扩展连接');
+      if (listResp.ok !== true) return fail(listResp.error || 'extension error');
+      const rawGroups = Array.isArray(listResp.data) ? (listResp.data as TaskListGroup[]) : [];
+      const groups = rawGroups
+        .filter((g): g is TaskListGroup & { name: string } => typeof g?.name === 'string' && g.name.length > 0)
+        .map((g) => ({
+          name: g.name,
+          kind: g.kind,
+          title: g.title,
+          status: g.status,
+          state: g.state,
+          groupId: g.groupId,
+          tabs: Array.isArray(g.tabs) ? g.tabs.length : 0,
+        }));
+
+      if (!rawTarget) {
+        if (groups.length === 0) {
+          return ok({ closed: 0, ungrouped: 0, dryRun: true, groups: [] }, ['当前没有活跃的任务组，未关闭任何 tab']);
+        }
+        const summary = groups.map((g) => `${g.name}(${g.tabs} tabs)`).join('、');
+        return ok(
+          { closed: 0, ungrouped: 0, dryRun: true, groups },
+          [
+            `当前有 ${groups.length} 个活跃任务组（未关闭，避免误伤其他会话）：${summary}`,
+            '只收自己的组：xbrowser chrome-bridge finish --task <名>',
+            '确认关闭全部任务组：xbrowser chrome-bridge finish --all',
+          ],
+        );
+      }
+
+      const target = stripTaskPrefix(rawTarget);
+      if (Array.isArray(listResp.data) && !groups.some((g) => g.name === target)) {
+        const activeTip = groups.length > 0
+          ? `当前活跃任务组：${groups.map((g) => g.name).join('、')}`
+          : '当前没有活跃的任务组';
+        return fail(`未找到任务组 "${target}"，未关闭任何 tab`, [
+          activeTip,
+          '查看详情：xbrowser chrome-bridge task --action list',
+        ]);
+      }
+
+      const r = await postBridge({ cmd: 'task-close', args: { name: target } });
       if (!r) return fail('bridge 未启动或无扩展连接');
       if (r.ok !== true) return fail(r.error || 'extension error');
       const d = r.data as { closed?: number; ungrouped?: number };
-      return ok({ closed: d?.closed ?? 0, ungrouped: d?.ungrouped ?? 0 }, [`收尾完成：关闭 ${d?.closed ?? 0} 个自建 tab，${d?.ungrouped ?? 0} 个你的 tab 已脱组保留`]);
+      return ok(
+        { closed: d?.closed ?? 0, ungrouped: d?.ungrouped ?? 0, task: target },
+        [`任务组 "${target}" 收尾完成：关闭 ${d?.closed ?? 0} 个自建 tab，${d?.ungrouped ?? 0} 个你的 tab 已脱组保留`],
+      );
     },
   });
 
@@ -425,14 +626,24 @@ export default function (xcli: XCLIAPI): void {
       } else {
         argsStr = JSON.stringify(argsRaw ?? {});
       }
+      const parsedArgs = JSON.parse(argsStr) as Record<string, unknown>;
       // S212：大参数（base64 图片等）必须走 POST body——GET query 在 URL 超长时
       // 直接连接失败，症状是「bridge 未启动」（实为 URL 上限，与 attach/cdp 同修）
       const r = await fetch(`${BRIDGE_HTTP}/exec` + (params.client ? `?client=${encodeURIComponent(params.client)}` : ''), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cmd: params.cmd, args: JSON.parse(argsStr) as Record<string, unknown>, client: params.client }),
-      }).then(r => r.json()).catch(() => null);
+        body: JSON.stringify({ cmd: params.cmd, args: parsedArgs, client: params.client }),
+      }).then(res => res.json()).catch(() => null) as { ok?: boolean; data?: unknown; error?: string } | null;
       if (!r) return fail('bridge 未启动或无扩展连接');
-      return r.ok === true ? ok({ cmd: params.cmd, result: r.data }) : fail(r.error || 'extension error');
+      if (r.ok !== true) return fail(r.error || 'extension error');
+      if (params.cmd === 'tabs' && Array.isArray(r.data)) {
+        const filterTask = taskName
+          ?? (typeof parsedArgs.task === 'string' ? parsedArgs.task : undefined)
+          ?? (typeof parsedArgs.group === 'string' ? parsedArgs.group : undefined);
+        const filterGroupId = typeof parsedArgs.groupId === 'number' ? parsedArgs.groupId : undefined;
+        const { tabs, tips } = filterBridgeTabs(r.data, { task: filterTask, groupId: filterGroupId });
+        return ok({ cmd: params.cmd, result: tabs }, tips);
+      }
+      return ok({ cmd: params.cmd, result: r.data });
     },
   });
 

@@ -1,3 +1,11 @@
+## [1.5.9] - 2026-12-08
+
+### Added
+- **扩展 1.5.9：`tabs` 标出任务组归属并支持过滤**（xbrowser #565）。`tabs` 每项对属于任务组（`xb-task-*` / `🤖 *`，含状态后缀）的 tab 附带 `groupId` 和 `task`（任务名），对 `win-open --name` 打开的独立小窗 tab 附带 `task`，用户自己的 tab 不带这两个字段；支持按 `task` / `group`（允许带前缀标题）或 `groupId` 过滤
+
+### Fixed
+- **关闭单个 `🤖` 自动任务组不再清空其他自动组的 `taskTabs` 注册**：`task-close({ name })` 只从 `storage.local.taskTabs` 剔除本次关闭的 tabId，避免后续关闭第二个自动组时把自建 tab 误当成用户 tab 只脱组不关闭；`name` 同样兼容 `xb-task-` / `🤖 ` 前缀写法。**需在 chrome://extensions 里 reload 一次**
+
 ## [1.5.8] - 2026-12-05
 
 ### Fixed

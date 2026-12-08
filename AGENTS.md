@@ -1428,7 +1428,7 @@ executor 在浏览器会话解析前拦截。多客户端并发 = 多 session �
 - 扩展按每条命令自动刷新动作级状态（`打开 页面` / `填写 #title` / `点击页面` / `上传文件`…）；读类命令不改标题。
 - 多步流程用 `xbrowser chrome-bridge task --action status --name <任务> --status "<阶段>" [--state running|needs-human|awaiting-user|done|failed]` 显式上报。发布层已上报：草稿结束 = 黄色「待你确认」并保留 tab；发布结束 = 绿色「已发布」/ 红色「失败」。
 - `needs-human` 是粘性状态：自动动作不会把它冲掉，只有显式状态或关组才解除。
-- 收尾语义：纯读取类流程在 `finally` 里 `task-close`；要留给用户确认的成果保留 tab 并写明状态；显式组不参与空闲回收；`xbrowser chrome-bridge finish` 会关掉所有任务组（包括别的会话的）。
+- 收尾语义：纯读取类流程在 `finally` 里 `task-close`；要留给用户确认的成果保留 tab 并写明状态；显式组不参与空闲回收；`xbrowser chrome-bridge finish` 不带参数不再关任何组（只列出活跃组），`finish --task <名>` 只关指定组，`finish --all` 才关全部任务组；`chrome-bridge tabs` / `exec --cmd tabs` 每项带 `groupId` 和 `task`（支持 `--task` 过滤）。
 
 **扩展 reload 验收以版本号为判据（用户定 2026-11-19）**：改 `login-bridge/
 extension/` 任何代码**必须同步 bump manifest.json 版本**（含 package.json 两处
