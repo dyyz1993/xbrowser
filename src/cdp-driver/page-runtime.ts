@@ -177,9 +177,9 @@ export class RuntimeEvaluationService {
       return undefined;
     }
 
-    // ③ the real click, exactly like XBLocatorImpl.click
+    // ③ the real click, exactly like XBLocatorImpl.click — and plain when XBROWSER_STEALTH=off, like it (#583)
     await mouse.click(prepared.x, prepared.y, {
-      stealth: true,
+      stealth: process.env.XBROWSER_STEALTH !== 'off',
       elementWidth: prepared.width,
       elementHeight: prepared.height,
       button: 'left',

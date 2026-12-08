@@ -22,6 +22,13 @@ import { waitForActionable, scrollIntoView } from './actionability.js';
 import { queryJS, queryAllJS, parseRoleSelector } from './selector-utils.js';
 import { probeEditor } from './editor-profile.js';
 
+/**
+ * `XBROWSER_STEALTH=off` 关掉拟人化。mouse / keyboard 只在调用方没传 `stealth` 时才看这个环境变量，
+ * 所以这里要跟着它传。文档承诺 `XBROWSER_STEALTH=off xbrowser click "#btn"` 是普通点击
+ * （docs/stealth.md），以前这里写死了 `stealth: true`，开关够不到 click / fill（#583）。
+ */
+const humanized = (): boolean => process.env.XBROWSER_STEALTH !== 'off';
+
 export class XBLocatorImpl implements XBLocator {
   protected page: XBPageImpl;
   protected selector: string;
@@ -86,7 +93,7 @@ export class XBLocatorImpl implements XBLocator {
 
     // Stealth click with element dimensions
     await this.page.mouse.click(cx, cy, {
-      stealth: true, elementWidth: finalRect.width, elementHeight: finalRect.height,
+      stealth: humanized(), elementWidth: finalRect.width, elementHeight: finalRect.height,
       ...({ button: opts.button ?? 'left', clickCount: opts.clickCount ?? 1, delay: opts.delay } as Record<string, unknown>),
     } as never);
   }
@@ -130,6 +137,7 @@ export class XBLocatorImpl implements XBLocator {
       const got = await readValue();
       return !(got === '' || got.length < expected.length * 0.5);
     };
+    // 关掉拟人化时不走粘贴快通道（它要写系统剪贴板），改成不带节奏的普通逐字输入。
     const canFastPath =
       process.env.XBROWSER_STEALTH !== 'off' &&
       value.length >= 40 &&
@@ -154,7 +162,7 @@ export class XBLocatorImpl implements XBLocator {
         if (syn && (await survived(value))) return;
       } catch { /* fall through to typing */ }
     }
-    await this.page.keyboard.type(value, { stealth: true });
+    await this.page.keyboard.type(value, { stealth: humanized() });
     // 键盘流是完整真实事件流，常规站点无需终验；仅在受控家族上做最终
     // 裁决（含升级重打一轮），防 Draft 式"连键盘流也被拒"的极端站点。
     if (profile.controlled && verifyMs > 0 && !(await survived(value))) {
@@ -167,7 +175,7 @@ export class XBLocatorImpl implements XBLocator {
           document.execCommand('selectAll');
         })()
       `);
-      await this.page.keyboard.type(value, { stealth: true });
+      await this.page.keyboard.type(value, { stealth: humanized() });
       if (!(await survived(value))) {
         throw new Error(
           `input not retained: 受控编辑器在键盘流后仍清空注入值（升级人工或检查站点裁决逻辑；可调 XBROWSER_FILL_VERIFY_MS）`,
