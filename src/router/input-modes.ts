@@ -8,6 +8,8 @@ import { showMainHelp } from '../cli/help.js';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { capOutput, formatCapNotice, resolveOutputCap } from '../cli/output-cap.js';
+import { formatUnknownOptionsError } from '../cli/unknown-options.js';
+import { recordUsage, type UsageChannel } from '../usage/usage.js';
 import { tip } from '@dyyz1993/xcli-core';
 
 /**
@@ -194,6 +196,38 @@ export async function handleEvalScript(parts: string[], argv: string[]): Promise
     }
   };
 
+  // #579：在 `--file` 与脚本拼接之前拒绝不认识的 `--参数`（如 `eval --bogus 1 1+1`），
+  // 不让未知旗标混进脚本导致位置参数错位或在页面上跑出 ReferenceError；`--` 之后全部按原样当脚本。
+  const EVAL_VALUE_FLAGS = new Set(['--frame', '--session', '--cdp', '--expression', '--file', '--script-b64']);
+  const EVAL_VALUELESS_FLAGS = new Set(['--json', '--yaml', '-j', '--bridge', '--headed', '--cloud', '--full', '--help', '-h']);
+  const unknownEvalFlags: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part === '--') break;
+    const eq = part.startsWith('--') ? part.indexOf('=') : -1;
+    const name = eq === -1 ? part : part.slice(0, eq);
+    if (EVAL_VALUE_FLAGS.has(name)) {
+      if (eq === -1) i++;
+      continue;
+    }
+    if (EVAL_VALUELESS_FLAGS.has(name)) continue;
+    // 长旗标至少 2 个字母（`--bogus`、`--full-page`）；单字母 `--a` 保留给 JS 自减表达式
+    if (/^--[a-zA-Z][a-zA-Z0-9-]+$/.test(name)) {
+      unknownEvalFlags.push(name.slice(2));
+    }
+  }
+  if (unknownEvalFlags.length > 0) {
+    const usageChannel: UsageChannel = bridge ? 'bridge' : cloud ? 'cloud' : cdpEndpoint ? 'cdp' : 'local';
+    recordUsage({ kind: 'bad-params', command: 'eval', paramKeys: unknownEvalFlags, errorClass: 'bad-params', channel: usageChannel });
+    const message = formatUnknownOptionsError('eval', unknownEvalFlags, ['--expression', '--file', '--frame']);
+    if (mode === 'json' || mode === 'yaml') {
+      outputEnvelope({ success: false, data: null, message }, { command: 'eval' }, mode);
+    } else {
+      console.error(`Error: ${message}`);
+    }
+    throw new Error('Command failed');
+  }
+
   // `--file <路径>` / `--file=-`：脚本从文件或 stdin 读，客户端侧处理——多行、带引号、
   // 带正则的脚本不再过 shell 引号（归档里 `eval "<js>"` 写法失败率 12.6%，约八成
   // 是引号/反斜杠层次把脚本改坏了）。读完编码成 script-b64，走与内联脚本同一条路。
@@ -246,19 +280,26 @@ export async function handleEvalScript(parts: string[], argv: string[]): Promise
   const VALUELESS_FLAGS = new Set(['--json', '--yaml', '-j', '--bridge', '--headed', '--cloud', '--full']);
   const scriptLines: string[] = [];
   const expressionLines: string[] = [];
+  let afterDashDash = false;
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
-    const eq = part.startsWith('--') ? part.indexOf('=') : -1;
-    const name = eq === -1 ? part : part.slice(0, eq);
-    if (VALUE_FLAGS.has(name)) {
-      // `--flag value` 与 `--flag=value` 两种写法都认
-      const value = eq === -1 ? parts[i + 1] : part.slice(eq + 1);
-      if (eq === -1) i++;
-      if (name === '--frame') frame = value;
-      else if (name === '--expression') expressionLines.push(value ?? '');
+    if (!afterDashDash && part === '--') {
+      afterDashDash = true;
       continue;
     }
-    if (VALUELESS_FLAGS.has(name)) continue;
+    if (!afterDashDash) {
+      const eq = part.startsWith('--') ? part.indexOf('=') : -1;
+      const name = eq === -1 ? part : part.slice(0, eq);
+      if (VALUE_FLAGS.has(name)) {
+        // `--flag value` 与 `--flag=value` 两种写法都认
+        const value = eq === -1 ? parts[i + 1] : part.slice(eq + 1);
+        if (eq === -1) i++;
+        if (name === '--frame') frame = value;
+        else if (name === '--expression') expressionLines.push(value ?? '');
+        continue;
+      }
+      if (VALUELESS_FLAGS.has(name)) continue;
+    }
     scriptLines.push(part);
   }
   // `--expression <js>`（eval --help 列出的写法）与位置参数二选一；两个都有时只认旗标

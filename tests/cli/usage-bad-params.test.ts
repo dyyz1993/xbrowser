@@ -56,13 +56,14 @@ describe('silently-ignored parameter keys are recorded (#570)', () => {
     }
   }
 
-  it('records a key no schema knows, with the key only', async () => {
-    await handleBrowserCommand('html', [], { selectorX: 'x' }, 'sess', 'text');
+  it('records a key no schema knows, with the key only, and rejects the command (#570/#579)', async () => {
+    await expect(handleBrowserCommand('html', [], { selectorX: 'x' }, 'sess', 'text')).rejects.toThrow('EXIT');
     const bad = recorded().filter((e) => e.kind === 'bad-params');
     expect(bad.length).toBe(1);
     expect(bad[0].command).toBe('html');
     expect(bad[0].paramKeys).toEqual(['selectorX']);
     expect(recorded().length).toBe(1);
+    expect(mockExecuteCommand).not.toHaveBeenCalled();
   });
 
   it('does not record when every key is known', async () => {
