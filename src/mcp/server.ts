@@ -24,6 +24,7 @@ import { analyzePlugin } from '../plugin/access-report.js';
 import { validatePluginDir } from '../plugin/validate.js';
 import { PluginInstaller } from '../plugin/installer.js';
 import { capOutput, formatCapNotice, resolveOutputCap } from '../cli/output-cap.js';
+import { getMcpDefaultChannel } from '../config.js';
 import { existsSync } from 'fs';
 import { resolve } from 'path';
 import { version as xbrowserVersion } from '../version.js';
@@ -49,18 +50,29 @@ interface McpTool {
   inputSchema: Record<string, unknown>;
 }
 
+const BRIDGE_PARAM_SCHEMA = {
+  type: 'boolean',
+  description:
+    'Run in the user own Chrome (with all logins via chrome-bridge, sticky on this session) ' +
+    'instead of a managed browser; pass false to override mcp.defaultChannel=bridge.',
+};
+
 /** Tool table (exported for tests: the stdio loop and runTool both read it) */
 export const TOOLS: McpTool[] = [
   {
     name: 'browser_navigate',
     description:
       'Navigate to a URL and optionally run follow-up commands as a chain. ' +
-      'Use this to open pages. Session auto-creates; pass session to isolate state.',
+      'Three channels: default auto-launches a managed headless browser; ' +
+      'bridge: true runs in the user own Chrome via chrome-bridge (with all logins, sticky on this session — ' +
+      'or set `xbrowser config set mcp.defaultChannel bridge` / `XBROWSER_MCP_CHANNEL=bridge`); ' +
+      'or pass session matching an existing CLI `--cdp` session.',
     inputSchema: {
       type: 'object',
       properties: {
         url: { type: 'string', description: 'URL to navigate to' },
         session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: BRIDGE_PARAM_SCHEMA,
         chain: {
           type: 'string',
           description:
@@ -88,6 +100,7 @@ export const TOOLS: McpTool[] = [
           description: 'Command parameters, e.g. { selector: "#input", value: "hello" }',
         },
         session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: BRIDGE_PARAM_SCHEMA,
       },
       required: ['command'],
     },
@@ -102,6 +115,7 @@ export const TOOLS: McpTool[] = [
         kind: { type: 'string', enum: ['text', 'html', 'title', 'url'] },
         selector: { type: 'string', description: 'Optional CSS selector to scope the read' },
         session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: BRIDGE_PARAM_SCHEMA,
         full: { type: 'boolean', description: 'Return the uncapped output' },
       },
       required: ['kind'],
@@ -117,6 +131,8 @@ export const TOOLS: McpTool[] = [
       properties: {
         interactiveOnly: { type: 'boolean', description: 'Only interactive elements (default true)' },
         session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: BRIDGE_PARAM_SCHEMA,
+        full: { type: 'boolean', description: 'Return the uncapped output' },
       },
     },
   },
@@ -129,6 +145,7 @@ export const TOOLS: McpTool[] = [
         output: { type: 'string', description: 'Output PNG path' },
         fullPage: { type: 'boolean' },
         session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: BRIDGE_PARAM_SCHEMA,
         full: { type: 'boolean', description: 'Return the uncapped output' },
       },
     },
@@ -141,6 +158,7 @@ export const TOOLS: McpTool[] = [
       properties: {
         action: { type: 'string', enum: ['list', 'top', 'analyze'] },
         session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: BRIDGE_PARAM_SCHEMA,
         full: { type: 'boolean', description: 'Return the uncapped output' },
       },
       required: ['action'],
@@ -157,6 +175,7 @@ export const TOOLS: McpTool[] = [
         file: { type: 'string', description: 'Path to recorded YAML/JSON' },
         slowMo: { type: 'number', description: 'ms delay between steps' },
         session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: BRIDGE_PARAM_SCHEMA,
       },
       required: ['file'],
     },
@@ -518,9 +537,14 @@ function expressionFromFunction(fn: string): string {
   return trimmed;
 }
 
-/** bridge 参数 → executeCommand 的 extraOpts（其余路由参数形状不变）。 */
+/**
+ * bridge 参数 + 默认通道配置 → executeCommand / executeChain 的 extraOpts（#566）。
+ * 单次显式传 `bridge: true/false` 永远优先于 `XBROWSER_MCP_CHANNEL` / `mcp.defaultChannel`。
+ */
 function extraFrom(args: Record<string, unknown>): { bridge?: boolean } | undefined {
-  return args.bridge === true ? { bridge: true } : undefined;
+  if (args.bridge === true) return { bridge: true };
+  if (args.bridge === false) return undefined;
+  return getMcpDefaultChannel() === 'bridge' ? { bridge: true } : undefined;
 }
 
 /**
@@ -540,7 +564,8 @@ function cappedText(command: string, v: unknown, full?: boolean): { content: Arr
 /** 工具实现入口（导出供测试直接调用；stdio 循环也走这里） */
 export async function runTool(name: string, args: Record<string, unknown>): Promise<{ content: Array<{ type: string; text: string }> }> {
   const session = (args.session as string) || DEFAULT_SESSION;
-  const sessionOpts = { sessionName: session };
+  const extra = extraFrom(args);
+  const sessionOpts = extra ? { sessionName: session, ...extra } : { sessionName: session };
   const full = args.full === true;
   const text = (v: unknown) => ({ content: [{ type: 'text', text: JSON.stringify(v, null, 2) }] });
   switch (name) {
@@ -554,19 +579,19 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
     case 'browser_act': {
       const command = args.command as string;
       const cmdArgs = (args.args as Record<string, unknown>) || {};
-      const result = await executeCommand(command, cmdArgs, session, {});
+      const result = await executeCommand(command, cmdArgs, session, extra);
       return cappedText(command, result, full);
     }
     case 'browser_read': {
       const kind = args.kind as string;
       const params: Record<string, unknown> = {};
       if (args.selector) params.selector = args.selector;
-      const result = await executeCommand(kind, params, session, {});
+      const result = await executeCommand(kind, params, session, extra);
       return cappedText(kind, result, full);
     }
     case 'browser_snapshot': {
       const params: Record<string, unknown> = { interactiveOnly: args.interactiveOnly !== false };
-      const result = await executeCommand('snapshot', params, session, {});
+      const result = await executeCommand('snapshot', params, session, extra);
       return cappedText('snapshot', result, full);
     }
     case 'browser_screenshot': {
@@ -574,11 +599,11 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
         output: (args.output as string) || `output/mcp-${Date.now()}.png`,
         ...(args.fullPage ? { fullPage: true } : {}),
       };
-      const result = await executeCommand('screenshot', params, session, {});
+      const result = await executeCommand('screenshot', params, session, extra);
       return cappedText('screenshot', result, full);
     }
     case 'browser_network': {
-      const result = await executeCommand(`network:${args.action}`, {}, session, {});
+      const result = await executeCommand(`network:${args.action}`, {}, session, extra);
       return cappedText(`network:${args.action}`, result, full);
     }
     case 'browser_replay': {
@@ -586,7 +611,7 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
         file: args.file,
         ...(typeof args.slowMo === 'number' ? { slowMo: args.slowMo } : {}),
       };
-      const result = await executeCommand('replay', params, session, {});
+      const result = await executeCommand('replay', params, session, extra);
       return text(result);
     }
     case 'heal_kb_read': {
@@ -711,7 +736,7 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
         output: (typeof args.filename === 'string' && args.filename.trim()) || `output/mcp-${Date.now()}.png`,
         ...(args.fullPage === true ? { fullPage: true } : {}),
       };
-      return text(await executeCommand('screenshot', params, session, extraFrom(args)));
+      return cappedText('screenshot', await executeCommand('screenshot', params, session, extraFrom(args)), full);
     }
     case 'browser_wait_for': {
       const has = [args.time, args.text, args.textGone].filter((v) => v !== undefined).length;
@@ -728,7 +753,7 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
     case 'browser_evaluate': {
       const fn = typeof args.fn === 'string' ? args.fn : '';
       if (!fn.trim()) return text({ error: 'fn is required' });
-      return text(await executeCommand('eval', { expression: expressionFromFunction(fn) }, session, extraFrom(args)));
+      return cappedText('eval', await executeCommand('eval', { expression: expressionFromFunction(fn) }, session, extraFrom(args)), full);
     }
     case 'browser_navigate_back':
       return text(await executeCommand('back', {}, session, extraFrom(args)));

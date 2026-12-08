@@ -195,6 +195,6 @@ describe('MCP Playwright-compat tool face (#569)', () => {
 
   it('the legacy tools still work (alias preservation)', async () => {
     await runTool('browser_act', { command: 'title' });
-    expect(hoisted.mockExecuteCommand).toHaveBeenCalledWith('title', {}, 'mcp', {});
+    expect(hoisted.mockExecuteCommand).toHaveBeenCalledWith('title', {}, 'mcp', undefined);
   });
 });

@@ -274,6 +274,7 @@ xbrowser chrome-bridge exec --cmd setFiles --args '{"tabId":123,"selector":"inpu
 | `XBROWSER_CLOUD_KEY_FILE` | Notes file holding `X-API-Key` for the cloud browser (default `~/.agents/private/playwright-manager/agent-cloud.md`) | |
 | `XBROWSER_CLOUD_MANAGER` | Cloud browser manager base URL; otherwise `cloud.manager` in `~/.xbrowser/config.json` (`xbrowser config set cloud.manager <url>`). No built-in default | |
 | `XBROWSER_CDP` | Default CDP endpoint (overridden by `--cdp`) | `export XBROWSER_CDP=http://localhost:9221` |
+| `XBROWSER_MCP_CHANNEL` | Default channel for `xbrowser mcp` tools (`managed` or `bridge`; overridden by per-call `bridge: true/false` and wins over `mcp.defaultChannel`) | `export XBROWSER_MCP_CHANNEL=bridge` |
 | `XBROWSER_TRUSTED_CLICK_CONVERSION` | `off` stops turning a lone `el.click()` in `page.evaluate` / `eval` into a real mouse click (the guard then simply rejects it again). Default on | `export XBROWSER_TRUSTED_CLICK_CONVERSION=off` |
 
 ### Command Chains
@@ -307,6 +308,14 @@ xbrowser replay recordings/flow.yaml --slow-mo 200
 xbrowser viewer                # Open viewer for captcha/login/2FA
 xbrowser preview --session s1  # Preview specific session
 ```
+
+### MCP Server (`xbrowser mcp`)
+
+`claude mcp add xbrowser -- xbrowser mcp` exposes both Playwright-named tools (`browser_click`, `browser_type`, `browser_evaluate`, `browser_tabs`, …) and xbrowser's original tools (`browser_navigate`, `browser_act`, `browser_read`, `browser_snapshot`, `browser_screenshot`, `browser_network`, `browser_replay`). Every browser tool accepts `session` (default `mcp`) and `bridge` (boolean):
+
+- **Managed browser (default)**: omit `bridge` to auto-launch a headless browser.
+- **User's own Chrome (all logins)**: pass `bridge: true` on the first call (sticky on that session, same as CLI `--bridge`), or opt in globally with `xbrowser config set mcp.defaultChannel bridge` / `XBROWSER_MCP_CHANNEL=bridge` (override per call with `bridge: false`).
+- **Existing `--cdp` session**: pass `session` matching a session already created via CLI `--cdp`.
 
 ---
 

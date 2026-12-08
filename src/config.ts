@@ -150,3 +150,20 @@ export function resolveScreenshotsDir(): string {
   if (typeof configured === 'string' && configured.trim()) return configured.trim();
   return join(tmpdir(), 'xbrowser', 'screenshots');
 }
+
+export type McpDefaultChannel = 'managed' | 'bridge';
+
+/**
+ * Default browser channel for MCP tools when a call does not explicitly pass `bridge`.
+ * Precedence: XBROWSER_MCP_CHANNEL env → config `mcp.defaultChannel` → `'managed'` (safe default).
+ */
+export function getMcpDefaultChannel(): McpDefaultChannel {
+  const env = process.env.XBROWSER_MCP_CHANNEL?.trim().toLowerCase();
+  if (env === 'bridge' || env === 'managed') return env;
+  const configured = getConfigValue('mcp.defaultChannel');
+  if (typeof configured === 'string') {
+    const norm = configured.trim().toLowerCase();
+    if (norm === 'bridge' || norm === 'managed') return norm;
+  }
+  return 'managed';
+}
