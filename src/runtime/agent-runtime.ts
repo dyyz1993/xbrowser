@@ -1,7 +1,15 @@
 import type { Page } from '../browser-shim.js';
 import { errMsg } from '../utils/error.js';
-import { getRefTarget, normalizeAgentRef, replaceRefs } from './ref-store.js';
-import type { AgentActionInput, AgentActionResult, AgentObservation, AgentTarget, AgentWaitInput, AgentWaitResult } from './types.js';
+import { lookupRef, parseAgentRef, recordObservation } from './ref-store.js';
+import type {
+  AgentActionInput,
+  AgentActionResult,
+  AgentObservation,
+  AgentTarget,
+  AgentWaitInput,
+  AgentWaitResult,
+  StaleRefReason,
+} from './types.js';
 
 interface RawTarget {
   selector: string;
@@ -12,10 +20,13 @@ interface RawTarget {
   editable: boolean;
   checked?: boolean;
   value?: string;
+  nodeToken?: string;
+  recordKey?: string;
 }
 
 interface RawObservation {
   screenHash: string;
+  docToken?: string;
   targets: RawTarget[];
   /** 符合条件、但排在 limit 之后没装进 targets 的目标数 */
   more: number;
@@ -80,6 +91,70 @@ export async function observePage(
           return `${tag}:nth-of-type(${same.indexOf(el) + 1})`;
         }
 
+        const RECORD_ID_ATTRS = [
+          'data-draft-id',
+          'data-record-id',
+          'data-item-id',
+          'data-row-key',
+          'data-entity-id',
+          'data-id',
+          'data-key',
+        ];
+
+        const g = globalThis as unknown as {
+          __xbDocToken?: string;
+          __xbNodeTokens?: WeakMap<Element, string>;
+          __xbNodeSeq?: number;
+        };
+        if (!g.__xbDocToken) {
+          g.__xbDocToken = `doc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        }
+        if (!g.__xbNodeTokens) {
+          g.__xbNodeTokens = new WeakMap<Element, string>();
+          g.__xbNodeSeq = 1;
+        }
+        function nodeTokenFor(el: Element): string {
+          let token = g.__xbNodeTokens!.get(el);
+          if (!token) {
+            token = `n${g.__xbNodeSeq!++}`;
+            g.__xbNodeTokens!.set(el, token);
+          }
+          return token;
+        }
+
+        function recordAnchorFor(el: Element): { key?: string; attrSelector?: string } {
+          let cur: Element | null = el;
+          let depth = 0;
+          let containerFallback: Element | null = null;
+          while (cur && cur !== document.body && cur !== document.documentElement && depth < 6) {
+            for (const attr of RECORD_ID_ATTRS) {
+              const val = cur.getAttribute(attr);
+              if (val && val.trim()) {
+                return {
+                  key: `${attr}=${val.trim()}`,
+                  attrSelector: `[${attr}="${cssEscape(val.trim())}"]`,
+                };
+              }
+            }
+            const curTag = cur.tagName.toLowerCase();
+            const curRole = cur.getAttribute('role') || '';
+            if (!containerFallback && (curTag === 'li' || curTag === 'tr' || curTag === 'article' || curRole === 'listitem' || curRole === 'row' || curRole === 'article')) {
+              containerFallback = cur;
+            }
+            cur = cur.parentElement;
+            depth += 1;
+          }
+          if (containerFallback) {
+            const cid = containerFallback.getAttribute('id');
+            if (cid && cid.trim()) {
+              return { key: `id=${cid.trim()}`, attrSelector: `#${cssEscape(cid.trim())}` };
+            }
+            const rowText = (containerFallback.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+            if (rowText) return { key: `row:${rowText}` };
+          }
+          return {};
+        }
+
         function selectorFor(el: Element): string {
           const tag = el.tagName.toLowerCase();
           const id = el.getAttribute('id');
@@ -88,13 +163,29 @@ export async function observePage(
             if (isUnique(selector)) return selector;
           }
 
-          for (const attr of ['data-testid', 'data-test', 'data-qa', 'name', 'aria-label']) {
+          for (const attr of [...RECORD_ID_ATTRS, 'data-testid', 'data-test', 'data-qa', 'name', 'aria-label']) {
             const value = el.getAttribute(attr);
             if (!value) continue;
             const selector = `[${attr}="${cssEscape(value)}"]`;
             if (isUnique(selector)) return selector;
             const tagged = `${tag}${selector}`;
             if (isUnique(tagged)) return tagged;
+          }
+
+          // Business-anchored ancestor selector (e.g. [data-draft-id="A"] button) beats fragile nth-of-type
+          const anchor = recordAnchorFor(el);
+          if (anchor.attrSelector && isUnique(anchor.attrSelector)) {
+            const anchoredTag = `${anchor.attrSelector} ${tag}`;
+            if (isUnique(anchoredTag)) return anchoredTag;
+            const ownTestId = el.getAttribute('data-testid') || el.getAttribute('name') || el.getAttribute('aria-label');
+            if (ownTestId) {
+              for (const ownAttr of ['data-testid', 'name', 'aria-label']) {
+                const v = el.getAttribute(ownAttr);
+                if (!v) continue;
+                const combined = `${anchor.attrSelector} ${tag}[${ownAttr}="${cssEscape(v)}"]`;
+                if (isUnique(combined)) return combined;
+              }
+            }
           }
 
           const classes = Array.from(el.classList).slice(0, 3);
@@ -202,6 +293,7 @@ export async function observePage(
             ? input.checked
             : undefined;
 
+          const anchorInfo = recordAnchorFor(el);
           targets.push({
             selector: selectorValue,
             role,
@@ -211,6 +303,8 @@ export async function observePage(
             editable,
             ...(checked !== undefined ? { checked } : {}),
             ...(editable && input.value ? { value: input.value.slice(0, 120) } : {}),
+            nodeToken: nodeTokenFor(el),
+            ...(anchorInfo.key ? { recordKey: anchorInfo.key } : {}),
           });
         }
 
@@ -222,6 +316,7 @@ export async function observePage(
 
         return {
           screenHash: hash(stateText),
+          docToken: g.__xbDocToken,
           targets,
           more,
           rootMissing: !!root && !scope,
@@ -235,18 +330,22 @@ export async function observePage(
     throw new Error(`Element not found: ${options.root}`);
   }
 
-  const targets = raw.targets.map((target, index) => ({
-    ref: `e${index + 1}`,
-    ...target,
-  }));
-  replaceRefs(sessionKey(sessionId), raw.screenHash, targets);
+  const recorded = recordObservation(sessionKey(sessionId), {
+    screenHash: raw.screenHash,
+    docToken: raw.docToken,
+    root: options.root,
+    rawTargets: raw.targets,
+  });
 
   return {
     url: page.url(),
     title,
     screenHash: raw.screenHash,
-    total: targets.length + raw.more,
-    targets,
+    observationId: recorded.observationId,
+    ...(raw.docToken ? { docToken: raw.docToken } : {}),
+    ...(options.root ? { root: options.root } : {}),
+    total: recorded.targets.length + raw.more,
+    targets: recorded.targets,
   };
 }
 
@@ -286,7 +385,7 @@ export function formatObservationCompact(
   const lines = [
     `Page: ${observation.title || '(untitled)'}`,
     `URL: ${observation.url}`,
-    `Screen: ${observation.screenHash}`,
+    `Screen: ${observation.screenHash}${observation.observationId ? ` (${observation.observationId})` : ''}`,
     '',
   ];
 
@@ -326,10 +425,110 @@ export async function getPageScreenHash(page: Page): Promise<string> {
   return observation;
 }
 
-async function actionability(page: Page, selector: string): Promise<{ ok: boolean; reason?: string; target?: AgentTarget }> {
-  return await page.evaluate<{ ok: boolean; reason?: string }>((sel: string) => {
-    const el = document.querySelector(sel);
+export interface ActionabilityCheckInput {
+  selector: string;
+  expectedDocToken?: string;
+  expectedNodeToken?: string;
+  expectedRecordKey?: string;
+  expectRecord?: string;
+  expectText?: string;
+  checkActionable?: boolean;
+}
+
+export async function verifyTargetActionability(
+  page: Page,
+  input: ActionabilityCheckInput,
+): Promise<{ ok: boolean; reason?: string; actualRecordKey?: string }> {
+  return await page.evaluate<{ ok: boolean; reason?: string; actualRecordKey?: string }>((args: ActionabilityCheckInput) => {
+    const RECORD_ID_ATTRS = [
+      'data-draft-id',
+      'data-record-id',
+      'data-item-id',
+      'data-row-key',
+      'data-entity-id',
+      'data-id',
+      'data-key',
+    ];
+    function computeRecordKey(el: Element): string | undefined {
+      let cur: Element | null = el;
+      let depth = 0;
+      let containerFallback: Element | null = null;
+      while (cur && cur !== document.body && cur !== document.documentElement && depth < 6) {
+        for (const attr of RECORD_ID_ATTRS) {
+          const val = cur.getAttribute(attr);
+          if (val && val.trim()) return `${attr}=${val.trim()}`;
+        }
+        const curTag = cur.tagName.toLowerCase();
+        const curRole = cur.getAttribute('role') || '';
+        if (!containerFallback && (curTag === 'li' || curTag === 'tr' || curTag === 'article' || curRole === 'listitem' || curRole === 'row' || curRole === 'article')) {
+          containerFallback = cur;
+        }
+        cur = cur.parentElement;
+        depth += 1;
+      }
+      if (containerFallback) {
+        const cid = containerFallback.getAttribute('id');
+        if (cid && cid.trim()) return `id=${cid.trim()}`;
+        const rowText = (containerFallback.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+        if (rowText) return `row:${rowText}`;
+      }
+      return undefined;
+    }
+
+    const g = globalThis as unknown as {
+      __xbDocToken?: string;
+      __xbNodeTokens?: WeakMap<Element, string>;
+    };
+    if (args.expectedDocToken && g.__xbDocToken !== args.expectedDocToken) {
+      return { ok: false, reason: 'stale_document' };
+    }
+
+    const el = document.querySelector(args.selector);
     if (!el) return { ok: false, reason: 'not_found' };
+
+    if (args.expectedNodeToken) {
+      const currentToken = g.__xbNodeTokens?.get(el);
+      if (currentToken !== args.expectedNodeToken) {
+        return { ok: false, reason: 'stale_node' };
+      }
+    }
+
+    const currentRecordKey = computeRecordKey(el);
+    if (args.expectedRecordKey && currentRecordKey !== args.expectedRecordKey) {
+      return { ok: false, reason: 'stale_record', actualRecordKey: currentRecordKey };
+    }
+
+    if (args.expectRecord) {
+      const wanted = args.expectRecord.trim();
+      const matched = Boolean(
+        currentRecordKey && (
+          currentRecordKey === wanted
+          || currentRecordKey.endsWith(`=${wanted}`)
+          || currentRecordKey.includes(wanted)
+        ),
+      );
+      if (!matched) {
+        return { ok: false, reason: 'precondition_failed', actualRecordKey: currentRecordKey };
+      }
+    }
+
+    if (args.expectText) {
+      const inp = el as HTMLInputElement;
+      const hay = [
+        el.getAttribute('aria-label') || '',
+        el.getAttribute('title') || '',
+        inp.value || '',
+        el.textContent || '',
+      ].join(' ').replace(/\s+/g, ' ');
+      if (!hay.includes(args.expectText)) {
+        return { ok: false, reason: 'precondition_failed', actualRecordKey: currentRecordKey };
+      }
+    }
+
+    if (args.checkActionable === false) {
+      return { ok: true, actualRecordKey: currentRecordKey };
+    }
+
     const rect = el.getBoundingClientRect();
     const style = window.getComputedStyle(el);
     const visible = rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
@@ -344,23 +543,46 @@ async function actionability(page: Page, selector: string): Promise<{ ok: boolea
     if (hit && hit !== el && !el.contains(hit) && !hit.contains(el)) {
       return { ok: false, reason: 'covered' };
     }
-    return { ok: true };
-  }, selector);
+    return { ok: true, actualRecordKey: currentRecordKey };
+  }, input);
 }
+
+const STALE_REASONS = new Set<StaleRefReason>(['stale_document', 'stale_node', 'stale_record']);
 
 export async function actOnPage(
   page: Page,
   sessionId: string | undefined,
   input: AgentActionInput,
 ): Promise<AgentActionResult> {
-  const normalizedRef = input.ref ? normalizeAgentRef(input.ref) : undefined;
-  const refMatch = normalizedRef ? getRefTarget(sessionKey(sessionId), normalizedRef) : null;
+  const parsedRef = input.ref ? parseAgentRef(input.ref) : undefined;
+  const normalizedRef = parsedRef?.ref;
+  const lookup = input.ref ? lookupRef(sessionKey(sessionId), input.ref, input.observationId) : null;
+
+  if (lookup?.status === 'retired') {
+    return {
+      action: input.action,
+      selector: '',
+      ref: normalizedRef,
+      observationId: lookup.observationId,
+      currentObservationId: lookup.currentObservationId,
+      success: false,
+      stale: true,
+      reason: 'stale_ref',
+      staleReason: 'retired_ref',
+      target: lookup.target,
+      message: `Ref "${input.ref}" from ${lookup.observationId} is stale (target retired in ${lookup.currentObservationId}). Run observe again.`,
+    };
+  }
+
+  const refMatch = lookup?.status === 'found' ? lookup : null;
   const selector = input.selector || refMatch?.target.selector;
   if (!selector) {
     return {
       action: input.action,
       selector: '',
       ref: normalizedRef,
+      ...(lookup && 'observationId' in lookup && lookup.observationId ? { observationId: lookup.observationId } : {}),
+      ...(lookup && 'currentObservationId' in lookup && lookup.currentObservationId ? { currentObservationId: lookup.currentObservationId } : {}),
       success: false,
       reason: input.ref ? 'unknown_ref' : 'missing_target',
       message: normalizedRef ? `Ref "${input.ref}" not found. Run observe again.` : 'Provide ref or selector.',
@@ -368,18 +590,38 @@ export async function actOnPage(
   }
 
   const hash = await getPageScreenHash(page).catch(() => undefined);
-  const stale = !!(refMatch && hash && hash !== refMatch.screenHash);
-  if (!input.force) {
-    const check = await actionability(page, selector);
+  const staleByHash = !!(refMatch && hash && hash !== refMatch.screenHash);
+  const needsCheck = !input.force || Boolean(input.expectRecord || input.expectText);
+  if (needsCheck) {
+    const check = await verifyTargetActionability(page, {
+      selector,
+      expectedDocToken: refMatch?.docToken,
+      expectedNodeToken: refMatch?.target.nodeToken,
+      expectedRecordKey: refMatch?.target.recordKey,
+      expectRecord: input.expectRecord,
+      expectText: input.expectText,
+      checkActionable: !input.force,
+    });
     if (!check.ok) {
+      const isIdentityStale = check.reason ? STALE_REASONS.has(check.reason as StaleRefReason) : false;
+      const isPrecondition = check.reason === 'precondition_failed';
+      const isStale = isIdentityStale || (staleByHash && check.reason === 'not_found') || staleByHash;
       return {
         action: input.action,
         selector,
         ref: normalizedRef,
+        ...(refMatch ? { observationId: refMatch.observationId, currentObservationId: refMatch.currentObservationId } : {}),
         success: false,
-        reason: stale ? 'stale_ref' : check.reason,
-        message: stale ? `Ref "${input.ref}" may be stale. Run observe again.` : `Target is not actionable: ${check.reason}`,
-        stale,
+        reason: isPrecondition ? 'precondition_failed' : (isIdentityStale || staleByHash) ? 'stale_ref' : check.reason,
+        ...(isIdentityStale ? { staleReason: check.reason as StaleRefReason } : (staleByHash && check.reason === 'not_found' ? { staleReason: 'not_found' as StaleRefReason } : {})),
+        message: isPrecondition
+          ? `Precondition failed for "${input.ref || selector}"${check.actualRecordKey ? ` (actual record: ${check.actualRecordKey})` : ''}.`
+          : isIdentityStale
+            ? `Ref "${input.ref}" is stale (${check.reason}). Run observe again.`
+            : staleByHash
+              ? `Ref "${input.ref}" may be stale. Run observe again.`
+              : `Target is not actionable: ${check.reason}`,
+        stale: isStale || isPrecondition,
         screenHash: hash,
         target: refMatch?.target,
       };
@@ -424,10 +666,11 @@ export async function actOnPage(
       action: input.action,
       selector,
       ref: normalizedRef,
+      ...(refMatch ? { observationId: refMatch.observationId, currentObservationId: refMatch.currentObservationId } : {}),
       success: false,
       reason: 'browser_error',
       message: errMsg(error),
-      stale,
+      stale: staleByHash,
       screenHash: hash,
       target: refMatch?.target,
     };
@@ -437,8 +680,9 @@ export async function actOnPage(
     action: input.action,
     selector,
     ref: normalizedRef,
+    ...(refMatch ? { observationId: refMatch.observationId, currentObservationId: refMatch.currentObservationId } : {}),
     success: true,
-    stale,
+    stale: staleByHash,
     screenHash: hash,
     target: refMatch?.target,
   };

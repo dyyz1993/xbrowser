@@ -58,8 +58,11 @@ export const actCommand = registerCommand({
   selectorParams: ['selector'],
   parameters: z.object({
     action: z.enum(['click', 'fill', 'type', 'press', 'select', 'check', 'hover']).default('click'),
-    ref: z.string().optional().describe('Session-scoped ref returned by observe, such as e1'),
+    ref: z.string().optional().describe('Session-scoped ref returned by observe, such as e1 or @obs-1:e1'),
+    observationId: z.string().optional().describe('Optional observation ID (e.g. obs-1) that produced ref'),
     selector: z.string().optional().describe('CSS selector fallback when no ref is available'),
+    expectRecord: z.string().optional().describe('Write precondition: target business record key/ID that must match'),
+    expectText: z.string().optional().describe('Write precondition: substring that must appear in the target label/text'),
     value: z.string().optional().describe('Value for fill/type/select'),
     key: z.string().optional().describe('Key for press'),
     force: z.boolean().optional().default(false).describe('Bypass actionability checks'),

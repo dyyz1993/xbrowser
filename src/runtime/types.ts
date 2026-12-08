@@ -21,6 +21,12 @@ export interface AgentTarget {
   checked?: boolean;
   /** 可编辑元素的当前值（截断 120 字符） */
   value?: string;
+  /** #558: 页面内 WeakMap 为该 DOM 节点分配的稳定标识（重排不变，删建变化） */
+  nodeToken?: string;
+  /** #558: 所属业务记录标识（data-draft-id/data-record-id/data-id 等，或列表行文本指纹） */
+  recordKey?: string;
+  /** #558: 观测时所在文档的实例标识（页面或 iframe 导航后变化） */
+  docToken?: string;
 }
 
 export interface AgentObservation {
@@ -28,6 +34,12 @@ export interface AgentObservation {
   title: string;
   /** 页面状态哈希；actOnPage 用它做 ref staleness（过期）检测 */
   screenHash: string;
+  /** #558: 单调递增的观测轮次标识（如 obs-1），跨步骤动作可据此绑定来源观察 */
+  observationId?: string;
+  /** #558: 观测时所在文档的实例标识 */
+  docToken?: string;
+  /** #558: 局部观察（--selector root）的根选择器；未指定表示整页观察 */
+  root?: string;
   /**
    * 页面（或 --selector 限定的范围）里一共采集到多少个目标；targets 只装了前 limit 个。
    * 没有这个字段时按 targets.length 算。
@@ -65,19 +77,35 @@ export type AgentActionType =
 export interface AgentActionInput {
   action: AgentActionType;
   ref?: string;
+  /** #558: 显式指定 ref 来自哪一轮观察（也可直接写成 @obs-1:e1） */
+  observationId?: string;
   selector?: string;
+  /** #558: 写入前提——要求目标所属业务记录（recordKey）匹配 */
+  expectRecord?: string;
+  /** #558: 写入前提——要求目标可见文本/名称包含该子串 */
+  expectText?: string;
   value?: string;
   key?: string;
   force?: boolean;
   timeout?: number;
 }
 
+export type StaleRefReason =
+  | 'stale_document'
+  | 'stale_node'
+  | 'stale_record'
+  | 'retired_ref'
+  | 'not_found';
+
 export interface AgentActionResult {
   action: AgentActionType;
   selector: string;
   ref?: string;
+  observationId?: string;
+  currentObservationId?: string;
   success: boolean;
   reason?: string;
+  staleReason?: StaleRefReason;
   message?: string;
   stale?: boolean;
   screenHash?: string;

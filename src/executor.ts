@@ -24,7 +24,7 @@ import { buildRestoreTips, buildSessionDiskMeta, SessionRestoreError } from './b
 import { findOrCreateBridgeSession } from './browser/bridge-session.js';
 import { ago } from './utils/time-ago.js';
 import { getTipsManager } from './tips/index.js';
-import { resolveRefParams } from './utils/resolve-selector.js';
+import { resolveRefParams, StaleRefError } from './utils/resolve-selector.js';
 import { normalizeKebabParams } from './utils/kebab-params.js';
 import { loadHooks } from './hooks/loader.js';
 import { classifyFailure } from './fail-codes.js';
@@ -419,10 +419,24 @@ export async function executeCommand(
   let refTips: Tip[] = [];
   if (session?.page && command.selectorParams && command.selectorParams.length > 0) {
     const cache = new Map<string, string>();
-    const resolved = await resolveRefParams(session.page, params, command.selectorParams, cache, session.id);
-    if (resolved.tips.length > 0) {
-      refTips = normalizeTips(resolved.tips);
-      params = resolved.params;
+    try {
+      const resolved = await resolveRefParams(session.page, params, command.selectorParams, cache, session.id);
+      if (resolved.tips.length > 0) {
+        refTips = normalizeTips(resolved.tips);
+        params = resolved.params;
+      }
+    } catch (err) {
+      if (err instanceof StaleRefError) {
+        return {
+          success: false,
+          data: err.details,
+          message: err.message,
+          duration: Date.now() - start,
+          error: { code: 'STALE_REF', level: 'RETRYABLE' },
+          tips: normalizeTips(['Re-run snapshot / observe to refresh element refs before retrying']),
+        };
+      }
+      throw err;
     }
   }
 

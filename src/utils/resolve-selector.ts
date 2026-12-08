@@ -1,5 +1,29 @@
 import type { Page } from '../browser-shim.js';
-import { getRefTarget, normalizeAgentRef } from '../runtime/ref-store.js';
+import { lookupRef, parseAgentRef } from '../runtime/ref-store.js';
+import { verifyTargetActionability } from '../runtime/agent-runtime.js';
+import type { AgentTarget, StaleRefReason } from '../runtime/types.js';
+
+export interface StaleRefDetails {
+  code: 'STALE_REF';
+  ref: string;
+  observationId?: string;
+  currentObservationId?: string;
+  staleReason: StaleRefReason;
+  selector?: string;
+  target?: AgentTarget;
+  message: string;
+}
+
+export class StaleRefError extends Error {
+  readonly code = 'STALE_REF' as const;
+  readonly details: StaleRefDetails;
+
+  constructor(details: StaleRefDetails) {
+    super(details.message);
+    this.name = 'StaleRefError';
+    this.details = details;
+  }
+}
 
 export interface RefMapping {
   ref: string;
@@ -212,7 +236,7 @@ export function formatRefMappings(mappings: RefMapping[]): string {
   return mappings.map(m => `  ref=${m.ref} => ${m.selector}  (${m.method})`).join('\n');
 }
 
-const REF_ONLY = /^@?(e\d+)$/;
+const REF_ONLY = /^@?(?:(obs-\d+):)?(e\d+)$/;
 
 const refCache = new Map<string, string>();
 
@@ -238,15 +262,49 @@ export async function resolveRefParams(
     const val = params[key];
     if (typeof val !== 'string' || !REF_ONLY.test(val)) continue;
 
-    const match = val.match(REF_ONLY);
-    if (!match) continue;
-    const ref = normalizeAgentRef(match[1]);
+    const parsed = parseAgentRef(val);
+    const ref = parsed.ref;
+    const qualifiedLabel = parsed.observationId ? `${parsed.observationId}:${ref}` : ref;
 
     if (sessionId) {
-      const runtimeTarget = getRefTarget(sessionId, ref);
-      if (runtimeTarget) {
-        tips.push(`ref=@${ref} (${key}) => ${runtimeTarget.target.selector}  (observe)`);
-        newParams[key] = runtimeTarget.target.selector;
+      const looked = lookupRef(sessionId, val);
+      if (looked.status === 'retired') {
+        throw new StaleRefError({
+          code: 'STALE_REF',
+          ref,
+          observationId: looked.observationId,
+          currentObservationId: looked.currentObservationId,
+          staleReason: 'retired_ref',
+          target: looked.target,
+          message: `Ref "${val}" from ${looked.observationId} is stale (retired in ${looked.currentObservationId}). Re-run snapshot / observe.`,
+        });
+      }
+      if (looked.status === 'found') {
+        const t = looked.target;
+        const hasIdentityGuard = Boolean(t.nodeToken || looked.docToken || t.recordKey);
+        if (hasIdentityGuard && typeof page.evaluate === 'function') {
+          const check = await verifyTargetActionability(page, {
+            selector: t.selector,
+            expectedDocToken: looked.docToken,
+            expectedNodeToken: t.nodeToken,
+            expectedRecordKey: t.recordKey,
+            checkActionable: false,
+          });
+          if (!check.ok && (check.reason === 'stale_document' || check.reason === 'stale_node' || check.reason === 'stale_record' || check.reason === 'not_found')) {
+            throw new StaleRefError({
+              code: 'STALE_REF',
+              ref,
+              observationId: looked.observationId,
+              currentObservationId: looked.currentObservationId,
+              staleReason: check.reason,
+              selector: t.selector,
+              target: t,
+              message: `Ref "${val}" is stale (${check.reason}). Re-run snapshot / observe before retrying.`,
+            });
+          }
+        }
+        tips.push(`ref=@${qualifiedLabel} (${key}) => ${t.selector}  (observe)`);
+        newParams[key] = t.selector;
         continue;
       }
     }
