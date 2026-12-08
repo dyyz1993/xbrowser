@@ -2,6 +2,25 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；由 `npm run lint:changelog` 约束（版本条目齐全、格式、去重、降序）。
 
+## [1.47.0] - 2026-12-09
+
+### Added
+
+- **桥任务组归属标注与按组收尾（扩展 `login-bridge` 1.5.9）**：新增 `xbrowser chrome-bridge tabs [--task|--group|--session <名>] [--group-id <id>]`，`tabs` / `exec --cmd tabs` 为任务组 tab 标出 `groupId` 与 `task`、为 `win-open --name` 弹窗标出 `task`，用户自己的 tab 不带这两个字段；`xbrowser chrome-bridge finish` 默认反转为只读列出活跃组（`dryRun: true`），`finish --task/--name/--session <名>` 只关指定组，`finish --all` 才全关；同步修复关闭单个 `🤖` 自动组时误清其他自动组 `taskTabs` 注册表的缺陷。（#565 / PR #615）
+- **MCP 全量桥路由与默认通道配置**：7 个旧浏览器工具（`browser_navigate` / `browser_act` / `browser_read` / `browser_snapshot` / `browser_screenshot` / `browser_network` / `browser_replay`）补齐 `bridge: boolean` 参数与三通道文档，与 14 个 Playwright 同名工具完全对齐；新增可选默认通道配置 `mcp.defaultChannel`（`managed` | `bridge`，默认保持 `managed`）与环境变量 `XBROWSER_MCP_CHANNEL`（单次 `bridge: true/false` 始终优先），同步放行 `src/cli/fast-path.ts` 与 `src/builtins/config.ts` 的配置白名单校验。（#566 / PR #616）
+- **人工接管写操作门禁与单轮交接 `handoffId`**：托管会话进入显式人工接管期间，来自 CLI / MCP / HTTP / 插件入口的自动化页面写操作在动作下发前统一返回可机读 `HUMAN_HANDOFF` 暂停结果（只读查询、Viewer 人工操作与其他独立会话不受影响），支持 `waitForHandoff` 排队等待；每轮交接分配独立 `handoffId`，Viewer 断开重连可读回当前 `handoffId`，第一轮的重复/迟到确认不能放行第二轮；`session:list` 与总览 API 暴露 `controller`（`human` | `agent`）与 `handoffId`。（#554 / PR #620）
+
+### Changed
+
+- **普通输入框默认走快速可信键流**：对普通 `<input>` / `<textarea>` 默认不再逐字做拟人停顿，受控编辑器回弹仍自动升级完整键流保活。（#583 / PR #613）
+- **CLI 零重量依赖快路径扩面**：热态 `eval`、`screenshot`、`select`、`check`、`uncheck`、`hover`、`dblclick`、`press`、`type` 同样走 `fast-path.ts` 直发 daemon，未知旗标与特殊模式自动回退完整路由。（#582 / PR #614）
+
+### Fixed
+
+- **旧格式回放 `replay:resume` 按 `session` 路由**：不再写死查找/删除 `'default'`，显式指定会话只唤醒该会话（省略沿用 `'default'`），并返回可区分的 `NO_PAUSED_REPLAY` / `ALREADY_RESUMED` 失败码且不影响其他暂停回放。（#557 / PR #617）
+- **CDP 会话恢复按原目标与上下文精确绑定，区分断连/关页/重启**：磁盘元数据持久化 `targetId` / `contextId` / `browserInstanceId`，`createSessionImpl` 与 `setActivePage` 保证 `session.context` 与 `session.page` 一致；同站双草稿或跨 context 同 URL 不再选错标签页；暂时断连（`CDP_ENDPOINT_UNREACHABLE`）保留磁盘绑定，`BROWSER_RESTARTED` / `TARGET_CLOSED` / `TARGET_AMBIGUOUS` 返回结构化候选列表并透传至命令、命令链与插件入口，绝不静默新建会话或误写其他标签页。（#556 / PR #618）
+- **过期元素引用识别与防误操作**：每次观察分配单调 `observationId`（支持 `@obs-N:eM` 与便捷短引用 `@eN`），页面内记录文档戳、DOM 节点 `WeakMap` 戳与业务记录锚点（`data-draft-id` / `data-record-id` / `data-id` 等），列表重排不静默改绑旧 ref、删除元素退役旧 ref、局部观察保留范围外引用；在 `actOnPage` 与 CLI/MCP `resolveRefParams` 下发前校验身份与 `expectRecord`/`expectText` 前提，拦截过期引用（`stale_ref` / `STALE_REF`）。（#558 / PR #619）
+
 ## [1.46.1] - 2026-12-08
 
 ### Changed
