@@ -19,6 +19,7 @@ import {
   handleOverview,
   handleConsoleServe,
   handleCloud,
+  handleUsage,
 } from '../cli/index.js';
 import { handleRemote, handleServe, startMcpServer } from './services.js';
 import { handleCommandHelp } from './help-routing.js';
@@ -129,6 +130,9 @@ export async function dispatchSubcommand(request: SubcommandRequest): Promise<bo
       return true;
     case 'cloud':
       await handleCloud(cmdArgs, options, mode);
+      return true;
+    case 'usage':
+      handleUsage(cmdArgs, options, mode);
       return true;
     default:
       return false;

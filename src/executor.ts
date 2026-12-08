@@ -28,6 +28,7 @@ import { normalizeKebabParams } from './utils/kebab-params.js';
 import { loadHooks } from './hooks/loader.js';
 import { classifyFailure } from './fail-codes.js';
 import { recordMistake } from './lib/mistake-ledger.js';
+import { recordUsage, type UsageChannel } from './usage/usage.js';
 import { takeTrustedClickNotes } from './cdp-interceptor/trusted-click.js';
 import {
   errorResult,
@@ -108,6 +109,19 @@ function loginSyncWarning(session: ManagedSession | undefined): Tip | undefined 
   );
 }
 
+/**
+ * Which channel a recording execution ran on (#570). The daemon worker labels
+ * itself `daemon` unless a routing flag says otherwise: the caller's choice
+ * (--bridge/--cloud/--cdp) travels into the worker's extraOpts.
+ */
+function usageChannel(extraOpts?: { bridge?: boolean; cloud?: boolean; cdpEndpoint?: string }): UsageChannel {
+  if (extraOpts?.bridge) return 'bridge';
+  if (extraOpts?.cloud) return 'cloud';
+  if (extraOpts?.cdpEndpoint) return 'cdp';
+  if (process.env.XBROWSER_DAEMON_WORKER) return 'daemon';
+  return 'local';
+}
+
 export async function executeCommand(
   commandName: string,
   params: Record<string, unknown>,
@@ -141,6 +155,9 @@ export async function executeCommand(
       hint = ` Plugin "${commandName}" may need to be installed. Try: xbrowser plugin install @xbrowser/${commandName}`;
     }
     const message = `Unknown command: ${commandName}.${hint} Available: ${available.join(', ')}`;
+    // #570: 模型第一次敲的命令名是工具面该兼容什么的直接证据——归档只收执行了的命令，
+    // 敲错的这里不记就永远看不见。
+    recordUsage({ kind: 'unknown-command', command: commandName, paramKeys: Object.keys(params) });
     recordMistake({
       category: classifyFailure(message).code,
       command: commandName,
@@ -194,6 +211,14 @@ export async function executeCommand(
     params = normalizeKebabParams(command.parameters, params);
     const result = command.parameters.safeParse(params);
     if (!result.success) {
+      // #570: 写错的参数键（缺必填 / 类型不对）单独记——归档不收没执行的命令
+      recordUsage({
+        kind: 'bad-params',
+        command: commandName,
+        paramKeys: Object.keys(params),
+        errorClass: 'bad-params',
+        channel: usageChannel(extraOpts),
+      });
       return errorResult(
         `Invalid parameters: ${result.error.errors
           .map((e) => `${e.path.join('.')}: ${e.message}`)
@@ -217,7 +242,11 @@ export async function executeCommand(
       : extraOpts?.headed
         ? await forwardExec(commandName, params, sessionName, extraOpts?.cdpEndpoint, fwdTimeout, extraOpts?.bridge, true)
         : await forwardExec(commandName, params, sessionName, extraOpts?.cdpEndpoint, fwdTimeout, extraOpts?.bridge);
-    if (result) return result;
+    if (result) {
+      // #570: 记账归执行的那个进程——这里转发成功了就不再记，daemon worker 那边记
+      // （否则一次调用两条）。转发不可达落回本地执行时，走下方本地路径记账。
+      return result;
+    }
     // forwardExec returned null/undefined (e.g. daemon unreachable) — fall through to local execution
   }
 
@@ -460,6 +489,16 @@ export async function executeCommand(
         duration: duration,
         timestamp: start,
       });
+      // #570: 执行完的这次调用记一行（只记命令名和参数键，不记值）
+      recordUsage({
+        kind: 'command',
+        command: commandName,
+        paramKeys: Object.keys(params),
+        success: isSuccess,
+        errorClass: isSuccess ? 'ok' : classifyFailure(raw.message).code,
+        durationMs: duration,
+        channel: usageChannel(extraOpts),
+      });
       if (isSuccess) {
         return { ...ok(raw.data, merged.length > 0 ? merged : raw.tips), duration, ...(hookOutputs ? { hookOutputs } : {}) };
       }
@@ -479,6 +518,15 @@ export async function executeCommand(
       duration: duration,
       timestamp: start,
     });
+    recordUsage({
+      kind: 'command',
+      command: commandName,
+      paramKeys: Object.keys(params),
+      success: true,
+      errorClass: 'ok',
+      durationMs: duration,
+      channel: usageChannel(extraOpts),
+    });
     return { ...ok(raw, resultTips), duration, ...(hookOutputs ? { hookOutputs } : {}) };
   } catch (err) {
     const end = Date.now();
@@ -489,6 +537,16 @@ export async function executeCommand(
       command: commandName,
       message: errorMessage,
       context: { sessionName, params },
+    });
+    // #570: 抛异常的这次调用也记（成功路径之外唯一的漏斗口）
+    recordUsage({
+      kind: 'command',
+      command: commandName,
+      paramKeys: Object.keys(params),
+      success: false,
+      errorClass: classifyFailure(errorMessage).code,
+      durationMs: duration,
+      channel: usageChannel(extraOpts),
     });
     // a failed command does not carry conversion notes — and must not leave them for the next one
     takeTrustedClickNotes(ctx.page ?? session?.page);
