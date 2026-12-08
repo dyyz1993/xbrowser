@@ -677,7 +677,7 @@ function sendMsg(obj){
   }
 }
 
-$('handoff-done').addEventListener('click',()=>sendMsg({type:'solved'}));
+$('handoff-done').addEventListener('click',()=>{const hid=workspace&&workspace.getHandoffId?workspace.getHandoffId():'';sendMsg(hid?{type:'solved',handoffId:hid}:{type:'solved'});});
 
 function parseFocusHash(){
   var h=location.hash;

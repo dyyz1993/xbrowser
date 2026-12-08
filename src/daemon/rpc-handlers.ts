@@ -44,6 +44,8 @@ import { resolveCDPEndpoint } from '../utils/cdp.js';
 import { getPluginStorage } from '../executor.js';
 import { attachDetectAntiBot } from '../context.js';
 import { HumanInteractionManager } from '../human-interaction.js';
+import { assertNoHandoffGate, getActiveHandoffGate } from '../human-handoff-gate.js';
+import { clearRefs } from '../runtime/ref-store.js';
 import { SessionActivityTracker, extractNeedsHumanReason } from './session-activity.js';
 import { sanitizeSessionName, saveLoginSessionByName, restoreLoginSessionByName } from '../browser/session-persistence.js';
 import {
@@ -368,6 +370,24 @@ export function createRPCHandler(): RPCHandler & {
       return { success: false, data: loginGuard.data ?? null, message: loginGuard.message };
     }
 
+    // #554: 人工接管期间拦住其他插件对同一托管会话的页面写操作
+    if (needsBrowser) {
+      const gate = await assertNoHandoffGate(sessionName);
+      if (gate.blocked) {
+        return {
+          success: false,
+          data: { ...gate, owner: 'human' },
+          message: `Session "${sessionName}" is in a human handoff (${gate.handoffId}): ${gate.reason}. Plugin "${pluginName}.${subCommand}" is paused until the user continues.`,
+          duration: 0,
+          error: { code: 'HUMAN_HANDOFF', level: 'RETRYABLE' },
+          tips: normalizeTips([
+            `会话 "${sessionName}" 当前由人工接管中（${gate.handoffId}），插件操作已暂停`,
+            ...(gate.viewerUrl ? [`Viewer: ${gate.viewerUrl}`] : []),
+          ]),
+        };
+      }
+    }
+
     // Execute plugin handler
     const finishActivity = activity.beginCommand(sessionName, `${pluginName}.${subCommand}`);
     let finishedNeedsHuman: string | undefined;
@@ -531,26 +551,37 @@ export function createRPCHandler(): RPCHandler & {
   }
 
   function handleSessionList() {
-    return getAllSessions().map((s) => ({
-      id: s.id,
-      name: s.name,
-      url: s.page?.url() ?? null,
-      createdAt: s.createdAt,
-      // --session 统一路由：bridge 通道会话标注 kind/taskName
-      ...(s.bridge ? { kind: 'bridge' as const, taskName: s.bridge.taskName } : {}),
-      mode: s.bridge ? 'bridge' : s.isCDP ? 'cdp' : s.appBundle ? 'hidden' : s.cloud ? 'cloud' : 'headless',
-      ...(s.appBundle ? { appBundle: s.appBundle, pid: s.browserPid } : {}),
-      // --cloud: which 极云浏览器 session this is (what `xbrowser cloud release` takes)
-      ...(s.cloud ? {
-        cloud: {
-          id: s.cloud.id,
-          machinePort: s.cloud.machinePort,
-          manager: s.cloud.manager,
-          // what became of the logins named in `cloud.login` (counts and reasons)
-          ...(s.cloudLogins && s.cloudLogins.length > 0 ? { logins: s.cloudLogins } : {}),
-        },
-      } : {}),
-    }));
+    return getAllSessions().map((s) => {
+      const handoffGate = getActiveHandoffGate(s.name);
+      return {
+        id: s.id,
+        name: s.name,
+        url: s.page?.url() ?? null,
+        createdAt: s.createdAt,
+        controller: handoffGate ? ('human' as const) : ('agent' as const),
+        ...(handoffGate ? {
+          handoff: {
+            handoffId: handoffGate.handoffId,
+            reason: handoffGate.reason,
+            startedAt: handoffGate.startedAt,
+          },
+        } : {}),
+        // --session 统一路由：bridge 通道会话标注 kind/taskName
+        ...(s.bridge ? { kind: 'bridge' as const, taskName: s.bridge.taskName } : {}),
+        mode: s.bridge ? 'bridge' : s.isCDP ? 'cdp' : s.appBundle ? 'hidden' : s.cloud ? 'cloud' : 'headless',
+        ...(s.appBundle ? { appBundle: s.appBundle, pid: s.browserPid } : {}),
+        // --cloud: which 极云浏览器 session this is (what `xbrowser cloud release` takes)
+        ...(s.cloud ? {
+          cloud: {
+            id: s.cloud.id,
+            machinePort: s.cloud.machinePort,
+            manager: s.cloud.manager,
+            // what became of the logins named in `cloud.login` (counts and reasons)
+            ...(s.cloudLogins && s.cloudLogins.length > 0 ? { logins: s.cloudLogins } : {}),
+          },
+        } : {}),
+      };
+    });
   }
 
   async function handleExec(params: Record<string, unknown>) {
@@ -680,6 +711,16 @@ export function createRPCHandler(): RPCHandler & {
             const activeSession = findSession(name) ?? session;
             const manager = new HumanInteractionManager(previewWS, activeSession.page, name);
             const result = await manager.waitForHuman({ autoDetect: false, reason: 'Manual handoff' });
+            // #554: 恢复后重读当前活跃会话/标签，并清除接管前的过期元素引用
+            const latestSession = findSession(name) ?? activeSession;
+            clearRefs(latestSession.id);
+            if (result.solved && result.pageGone) {
+              // 检查用户是否在 Viewer 里切到了另一个活标签（setActivePage 已更新 latestSession.page）
+              const switchedAlive = latestSession.page !== activeSession.page && await latestSession.page.evaluate(() => true).then(() => true, () => false);
+              if (!switchedAlive) {
+                throw new Error('Original page was closed during human handoff; choose a target tab or end the task.');
+              }
+            }
             return result.solved;
           },
         });

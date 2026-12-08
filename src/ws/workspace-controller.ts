@@ -2,6 +2,7 @@ import type { Page, BrowserContext } from '../browser-shim.js';
 import { randomUUID } from 'node:crypto';
 import type { WSMessage } from '../websocket-server.js';
 import type { SessionManager } from './session-manager.js';
+import { getActiveHandoffGate } from '../human-handoff-gate.js';
 
 // ---------------------------------------------------------------------------
 // Viewer browser-workspace message contract (Codex-style browser panel)
@@ -63,6 +64,12 @@ export interface WorkspaceStateMessage {
    * viewers pick up the waiting state. Absent when no wait is in flight.
    */
   handoffWaiting?: boolean;
+  /** #554: 当前交接的唯一标识，Viewer 断开重连时据此拿到本轮 handoffId，点「继续」只放行本轮 */
+  handoffId?: string;
+  /** #554: 当前交接原因 */
+  handoffReason?: string;
+  /** #554: 当前控制方（human | agent），供受控会话状态查询解释 */
+  controller?: 'human' | 'agent';
 }
 
 /** Outbound workspace error message (also part of WSMessage union). */
@@ -539,7 +546,15 @@ export class WorkspaceController {
   async buildState(resolved: ResolvedSession): Promise<WorkspaceStateMessage> {
     const { sessionId, handle } = resolved;
     const context = handle.context;
-    const handoffWaiting = this.handoffProbe?.(sessionId) === true ? { handoffWaiting: true } : {};
+    const activeGate = getActiveHandoffGate(sessionId);
+    const waiting = this.handoffProbe?.(sessionId) === true || Boolean(activeGate);
+    const handoffWaiting = waiting
+      ? {
+          handoffWaiting: true as const,
+          controller: 'human' as const,
+          ...(activeGate ? { handoffId: activeGate.handoffId, handoffReason: activeGate.reason } : {}),
+        }
+      : {};
 
     if (!handle.managed || !context) {
       const page = handle.page;

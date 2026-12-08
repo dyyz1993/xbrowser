@@ -203,10 +203,11 @@ describe('HumanInteractionManager', () => {
 
       expect(result.solved).toBe(true);
       expect(result.method).toBe('auto-detected');
-      expect(wsServer.broadcastToSession).toHaveBeenCalledWith('my-sess', {
+      expect(wsServer.broadcastToSession).toHaveBeenCalledWith('my-sess', expect.objectContaining({
         type: 'resolved',
         sessionId: 'my-sess',
-      });
+        handoffId: expect.any(String),
+      }));
     });
 
     it('should broadcast captcha-detected only to the waiting session', async () => {
@@ -247,10 +248,11 @@ describe('HumanInteractionManager', () => {
       const result = await promise;
 
       expect(result.solved).toBe(true);
-      expect(wsServer.broadcastToSession).toHaveBeenCalledWith('default', {
+      expect(wsServer.broadcastToSession).toHaveBeenCalledWith('default', expect.objectContaining({
         type: 'resolved',
         sessionId: 'default',
-      });
+        handoffId: expect.any(String),
+      }));
       expect(wsServer.broadcast).not.toHaveBeenCalled();
     });
 
@@ -410,10 +412,11 @@ describe('HumanInteractionManager', () => {
 
       expect(wsServer.listenerCount('human-solved')).toBe(0);
       expect(isHumanWaitActive(wsServer, 'default')).toBe(false);
-      expect(wsServer.broadcastToSession).toHaveBeenCalledWith('default', {
+      expect(wsServer.broadcastToSession).toHaveBeenCalledWith('default', expect.objectContaining({
         type: 'handoff-timeout',
         sessionId: 'default',
-      });
+        handoffId: expect.any(String),
+      }));
     });
 
     it('should release the wait slot if detection fails', async () => {

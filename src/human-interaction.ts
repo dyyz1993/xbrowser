@@ -4,6 +4,13 @@ import type { WSServer } from './websocket-server.js';
 import { CaptchaDetector } from './captcha-detector.js';
 import { WebhookNotifier, type WebhookPayload } from './webhook.js';
 import { getCaptchaConfig } from './config.js';
+import {
+  beginHandoffGate,
+  endHandoffGate,
+  getActiveHandoffGate,
+  setHandoffViewerUrlResolver,
+  type ActiveHandoffGate,
+} from './human-handoff-gate.js';
 
 /**
  * Options for the wait-for-human interaction flow.
@@ -21,19 +28,27 @@ export interface WaitForHumanOptions {
 export interface WaitForHumanResult {
   solved: boolean;
   method: 'preview' | 'auto-detected' | 'timeout' | 'manual';
+  /** #554: 这一轮交接的唯一标识；恢复方拿它确认放行的是同一轮交接 */
+  handoffId?: string;
+  /** #554: 恢复瞬间重新读到的页面 URL（用户可能在 Viewer 里切了标签） */
+  pageUrl?: string;
+  /** #554: 恢复时原页面已不可用（被关闭等）——调用方应提示选择目标或结束任务 */
+  pageGone?: boolean;
 }
 
 /**
  * Payload emitted by `WSServer` on inbound `{"type":"solved"}` messages.
  *
  * Shape (confirmed in websocket-server.ts):
- * `emit('human-solved', { sessionId: string | null, clientId: string })`
+ * `emit('human-solved', { sessionId: string | null, clientId: string, handoffId?: string })`
  * where `sessionId` is the solving client's bound session (`null` when the
- * client never bound to a session).
+ * client never bound to a session) and `handoffId` optionally names the
+ * handoff the viewer believes it is confirming (#554).
  */
 export interface HumanSolvedEvent {
   sessionId: string | null;
   clientId: string;
+  handoffId?: string;
 }
 
 /** Session name used when none is provided. */
@@ -69,6 +84,13 @@ function releaseWaitSlot(server: WSServer, sessionName: string): void {
  */
 export function isHumanWaitActive(server: WSServer, sessionName: string): boolean {
   return activeWaitsByServer.get(server)?.get(sessionName) === 'waiting';
+}
+
+export type ActiveHandoff = ActiveHandoffGate;
+
+/** #554: 当前会话上正在进行的交接（含唯一 handoffId），供状态查询与 viewer 重连读取；没有则 undefined。 */
+export function getActiveHandoff(sessionName: string): ActiveHandoffGate | undefined {
+  return getActiveHandoffGate(sessionName);
 }
 
 /**
@@ -109,6 +131,20 @@ export class HumanInteractionManager {
 
   private buildPreviewUrl(): string {
     return `http://localhost:${this.wsServer.getPort()}/preview/${encodeURIComponent(this.sessionName)}`;
+  }
+
+  private async readPageState(): Promise<{ url: string; gone: boolean }> {
+    try {
+      const url = this.page.url();
+      // 恢复前重新读一次页面：用户可能在 Viewer 里切了标签 / 改了字段；原页面已关闭时如实报告
+      await Promise.race([
+        this.page.evaluate(() => true),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('page probe timeout')), 2000)),
+      ]);
+      return { url, gone: false };
+    } catch {
+      return { url: '', gone: true };
+    }
   }
 
   private async sendWebhook(
@@ -184,6 +220,15 @@ export class HumanInteractionManager {
       }
     };
 
+    // #554: 这一轮交接的唯一标识。门禁在等待期间拦住其他客户端对同一会话的页面写操作。
+    const handoffId = beginHandoffGate({ session: this.sessionName, reason });
+    setHandoffViewerUrlResolver((session) => `http://localhost:${this.wsServer.getPort()}/preview/${encodeURIComponent(session)}`);
+    const releaseHandoff = (): void => {
+      if (getActiveHandoffGate(this.sessionName)?.handoffId === handoffId) {
+        endHandoffGate(handoffId);
+      }
+    };
+
     try {
       const captcha = await CaptchaDetector.detect(this.page);
       const captchaInfo = captcha.detected ? captcha : undefined;
@@ -216,6 +261,7 @@ export class HumanInteractionManager {
           if (timeoutTimer) clearTimeout(timeoutTimer);
           this.wsServer.removeListener('human-solved', onHumanSolved);
           releaseSlot();
+          releaseHandoff();
         };
 
         if (autoDetect && captchaInfo) {
@@ -225,14 +271,17 @@ export class HumanInteractionManager {
               const solved = await CaptchaDetector.isSolved(this.page, captchaInfo.selector);
               if (solved && !resolved) {
                 resolved = true;
+                const pageState = await this.readPageState();
                 cleanup();
                 this.wsServer.broadcastToSession(this.sessionName, {
                   type: 'resolved',
                   sessionId: this.sessionName,
+                  handoffId,
+                  pageUrl: pageState.url,
                 });
                 console.log('\u2705 CAPTCHA auto-detected as solved!');
                 this.sendWebhook('captcha-resolved', { reason: 'auto-detected' });
-                resolve({ solved: true, method: 'auto-detected' });
+                resolve({ solved: true, method: 'auto-detected', handoffId, pageUrl: pageState.url });
               }
             } catch {
               // ignore detection errors
@@ -240,21 +289,33 @@ export class HumanInteractionManager {
           }, detectInterval);
         }
 
-        const onHumanSolved = (payload: HumanSolvedEvent) => {
+        const onHumanSolved = (payload: HumanSolvedEvent | undefined) => {
           // Session-scoped completion: only a viewer bound to this session
           // may solve this wait. Signals from other sessions (or from
           // unbound clients, sessionId === null) are ignored.
           if (!payload || payload.sessionId !== this.sessionName) return;
+          // #554: 带了 handoffId 的确认必须对得上这一轮——第一轮的重复 / 迟到确认不能放行第二轮
+          if (payload.handoffId && payload.handoffId !== handoffId) return;
           if (!resolved) {
             resolved = true;
-            cleanup();
-            this.wsServer.broadcastToSession(this.sessionName, {
-              type: 'resolved',
-              sessionId: this.sessionName,
+            void this.readPageState().then((pageState) => {
+              cleanup();
+              this.wsServer.broadcastToSession(this.sessionName, {
+                type: 'resolved',
+                sessionId: this.sessionName,
+                handoffId,
+                pageUrl: pageState.url,
+              });
+              console.log('\u2705 CAPTCHA solved via preview!');
+              this.sendWebhook('captcha-resolved', { reason: 'preview' });
+              resolve({
+                solved: true,
+                method: 'preview',
+                handoffId,
+                pageUrl: pageState.url,
+                ...(pageState.gone ? { pageGone: true } : {}),
+              });
             });
-            console.log('\u2705 CAPTCHA solved via preview!');
-            this.sendWebhook('captcha-resolved', { reason: 'preview' });
-            resolve({ solved: true, method: 'preview' });
           }
         };
         this.wsServer.on('human-solved', onHumanSolved);
@@ -267,10 +328,11 @@ export class HumanInteractionManager {
               this.wsServer.broadcastToSession(this.sessionName, {
                 type: 'handoff-timeout',
                 sessionId: this.sessionName,
+                handoffId,
               });
               console.log('\u23F0 Timeout - skipping');
               this.sendWebhook('captcha-resolved', { reason: 'timeout' });
-              resolve({ solved: false, method: 'timeout' });
+              resolve({ solved: false, method: 'timeout', handoffId });
             }
           }, timeout * 1000);
         }
@@ -279,6 +341,7 @@ export class HumanInteractionManager {
         this.wsServer.broadcastToSession(this.sessionName, {
           type: 'captcha-detected',
           sessionId: this.sessionName,
+          handoffId,
           url: this.page.url(),
           reason: waitReason,
           timeout,
@@ -288,6 +351,7 @@ export class HumanInteractionManager {
       });
     } catch (err) {
       releaseSlot();
+      releaseHandoff();
       throw err;
     }
   }

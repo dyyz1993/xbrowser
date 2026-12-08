@@ -22,6 +22,7 @@ import {
 } from './browser.js';
 import { buildRestoreTips, buildSessionDiskMeta, SessionRestoreError } from './browser/restore-types.js';
 import { findOrCreateBridgeSession } from './browser/bridge-session.js';
+import { assertNoHandoffGate, isPageWriteCommand } from './human-handoff-gate.js';
 import { ago } from './utils/time-ago.js';
 import { getTipsManager } from './tips/index.js';
 import { resolveRefParams, StaleRefError } from './utils/resolve-selector.js';
@@ -124,11 +125,38 @@ function usageChannel(extraOpts?: { bridge?: boolean; cloud?: boolean; cdpEndpoi
   return 'local';
 }
 
+/**
+ * 人工接管写操作门禁：托管会话处于显式人工接管时，页面写命令得到可机读的暂停结果，
+ * 动作不下发。检查点放在动作实际下发之前——已排队但尚未下发的动作也在这里被拦住（#554）。
+ */
+async function handoffGateFor(
+  commandName: string,
+  sessionName: string,
+  extraOpts?: { waitForHandoff?: boolean },
+): Promise<ExecutionResult | undefined> {
+  if (!isPageWriteCommand(commandName)) return undefined;
+  const gate = await assertNoHandoffGate(sessionName, { waitForRelease: extraOpts?.waitForHandoff === true });
+  if (!gate.blocked) return undefined;
+  return {
+    success: false,
+    data: { ...gate, owner: 'human' },
+    message: `Session "${sessionName}" is in a human handoff (${gate.handoffId}): ${gate.reason}. Automated page writes are paused until the user continues in the Viewer.`,
+    duration: 0,
+    error: { code: 'HUMAN_HANDOFF', level: 'RETRYABLE' },
+    tips: normalizeTips([
+      `页面写操作已暂停：用户正在 Viewer 里接管会话 "${sessionName}"（${gate.handoffId}）`,
+      gate.viewerUrl
+        ? `等待用户点「继续」：${gate.viewerUrl}；恢复后重新执行本命令`
+        : '等待用户在 Viewer 里点「继续」后重新执行本命令',
+    ]),
+  };
+}
+
 export async function executeCommand(
   commandName: string,
   params: Record<string, unknown>,
   sessionName: string = 'default',
-  extraOpts?: { cdpEndpoint?: string; skipCleanup?: boolean; timeout?: number; _recoveryAttempted?: boolean; bridge?: boolean; headed?: boolean; cloud?: boolean }
+  extraOpts?: { cdpEndpoint?: string; skipCleanup?: boolean; timeout?: number; _recoveryAttempted?: boolean; bridge?: boolean; headed?: boolean; cloud?: boolean; waitForHandoff?: boolean }
 ): Promise<ExecutionResult> {
   const guardResult = await guardCheck(commandName);
   if (guardResult?.blocked) {
@@ -411,6 +439,22 @@ export async function executeCommand(
     });
   }
 
+  // #554: 下发前检查点——放在 tipsManager / ref 解析 / handler 之前，人工接管期间绝不触碰页面
+  const preHandoffBlocked = await handoffGateFor(commandName, sessionName, extraOpts);
+  if (preHandoffBlocked) {
+    return preHandoffBlocked;
+  }
+  if (extraOpts?.waitForHandoff && session) {
+    // 排队等待交接结束后，重新同步当前活跃 page（用户可能在 Viewer 中切了标签）
+    const { findSession } = await import('./browser.js');
+    const latest = findSession(sessionName);
+    if (latest?.page) {
+      session = latest;
+      ctx.page = latest.page as BrowserCommandContext['page'];
+      ctx.browserContext = latest.context as BrowserCommandContext['browserContext'];
+    }
+  }
+
   const tipsManager = getTipsManager();
   if (session?.page) {
     await tipsManager.beforeCommand(session.page, commandName, params);
@@ -438,6 +482,12 @@ export async function executeCommand(
       }
       throw err;
     }
+  }
+
+  // 二次复检：若命令在 tipsManager / ref 解析排队期间恰好进入人工接管，仍在下发前拦截
+  const handoffBlocked = await handoffGateFor(commandName, sessionName, extraOpts);
+  if (handoffBlocked) {
+    return handoffBlocked;
   }
 
   try {

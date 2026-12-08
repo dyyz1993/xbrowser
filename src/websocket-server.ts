@@ -30,9 +30,9 @@ export type WSMessage =
   | { type: 'screenshot'; data: ScreencastMessage }
   | { type: 'command'; data: CommandMessage }
   | { type: 'status'; data: StatusMessage }
-  | { type: 'captcha-detected'; sessionId: string; url: string; reason: string; timeout: number }
-  | { type: 'resolved'; sessionId: string }
-  | { type: 'handoff-timeout'; sessionId: string }
+  | { type: 'captcha-detected'; sessionId: string; url: string; reason: string; timeout: number; handoffId?: string }
+  | { type: 'resolved'; sessionId: string; handoffId?: string; pageUrl?: string }
+  | { type: 'handoff-timeout'; sessionId: string; handoffId?: string }
   | { type: 'navigation'; url: string; title: string }
   | { type: 'input_focused'; selector: string; value: string; tag: string; placeholder?: string }
   | { type: 'input_blur'; selector: string }
@@ -63,7 +63,7 @@ export type WSInboundMessage =
   | { type: 'type'; text: string }
   | { type: 'keypress'; key: string }
   | { type: 'scroll'; deltaX: number; deltaY: number }
-  | { type: 'solved' }
+  | { type: 'solved'; handoffId?: string }
   | { type: 'reconnect' }
   | { type: 'health_ping'; ts: number }
   | {
@@ -524,9 +524,11 @@ export class WSServer extends EventEmitter {
     const ox = crop ? crop.box.x : 0;
     const oy = crop ? crop.box.y : 0;
 
-    // 'solved' is special — emits on WSServer itself
+    // 'solved' is special — emits on WSServer itself. `handoffId` (when the viewer sends it)
+    // names the handoff being confirmed, so a late/duplicate confirmation of an earlier
+    // handoff can never release a later one (#554).
     if (msg.type === 'solved') {
-      this.emit('human-solved', { sessionId: sessionId ?? null, clientId });
+      this.emit('human-solved', { sessionId: sessionId ?? null, clientId, ...(msg.handoffId ? { handoffId: msg.handoffId } : {}) });
       return;
     }
 
