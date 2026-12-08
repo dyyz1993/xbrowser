@@ -11,6 +11,8 @@
  *   Windows 上把 stdout / stderr 的管道设成阻塞，macOS 上实测修复前只剩 65536 字节。
  *   #571 起超过 8000 字符的返回默认截断、全文落盘，所以「退出时不丢输出」这两条都带 --full 跑；
  *   默认截断的行为在同文件末尾单独断言。
+ * - #597 失败的命令在 --json / --yaml 模式下退出码也是 1。修复前只有文本模式是 1，信封里写着
+ *   success: false、退出码却是 0。
  *
  * 运行前置：npm run build（dist 必须新）+ 本机可寻 Chrome，或 XBROWSER_CLOUD=1（浏览器在极云浏览器上；
  * 夹具页经 XBROWSER_TEST_HOST 指向本机的局域网地址，见 helpers/fixture-server.ts）。
@@ -74,7 +76,7 @@ beforeAll(async () => {
   // 一张够高的页面：12000 px，最大的那一档滚动也到不了底
   server = createServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    res.end(`<!doctype html><html><body style="margin:0">
+    res.end(`<!doctype html><html><head><title>cli-integrity</title></head><body style="margin:0">
 <h1>cli-integrity</h1>
 <button id="save">Save</button>
 <input id="name">
@@ -247,5 +249,35 @@ describe('#571 a big return is capped by default; --full returns everything', ()
     expect((r.out.match(/ab/g) ?? []).length).toBeLessThan(40000);
     // 退出码和最后一步的失败原因都还在
     expect(r.out + r.err).toContain('definitelyNotDefined');
+  }, 120_000);
+});
+
+// 修复前：失败的命令在文本模式下退出码是 1，加上 --json / --yaml 之后是 0，信封里却写着 success: false
+describe('#597 a failed command exits 1 in --json / --yaml mode too', () => {
+  const sess = ['--session', SESSION];
+
+  maybeIt('--json: exit 1, and the envelope still says why', async () => {
+    expect((await runCli([...sess, 'goto', pageUrl])).code).toBe(0);
+    const r = await runCli([...sess, 'click', '#not-there', '--json']);
+    expect(r.code).toBe(1);
+    expect(JSON.parse(r.out)).toMatchObject({
+      success: false,
+      command: 'click',
+      error: expect.stringContaining('Element not found'),
+    });
+  }, 120_000);
+
+  maybeIt('--yaml: exit 1', async () => {
+    const r = await runCli([...sess, 'click', '#not-there', '--yaml']);
+    expect(r.code).toBe(1);
+    expect(plain(r.out)).toContain('success: false');
+  }, 120_000);
+
+  maybeIt('a successful command still exits 0, with or without --json', async () => {
+    const json = await runCli([...sess, 'title', '--json']);
+    expect(json.code).toBe(0);
+    expect(JSON.parse(json.out).success).toBe(true);
+    const text = await runCli([...sess, 'title']);
+    expect(text.code).toBe(0);
   }, 120_000);
 });

@@ -155,10 +155,10 @@ describe('#580 snapshot says when it leaves targets out', () => {
 
   // 修复前 --selector 被忽略：给出的是整个页面、success: true
   maybeIt('a --selector that is not on the page fails the command instead of falling back to the whole page', async () => {
-    const { e } = await snapshot(['--selector', '#nope']);
+    const { r, e } = await snapshot(['--selector', '#nope']);
+    expect(r.code).toBe(1);
     expect(e.success).toBe(false);
     expect(e.error).toContain('Element not found: #nope');
-    // 文本模式下退出码是 1。--json 下失败命令的退出码现在是 0（所有命令都这样，见 #597），这里不断言
     const text = await runCli(['--session', SESSION, 'snapshot', '--selector', '#nope']);
     expect(text.code).toBe(1);
     expect(plain(text.err)).toContain('Element not found: #nope');
