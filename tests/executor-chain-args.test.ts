@@ -8,11 +8,16 @@ import { z } from 'zod/v4';
 const mockFindOrRestoreSession = vi.hoisted(() => vi.fn());
 const mockGetPluginLoader = vi.hoisted(() => vi.fn());
 const mockForwardPluginExec = vi.hoisted(() => vi.fn());
+const mockFindOrCreateBridgeSession = vi.hoisted(() => vi.fn());
 
 vi.mock('../src/browser.js', () => ({
   findOrRestoreSession: mockFindOrRestoreSession,
   createSession: vi.fn(),
   saveSessionDiskMeta: vi.fn(),
+}));
+
+vi.mock('../src/browser/bridge-session.js', () => ({
+  findOrCreateBridgeSession: mockFindOrCreateBridgeSession,
 }));
 
 vi.mock('../src/client/daemon-client.js', () => ({
@@ -132,6 +137,7 @@ describe('executeChain launch options and session creation', () => {
     executeCommand.mockResolvedValue({ success: true, data: null });
     mockFindOrRestoreSession.mockResolvedValue(undefined);
     mockForwardPluginExec.mockResolvedValue({ success: true, data: { ok: 1 } });
+    mockFindOrCreateBridgeSession.mockResolvedValue(null);
     resetPluginLoader();
   });
 
@@ -184,6 +190,37 @@ describe('executeChain launch options and session creation', () => {
     expect(mockForwardPluginExec).toHaveBeenLastCalledWith('doubao.run', expect.anything(), 'work', undefined, undefined);
   });
 
+  // --bridge（2026-12-08）：以前链执行器只往下传 cloud / headed，--bridge 在这里被丢掉——
+  // `xbrowser --bridge "eval … -> screenshot"` 的首步会落进本地浏览器并报成功
+  it('routes every step to the user\'s own Chrome with --bridge', async () => {
+    await executeChain('goto https://example.com && title', { sessionName: 'work', bridge: true }, executeCommand);
+
+    for (const options of stepOptions()) expect(options).toMatchObject({ skipCleanup: true, bridge: true });
+  });
+
+  it('keeps --bridge alongside --cloud: both reach every step', async () => {
+    await executeChain('title', { sessionName: 'work', cloud: true, bridge: true }, executeCommand);
+
+    expect(stepOptions()[0]).toMatchObject({ skipCleanup: true, cloud: true, bridge: true });
+  });
+
+  it('forwards a plugin step with the bridge routing as the 6th argument (only when set)', async () => {
+    mockSite();
+
+    await executeChain('doubao run', { sessionName: 'work', bridge: true }, executeCommand);
+
+    expect(mockForwardPluginExec).toHaveBeenCalledWith('doubao.run', expect.anything(), 'work', undefined, undefined, true);
+    expect(executeCommand).not.toHaveBeenCalled();
+  });
+
+  it('brings bridge and cloud to a forwarded plugin step in their own positions', async () => {
+    mockSite();
+
+    await executeChain('doubao run', { sessionName: 'work', bridge: true, cloud: true }, executeCommand);
+
+    expect(mockForwardPluginExec).toHaveBeenCalledWith('doubao.run', expect.anything(), 'work', undefined, undefined, true, undefined, true);
+  });
+
   describe('a plugin step that has to run in this process (the daemon cannot be reached)', () => {
     beforeEach(() => {
       mockForwardPluginExec.mockResolvedValue(null); // the "daemon unreachable" contract
@@ -221,6 +258,43 @@ describe('executeChain launch options and session creation', () => {
 
       expect(createSession).not.toHaveBeenCalled();
       expect(handler).toHaveBeenCalledTimes(1);
+    });
+
+    it('runs it in the bridge session with --bridge and never starts a local browser', async () => {
+      const handler = mockSite();
+      const { createSession } = await import('../src/browser.js');
+      const bridgeSession = { id: 'b1', page: { url: () => 'https://example.com' }, context: { browser: () => ({}), pages: () => [] } };
+      mockFindOrCreateBridgeSession.mockResolvedValue(bridgeSession as never);
+
+      await executeChain('doubao run', { sessionName: 'work', bridge: true }, executeCommand);
+
+      expect(mockFindOrCreateBridgeSession).toHaveBeenCalledWith('work', { preferBridge: true });
+      expect(createSession).not.toHaveBeenCalled();
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(handler).mock.calls[0][1].page).toBe(bridgeSession.page);
+    });
+
+    it('prefers the bridge session over a local one restored from disk when --bridge is set', async () => {
+      const handler = mockSite();
+      const localSession = { id: 'l1', page: { url: () => 'https://local.test' }, context: { browser: () => ({}), pages: () => [] } };
+      const bridgeSession = { id: 'b2', page: { url: () => 'https://example.com' }, context: { browser: () => ({}), pages: () => [] } };
+      mockFindOrRestoreSession.mockResolvedValue(localSession as never); // a stale local record for the same session name
+      mockFindOrCreateBridgeSession.mockResolvedValue(bridgeSession as never);
+
+      await executeChain('doubao run', { sessionName: 'work', bridge: true }, executeCommand);
+
+      expect(vi.mocked(handler).mock.calls[0][1].page).toBe(bridgeSession.page);
+    });
+
+    it('asks for the bridge session even without --bridge, so a sticky one is honoured (null keeps the old path)', async () => {
+      mockSite();
+      const { createSession } = await import('../src/browser.js');
+      vi.mocked(createSession).mockResolvedValue(SESSION as never);
+
+      await executeChain('doubao run', { sessionName: 'work' }, executeCommand);
+
+      expect(mockFindOrCreateBridgeSession).toHaveBeenCalledWith('work', { preferBridge: false });
+      expect(createSession).toHaveBeenCalledTimes(1);
     });
   });
 });

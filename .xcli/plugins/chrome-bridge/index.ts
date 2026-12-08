@@ -387,11 +387,11 @@ export default function (xcli: XCLIAPI): void {
   });
 
   site.command('exec', {
-    description: '经通道在用户浏览器执行命令（navigate/evaluate/click/fill/tabs/screenshot/url/ping）。--session 与 --task 同义（--session 统一路由）',
+    description: '经通道在用户浏览器执行命令。读页面：navigate / evaluate / tabs / screenshot / url / ping；输入：click（受信任点击）/ fill / type / setFiles / smartClick / smartType；任务组与窗口：task-open / task-close / task-status / task-list / tab-activate / tab-reload / tab-move / win-open / win-close；诊断：input-health / cdp。--session 与 --task 同义（指任务组名，与 --session <名> --bridge 的粘性会话是两回事）',
     result: execResult,
     scope: 'project',
     parameters: z.object({
-      cmd: z.string(),
+      cmd: z.string().describe('命令名，见命令描述里的清单'),
       args: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe('JSON 参数（字符串或已解析对象均可）'),
       client: z.string().optional().describe('目标浏览器：auto（缺省，服务端默认路由：最近完成过 exec 的连接优先）/0/1/.../last（多浏览器连入时选择）'),
       task: z.string().optional().describe('任务名：显示在浏览器 tab 分组标题（🤖 <任务名>），空闲 10 分钟自动回收'),

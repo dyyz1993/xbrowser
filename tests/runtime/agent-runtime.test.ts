@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Page } from '../../src/browser-shim.js';
-import { actOnPage, buildSelectorMap, formatObservationCompact, observePage, waitForPage } from '../../src/runtime/agent-runtime.js';
+import {
+  actOnPage,
+  buildSelectorMap,
+  formatObservationCompact,
+  observePage,
+  omittedTargetsNotice,
+  waitForPage,
+} from '../../src/runtime/agent-runtime.js';
 import { clearAllRefs } from '../../src/runtime/ref-store.js';
 
 describe('agent runtime', () => {
@@ -14,6 +21,7 @@ describe('agent runtime', () => {
       url: vi.fn().mockReturnValue('https://example.com'),
       evaluate: vi.fn().mockResolvedValue({
         screenHash: 'abc123',
+        more: 0,
         targets: [
           {
             selector: '#submit',
@@ -83,6 +91,70 @@ describe('agent runtime', () => {
     expect(formatObservationCompact(observation, { selectors: true })).toContain('e1: #email | e2: button[type="submit"]');
   });
 
+  it('observePage sends the limit and the root selector to the page and reports how many targets there are in all (#580)', async () => {
+    const page = {
+      title: vi.fn().mockResolvedValue('Example'),
+      url: vi.fn().mockReturnValue('https://example.com'),
+      evaluate: vi.fn().mockResolvedValue({
+        screenHash: 'abc123',
+        more: 810,
+        targets: [
+          { selector: '#a', role: 'button', name: 'A', tag: 'button', enabled: true, editable: false },
+        ],
+      }),
+    } as unknown as Page;
+
+    const observation = await observePage(page, 'session-1', { limit: 1000, root: '#main' });
+
+    expect(page.evaluate).toHaveBeenCalledWith(expect.any(Function), { includeHidden: false, limit: 1000, root: '#main' });
+    expect(observation.targets).toHaveLength(1);
+    // 列出的 1 个 + 没列的 810 个
+    expect(observation.total).toBe(811);
+  });
+
+  it('observePage defaults to 80 targets on the whole page', async () => {
+    const page = {
+      title: vi.fn().mockResolvedValue('Example'),
+      url: vi.fn().mockReturnValue('https://example.com'),
+      evaluate: vi.fn().mockResolvedValue({ screenHash: 'abc123', targets: [], more: 0 }),
+    } as unknown as Page;
+
+    const observation = await observePage(page, 'session-1');
+
+    expect(page.evaluate).toHaveBeenCalledWith(expect.any(Function), { includeHidden: false, limit: 80, root: undefined });
+    expect(observation.total).toBe(0);
+  });
+
+  it('observePage fails loudly when the root selector is not on the page', async () => {
+    const page = {
+      title: vi.fn().mockResolvedValue('Example'),
+      url: vi.fn().mockReturnValue('https://example.com'),
+      evaluate: vi.fn().mockResolvedValue({ screenHash: 'abc123', targets: [], more: 0, rootMissing: true }),
+    } as unknown as Page;
+
+    // 不悄悄退回整页：agent 要的是某个子树，给整页会让人以为没找到的元素不存在
+    await expect(observePage(page, 'session-1', { root: '#nope' })).rejects.toThrow('Element not found: #nope');
+  });
+
+  it('compact output ends with how many targets are left out and how to get them (#580)', () => {
+    const target = (ref: string) => ({ ref, selector: `#${ref}`, role: 'button', name: ref, tag: 'button', enabled: true, editable: false });
+    const base = { url: 'https://example.com', title: 'Big', screenHash: 'abc123' };
+
+    const cut = formatObservationCompact(
+      { ...base, total: 811, targets: [target('e1'), target('e2')] },
+      { moreHint: 'snapshot --limit 811 lists them all' },
+    );
+    expect(cut.split('\n').at(-1)).toBe('(Only the first 2 of 811 targets are listed: snapshot --limit 811 lists them all)');
+
+    // 都列全了（或者没有 total）就没有这一行
+    expect(formatObservationCompact({ ...base, total: 2, targets: [target('e1'), target('e2')] })).not.toContain('not listed');
+    expect(formatObservationCompact({ ...base, targets: [target('e1')] })).not.toContain('not listed');
+    expect(omittedTargetsNotice({ ...base, total: 3, targets: [target('e1')] }, 'raise --limit')).toBe(
+      'Only the first 1 of 3 targets are listed: raise --limit',
+    );
+    expect(omittedTargetsNotice({ ...base, total: 1, targets: [target('e1')] }, 'raise --limit')).toBeUndefined();
+  });
+
   it('actOnPage resolves a ref captured by observePage', async () => {
     const locatorClick = vi.fn().mockResolvedValue(undefined);
     const locatorFirst = vi.fn().mockReturnValue({ click: locatorClick });
@@ -92,6 +164,7 @@ describe('agent runtime', () => {
       evaluate: vi.fn()
         .mockResolvedValueOnce({
           screenHash: 'abc123',
+          more: 0,
           targets: [
             {
               selector: '#submit',
@@ -126,6 +199,7 @@ describe('agent runtime', () => {
       evaluate: vi.fn()
         .mockResolvedValueOnce({
           screenHash: 'default-hash',
+          more: 0,
           targets: [
             {
               selector: '#default-submit',
