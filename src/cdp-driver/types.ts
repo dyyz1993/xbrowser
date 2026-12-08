@@ -83,6 +83,8 @@ export interface XBCookie {
   value: string;
   domain?: string;
   path?: string;
+  /** Sets the cookie's scope when there is no domain: the browser derives domain and path from it. */
+  url?: string;
   expires?: number;
   httpOnly?: boolean;
   secure?: boolean;

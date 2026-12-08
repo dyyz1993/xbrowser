@@ -27,6 +27,7 @@ import { resolveRefParams } from './utils/resolve-selector.js';
 import { normalizeKebabParams } from './utils/kebab-params.js';
 import { loadHooks } from './hooks/loader.js';
 import { classifyFailure } from './fail-codes.js';
+import { nextStepHint } from './fail-codes.js';
 import { recordMistake } from './lib/mistake-ledger.js';
 import { recordUsage, type UsageChannel } from './usage/usage.js';
 import { takeTrustedClickNotes } from './cdp-interceptor/trusted-click.js';
@@ -504,7 +505,12 @@ export async function executeCommand(
       }
       // M1: 结构化失败码——所有命令失败自动附带 error.{code,level}（阶梯路由依据）
       const fc = classifyFailure(raw.message);
-      return { success: false, data: raw.data, message: raw.message, tips: mergedOrRaw, duration,
+      // #573: 高频失败类附上下一步做法（append 进 tips，text/json 两条通道都可见）
+      const hint = nextStepHint(fc.code, commandName);
+      // warn 级：文本模式才会打印（info tip 在文本模式被 printTextModeTips 跳过），
+      // json 模式进 meta.warnings——两条通道模型都看得到
+      const failTips = hint ? [...mergedOrRaw, tip.warn(hint)] : mergedOrRaw;
+      return { success: false, data: raw.data, message: raw.message, tips: failTips, duration,
         error: { code: fc.code, level: fc.level }, ...(hookOutputs ? { hookOutputs } : {}) };
     }
 
@@ -599,7 +605,17 @@ export async function executeCommand(
       duration: duration,
       timestamp: start,
     });
-    return { ...fail(errorMessage), duration };
+    // #573: 抛异常的失败同样附下一步（分类一致的失败给同样的提示）
+    const fcCatch = classifyFailure(errorMessage);
+    const catchHint = nextStepHint(fcCatch.code, commandName);
+    // tips stays an array either way (the base result's empty list when there is no hint)
+    const failed = fail(errorMessage);
+    return {
+      ...failed,
+      ...(catchHint ? { tips: [...(failed.tips ?? []), tip.warn(catchHint)] } : {}),
+      duration,
+      error: { code: fcCatch.code, level: fcCatch.level },
+    };
   } finally {
     // Session lifecycle is managed by:
     //   1. process.on('exit') — cleanup on process exit (CDP: disconnect only; non-CDP: close browser)

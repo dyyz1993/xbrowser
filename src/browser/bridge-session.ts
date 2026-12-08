@@ -286,6 +286,15 @@ export class BridgePage implements XBPage {
   async waitForTimeout(ms: number): Promise<void> { await sleep(ms); }
 
   async waitForSelector(selector: string, opts?: { state?: 'visible' | 'hidden' | 'attached' | 'detached'; timeout?: number }): Promise<void> {
+    // #573: 数字选择器是模型把等待时长当位置参数敲（wait 5 / wait 3000）——按超时
+    // 处理而不是发给页面 querySelector（此前报 "'#3' is not a valid selector"，
+    // 归档里 wait 失败的 82 次全是它）。与命令 handler 的同名修复一致。
+    if (/^[@#]?\d+$/.test(selector)) {  // normalizeSelector 会给裸数字加 #（wait 3 → '#3'）
+      const n = Number(selector.replace(/^[@#]/, ''));
+      const ms = n <= 60 ? n * 1000 : n;
+      await sleep(Math.min(ms, opts?.timeout ?? ms));
+      return;
+    }
     const state = opts?.state ?? 'visible';
     const timeout = opts?.timeout ?? 30000;
     const ok = await pollUntil(async () => {
