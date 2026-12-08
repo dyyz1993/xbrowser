@@ -17,6 +17,9 @@ type Tab = {
   id: number;
   groupId: number;
   url?: string;
+  title?: string;
+  active?: boolean;
+  windowId?: number;
 };
 
 type ChromeLike = {
@@ -77,6 +80,10 @@ type ChromeLike = {
   };
   scripting: {
     executeScript: (options: unknown) => Promise<Array<{ result?: unknown; error?: unknown }>>;
+  };
+  windows?: {
+    create: (options: { url?: string; focused?: boolean; type?: string }) => Promise<{ id: number; tabs: Tab[] }>;
+    remove: (windowId: number) => Promise<void>;
   };
 };
 
@@ -246,6 +253,20 @@ function createChrome() {
     },
     scripting: {
       executeScript: async () => [{ result: [] }],
+    },
+    windows: {
+      create: async (options) => {
+        createdCount += 1;
+        const windowId = 500 + createdCount;
+        const tab: Tab = { id: nextTabId++, groupId: -1, url: options.url, windowId };
+        tabs.push(tab);
+        return { id: windowId, tabs: [tab] };
+      },
+      remove: async (windowId) => {
+        for (let i = tabs.length - 1; i >= 0; i -= 1) {
+          if (tabs[i].windowId === windowId) tabs.splice(i, 1);
+        }
+      },
     },
   };
 
@@ -560,3 +581,66 @@ describe('login-bridge task status titles', () => {
     expect(await executors['fill']({ selector: '#title', value: 'hello', tabId: 1 })).toMatchObject({ ok: false, upgrade: 'cdp-keyboard' });
   }, 10000);
 });
+
+describe('login-bridge tabs task-group annotations and scoped close (#565)', () => {
+  it('tabs marks explicit, auto (with status), and win-open tabs with task/groupId, leaving user tabs bare', async () => {
+    const harness = createChrome();
+    const { executors, socket } = await loadBridge(harness.chrome);
+
+    // 用户自己的未分组 tab + 用户自建的非任务组 tab
+    harness.tabs.push(
+      { id: 1, groupId: -1, url: 'https://mail.user.test', title: 'Mail', active: true },
+      { id: 2, groupId: 777, url: 'https://reading.user.test', title: 'Reading', active: false },
+    );
+    harness.groups.push({ id: 777, title: 'Reading' });
+
+    const exp = (await executors['task-open']({ name: 'scrape-docs', url: 'https://docs.example' })) as { tabId: number; groupId: number };
+    await bridgeCommand(socket, 1, 'navigate', { url: 'https://post.example', task: 'write-post' });
+    await vi.waitFor(() => expect(harness.groups.some((g) => g.title.startsWith('🤖 write-post'))).toBe(true));
+    const autoGroup = harness.groups.find((g) => g.title.startsWith('🤖 write-post'))!;
+    const autoTab = harness.tabs.find((t) => t.groupId === autoGroup.id)!;
+    const popup = (await executors['win-open']({ name: 'popup-job', url: 'https://popup.example' })) as { tabId: number };
+
+    const all = (await executors['tabs']({})) as Array<Record<string, unknown>>;
+    const byId = new Map(all.map((t) => [t.id, t]));
+
+    expect(byId.get(exp.tabId)).toMatchObject({ id: exp.tabId, groupId: exp.groupId, task: 'scrape-docs' });
+    expect(byId.get(autoTab.id)).toMatchObject({ id: autoTab.id, groupId: autoGroup.id, task: 'write-post' });
+    expect(byId.get(popup.tabId)).toMatchObject({ id: popup.tabId, task: 'popup-job' });
+    expect('groupId' in (byId.get(popup.tabId) ?? {})).toBe(false);
+
+    // 用户自己的 tab（无论未分组还是用户手工建的非任务组）都不带任务组字段
+    for (const userId of [1, 2]) {
+      expect('task' in (byId.get(userId) ?? {})).toBe(false);
+      expect('groupId' in (byId.get(userId) ?? {})).toBe(false);
+    }
+
+    // 按 task / group / 带前缀标题 / groupId 过滤
+    const byTask = (await executors['tabs']({ task: 'write-post' })) as Array<{ id: number }>;
+    expect(byTask.map((t) => t.id)).toEqual([autoTab.id]);
+
+    const byGroupAlias = (await executors['tabs']({ group: 'xb-task-scrape-docs' })) as Array<{ id: number }>;
+    expect(byGroupAlias.map((t) => t.id)).toEqual([exp.tabId]);
+
+    const byGroupId = (await executors['tabs']({ groupId: exp.groupId })) as Array<{ id: number }>;
+    expect(byGroupId.map((t) => t.id)).toEqual([exp.tabId]);
+
+    const byPopup = (await executors['tabs']({ task: 'popup-job' })) as Array<{ id: number }>;
+    expect(byPopup.map((t) => t.id)).toEqual([popup.tabId]);
+  });
+
+  it('closing one auto task group preserves taskTabs tracking for another auto group', async () => {
+    const harness = createChrome();
+    const { executors, socket } = await loadBridge(harness.chrome);
+
+    await bridgeCommand(socket, 1, 'navigate', { url: 'https://a.example', task: 'auto-a' });
+    await bridgeCommand(socket, 2, 'navigate', { url: 'https://b.example', task: 'auto-b' });
+    await vi.waitFor(() => expect(harness.groups).toHaveLength(2));
+
+    expect(await executors['task-close']({ name: 'auto-a' })).toEqual({ closed: 1, ungrouped: 0 });
+    // 修复前：关掉 auto-a 时把 storage.local.taskTabs 清空了，导致 auto-b 的自建 tab 被误当成用户 tab 只脱组不关闭
+    expect(await executors['task-close']({ name: 'auto-b' })).toEqual({ closed: 1, ungrouped: 0 });
+    expect(harness.tabs).toHaveLength(0);
+  });
+});
+

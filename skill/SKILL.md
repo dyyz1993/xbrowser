@@ -215,7 +215,8 @@ xbrowser chrome-bridge task open --name <task> --url <url>  # 新建受控 tab�
 xbrowser chrome-bridge attach --task "描述"                  # 接管用户当前 tab（需要用户看得见的操作）
 xbrowser chrome-bridge exec --cmd evaluate --args '{...}' --tab-id <id>  # 在被接管 tab 上执行
 xbrowser chrome-bridge exec --cmd click --args '{"selector":"#btn","tabId":<id>}'   # 受信任点击（server 编排：定位 + 检查 → trustedClick）
-xbrowser chrome-bridge finish                               # 收尾：自建 tab 关闭，用户 tab 脱组保留
+xbrowser chrome-bridge tabs --task <task>                   # 只看当前任务组的 tab（不加 --task 返回全部并标 groupId/task）
+xbrowser chrome-bridge finish --task <task>                 # 只收尾当前任务组：自建 tab 关闭，用户 tab 脱组保留；不带参数只列组不关闭，--all 才全关
 ```
 
 `exec --cmd` 能用的命令：`navigate` / `evaluate` / `click` / `fill` / `type` / `setFiles` / `smartClick` / `smartType` / `tabs` / `screenshot` / `url` / `ping` / `cdp` / `task-open` / `task-close` / `task-status` / `task-list` / `tab-activate` / `tab-reload` / `tab-move` / `win-open` / `win-close` / `input-health`。`--session` 在 `chrome-bridge` 子命令里是 `--task` 的别名（任务组名），和 `--session <名> --bridge` 的粘性会话是两回事。
