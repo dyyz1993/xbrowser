@@ -1,6 +1,8 @@
 import { executeCommand } from '../executor.js';
-import { outputEnvelope, outputResult, outputError } from './output.js';
+import { outputEnvelope, outputResult, outputError, outputWarnings } from './output.js';
 import { printTextModeTips } from './tips-output.js';
+import { capOutput, formatCapNotice, resolveOutputCap } from './output-cap.js';
+import { tip } from '@dyyz1993/xcli-core';
 import { normalizeSelector } from '../utils/selector.js';
 import { asZodSchema } from '../utils/zod-internal.js';
 import { normalizeKebabParams } from '../utils/kebab-params.js';
@@ -663,30 +665,51 @@ export async function handleBrowserCommand(
 	  const result = extra
 	    ? await executeCommand(cmdName, params, sessionName, extra)
 	    : await executeCommand(cmdName, params, sessionName);
-  if (mode === 'json' || mode === 'yaml') {
-    outputEnvelope(result, { command: cmdName }, mode);
-  } else if (!result.success) {
-    outputError(result.message || 'Command failed');
-  } else {
-    // Detect "silent empty" — command succeeded but returned no meaningful data.
-    // This usually means no browser page is connected (e.g. about:blank with no title).
-    const data = result.data as Record<string, unknown> | null;
-    const isEmptyResult = data && typeof data === 'object' &&
-      Object.values(data).every(v => v === '' || v === null || v === undefined);
-	    if (isEmptyResult) {
-	      const hint = cdpEndpoint
-	        ? `可能未连接到浏览器。请确认 ${cdpEndpoint} 上有 Chrome 运行（--remote-debugging-port）。`
-	        : '可能未连接到浏览器。请使用 --cdp <endpoint> 连接，或安装 cdp-tunnel 复用已有 Chrome。';
-	      outputResult(result.data, mode);
-	      outputError(`\n  ⚠️  ${hint}`);
-	      process.exit(1);
-	    } else {
-      outputResult(result.data, mode);
-    }
-  }
-  // Warn / error tips are not JSON-only (issue #523): text mode gets them on
-  // stderr too, same ⚠️ marker; stdout's data format is untouched.
-  if (mode !== 'json' && mode !== 'yaml') printTextModeTips(result.tips);
+
+	  // #571: a big return is what the model reads — cap it and point at the
+	  // full text on disk. `result.data` stays whole for the --output writer
+	  // below; only what gets rendered is capped. `--full` turns this off.
+	  const outputCap = capOutput(cmdName, result.data, {
+	    mode: mode === 'yaml' ? 'yaml' : mode === 'json' ? 'json' : 'text',
+	    full: options.full === true,
+	  });
+	  const capNotice = outputCap.truncated
+	    ? formatCapNotice(cmdName, outputCap, resolveOutputCap().maxChars)
+	    : undefined;
+	  const resultTips = capNotice
+	    ? [...(result.tips ?? []), tip.info(capNotice)]
+	    : result.tips;
+	  const forOutput = capNotice ? { ...result, data: outputCap.data, tips: resultTips } : result;
+
+	  if (mode === 'json' || mode === 'yaml') {
+	    outputEnvelope(forOutput, { command: cmdName }, mode);
+	  } else if (!result.success) {
+	    outputError(result.message || 'Command failed');
+	  } else {
+	    // Detect "silent empty" — command succeeded but returned no meaningful data.
+	    // This usually means no browser page is connected (e.g. about:blank with no title).
+	    const data = outputCap.data as Record<string, unknown> | null;
+	    const isEmptyResult = data && typeof data === 'object' &&
+	      Object.values(data).every(v => v === '' || v === null || v === undefined);
+		    if (isEmptyResult) {
+		      const hint = cdpEndpoint
+		        ? `可能未连接到浏览器。请确认 ${cdpEndpoint} 上有 Chrome 运行（--remote-debugging-port）。`
+		        : '可能未连接到浏览器。请使用 --cdp <endpoint> 连接，或安装 cdp-tunnel 复用已有 Chrome。';
+		      outputResult(outputCap.data, mode);
+		      outputError(`\n  ⚠️  ${hint}`);
+		      process.exit(1);
+		    } else {
+	      outputResult(outputCap.data, mode);
+	    }
+	  }
+	  // Warn / error tips are not JSON-only (issue #523): text mode gets them on
+	  // stderr too, same ⚠️ marker; stdout's data format is untouched.
+	  // The cap notice (info tip) is invisible in text mode's tips — it carries
+	  // where the full text went, so it goes out as a ⚠️ line instead (#571).
+	  if (mode !== 'json' && mode !== 'yaml') {
+	    printTextModeTips(resultTips);
+	    if (capNotice) outputWarnings([capNotice]);
+	  }
 
   // Write to file if --output is specified (e.g. scrape --output result.md).
   // Skip when the handler already wrote the file itself — detected by an

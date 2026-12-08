@@ -7,6 +7,8 @@ import { outputEnvelope } from '../cli/output.js';
 import { showMainHelp } from '../cli/help.js';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
+import { capOutput, formatCapNotice, resolveOutputCap } from '../cli/output-cap.js';
+import { tip } from '@dyyz1993/xcli-core';
 
 /**
  * The output mode the global flags on the command line ask for. Shared by the
@@ -173,13 +175,22 @@ export async function handleEvalScript(parts: string[], argv: string[]): Promise
   // Chrome（不与 goto/frames 的 daemon session 共享），--frame 的
   // getFrameTree 在空浏览器上三路未命中（mail.qq.com 实战冒烟实证）
   // tips 一并带出（例如受信任点击改造的笔记：守卫把一次 el.click() 改成了真实鼠标点击）
+  const evalFull = argv.includes('--full');
   const emit = (result: Pick<ExecutionResult, 'success' | 'data' | 'message' | 'tips'>, duration: number): void => {
+    // #571: eval 是大输出的头号来源（占全部返回字符的 81%）——超阈值就截断落盘。
+    // 文本模式的步骤 raw 带 `--full`：printChainResult 的按步截断据此跳过，不二次截
+    // （--full 时 emit 不截，raw 里没有旗标的话打印层会把它截回去）。
+    const capped = capOutput('eval', result.data, { mode, full: evalFull });
+    const tips = capped.truncated
+      ? [...(result.tips ?? []), tip.info(formatCapNotice('eval', capped, resolveOutputCap().maxChars))]
+      : result.tips;
+    const stepRaw = evalFull ? 'eval --full' : 'eval';
     if (mode === 'json' || mode === 'yaml') {
       // message 必须以 message 键传入——outputEnvelope/formatEnvelope 从 message 映射到
       // 信封 error 字段（曾误塞 error 键，[CDP-Guard] 拦截提示被吃成 error:null）
-      outputEnvelope({ success: result.success, data: result.data, message: result.message, tips: result.tips, duration }, { command: 'eval' }, mode);
+      outputEnvelope({ success: result.success, data: capped.data, message: result.message, tips, duration }, { command: 'eval' }, mode);
     } else {
-      printChainResult({ success: result.success, steps: [{ command: 'eval', raw: 'eval', success: result.success, data: result.data, message: result.message, tips: result.tips, duration }], totalDuration: duration });
+      printChainResult({ success: result.success, steps: [{ command: 'eval', raw: stepRaw, success: result.success, data: capped.data, message: result.message, tips, duration }], totalDuration: duration });
     }
   };
 
@@ -231,7 +242,8 @@ export async function handleEvalScript(parts: string[], argv: string[]): Promise
   // 表漏一个，`--flag\n<脚本>` 就会被发到页面上（#559 的 `--expression`、更早的
   // `--bridge` 都是这样坏的）。新增全局旗标时同步这里。
   const VALUE_FLAGS = new Set(['--frame', '--session', '--cdp', '--expression']);
-  const VALUELESS_FLAGS = new Set(['--json', '--yaml', '-j', '--bridge', '--headed', '--cloud']);
+  // --full（#571 的输出截断开关）是无值布尔 flag：不跳过就会被当成脚本的第 2 行
+  const VALUELESS_FLAGS = new Set(['--json', '--yaml', '-j', '--bridge', '--headed', '--cloud', '--full']);
   const scriptLines: string[] = [];
   const expressionLines: string[] = [];
   for (let i = 0; i < parts.length; i++) {
@@ -295,13 +307,19 @@ export async function handleChainInput(input: string, argv?: string[]): Promise<
       {
         success: chainResult.success,
         data: {
-          steps: chainResult.steps.map((s) => ({
-            command: s.raw,
-            success: s.success,
-            data: s.data,
-            duration: s.duration,
-            ...(s.hookOutputs?.length ? { hooks: s.hookOutputs } : {}),
-          })),
+          steps: chainResult.steps.map((s) => {
+            // #571: 每步的返回单独截断（命令名取 raw 的第一个词，插件命令 "site cmd" 也适用）
+            const cmdName = s.command.split(/\s+/)[0] ?? s.command;
+            const capped = capOutput(cmdName, s.data, { mode, full: s.raw.includes('--full') });
+            return {
+              command: s.raw,
+              success: s.success,
+              data: capped.data,
+              duration: s.duration,
+              ...(capped.truncated ? { tips: [tip.info(formatCapNotice(cmdName, capped, resolveOutputCap().maxChars))] } : {}),
+              ...(s.hookOutputs?.length ? { hooks: s.hookOutputs } : {}),
+            };
+          }),
         },
         duration: chainResult.totalDuration,
       },

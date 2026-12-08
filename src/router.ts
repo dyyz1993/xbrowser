@@ -19,6 +19,7 @@ import {
 import { handleCommandHelp } from './router/help-routing.js';
 import { dispatchSubcommand } from './router/subcommands.js';
 import { GLOBAL_VALUE_FLAGS, handlePluginOrChainRoute } from './router/plugin-routing.js';
+import { setFullOutput } from './cli/output-cap.js';
 
 /** 该段文本（`;` 之后的一截）是否以已注册的内置命令开头 */
 function startsWithCommand(part: string): boolean {
@@ -60,6 +61,10 @@ export async function routeCommand(
   // running its own cleanup.
   process.exitCode = 0;
   try {
+    // #571: --full turns the output cap off for this invocation. Exact tokens
+    // only — a chain string that happens to contain "--full" inside a value is
+    // a different element, not this flag.
+    setFullOutput(argvIn.includes('--full'));
     if (stdinCommands && stdinCommands.length > 0) {
       await handleStdinMode(stdinCommands, argv);
       return;
@@ -115,7 +120,7 @@ export async function routeCommand(
     // apply to the FIRST non-flag argument (xbrowser "goto url" style). A
     // space-containing arg that comes AFTER a command word (fill "#kw" "a b c")
     // is a VALUE — re-splitting it truncated fill values to the first word.
-    const globalFlags = new Set([...GLOBAL_VALUE_FLAGS, '--json', '--yaml', '--help', '-h', '--version', '--bridge', '--headed', '--cloud']);
+    const globalFlags = new Set([...GLOBAL_VALUE_FLAGS, '--json', '--yaml', '--help', '-h', '--version', '--bridge', '--headed', '--cloud', '--full']);
     // Only GLOBAL_VALUE_FLAGS take a value: the token right after a boolean flag (--json,
     // --help, …) is the next argument (e.g. the quoted chain), not a flag value.
     let chainArgIdx = -1;
@@ -197,7 +202,8 @@ export async function routeCommand(
   const NEGATIVE_NUMBER = /^-\d+(?:\.\d+)?$/;
   const protectedArgv = cleanArgv.map(a => (NEGATIVE_NUMBER.test(a) ? `\x00${a}` : a));
 
-  const parsed = parseArgs(protectedArgv, { booleanFlags: ['json', 'yaml', 'bridge', 'headless', 'headed', 'cloud'] });
+  // --full too: as a value flag it would swallow the command word (`xbrowser --full goto <url>`)
+  const parsed = parseArgs(protectedArgv, { booleanFlags: ['json', 'yaml', 'bridge', 'headless', 'headed', 'cloud', 'full'] });
   const { positional, options } = parsed;
   // 旗标的原始 token：parseArgs 会把 `[a,b]` 形态的值变成数组，内置命令的路由要按
   // schema 还原本该是字符串的参数（`--selector "[role='tab']"`，#562）——见 utils/raw-options.ts

@@ -2,6 +2,7 @@ import { readCommandFile } from '../stdin.js';
 import { errMsg } from '../utils/error.js';
 import { executeChain } from '../executor.js';
 import { outputEnvelope, outputError } from './output.js';
+import { cappedChain } from './chain-output.js';
 import { readFileSync } from 'node:fs';
 import { z } from 'zod/v4';
 import { forwardManagedRun } from '../client/daemon-client.js';
@@ -47,7 +48,10 @@ export async function handleManagedRunFile(filePath: string, options: { sessionN
       const success = results.every(job => job.success);
       const failures = results.filter(job => !job.success);
       const message = failures.length ? `Jobs failed: ${failures.map(job => job.session).join(', ')}` : undefined;
-      outputEnvelope({ success, data: { jobs: results }, message }, { command: 'run' }, options.mode);
+      // #571: each job's step returns are capped like any other chain's
+      const outputMode = options.mode === 'yaml' ? 'yaml' : options.mode === 'json' ? 'json' : 'text';
+      const cappedJobs = results.map((job) => (job.result ? { ...job, result: cappedChain(job.result, outputMode) } : job));
+      outputEnvelope({ success, data: { jobs: cappedJobs }, message }, { command: 'run' }, options.mode);
       if (!success) process.exitCode = 1;
       return;
     }
@@ -58,7 +62,8 @@ export async function handleManagedRunFile(filePath: string, options: { sessionN
     const result = await forwardManagedRun(commands.join(' ; '), session, true);
     const failed = result.steps.find(step => !step.success);
     const message = result.success ? undefined : (result.stoppedReason ?? failed?.message ?? 'Run failed');
-    outputEnvelope({ success: result.success, data: result, message }, { command: 'run', session }, options.mode);
+    const outputMode = options.mode === 'yaml' ? 'yaml' : options.mode === 'json' ? 'json' : 'text';
+    outputEnvelope({ success: result.success, data: cappedChain(result, outputMode), message }, { command: 'run', session }, options.mode);
     if (!result.success) process.exitCode = 1;
   } catch (error) {
     outputEnvelope({ success: false, data: null, message: errMsg(error) }, { command: 'run' }, options.mode);
@@ -94,7 +99,12 @@ export async function handleRun(
     fileMode: true,
   });
 
-  for (const step of chainResult.steps) {
+  // #571: the same output cap as every other way of running a chain — a big
+  // step return is cut to a head and its full text written to a file. `--full`
+  // on the command line turns it off (the router's module switch).
+  const shown = cappedChain(chainResult, 'text');
+  for (const [index, rawStep] of chainResult.steps.entries()) {
+    const step = shown.steps[index];
     if (step.success) {
       process.stdout.write(`[OK] ${step.raw}\n`);
       if (step.data && typeof step.data === 'object') {
@@ -103,6 +113,12 @@ export async function handleRun(
           if (k !== 'ok')
             process.stdout.write(`     ${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}\n`);
         }
+      }
+      // Cut on this step: say where the full text went (run prints no other tips)
+      if (step.data !== rawStep.data && step.tips?.length) {
+        const notice = step.tips[step.tips.length - 1];
+        const text = typeof notice === 'string' ? notice : notice.message;
+        if (text) process.stdout.write(`  💡 ${text}\n`);
       }
     } else {
       outputError(`[FAIL] ${step.raw}: ${step.message}`);
