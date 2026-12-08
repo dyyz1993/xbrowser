@@ -297,6 +297,62 @@ export function wheelDelta(
   );
 }
 
+/** 一拍（一次「拨动」）最多多少个事件；正常配置下第 15 个左右就衰减到不足 1px */
+const MAX_STEPS_PER_FLICK = 60;
+
+/**
+ * 一次滚动里按自然幅度发出的拍数上限。每拍约 15 个事件、事件之间隔一帧（16–28ms），
+ * 4 拍约 1.3 秒；再远的距离交给最后按比例放大的一拍，免得一次长滚动拖上好几秒。
+ */
+const MAX_NATURAL_FLICKS = 4;
+
+/**
+ * 把一段滚动距离拆成惯性 wheel 序列（d51）：峰值起步、指数衰减，加起来正好等于 distance。
+ *
+ * 单拍的自然总量有上限（wheelPeak 180、wheelDecayRate 0.4 时约 546 px）。之前的实现在衰减到
+ * 不足 1px 时就停，`--distance` 超过约 550 px 时滚不到底，却按请求的距离返回成功（#576）。
+ *
+ * 现在：够整拍的部分按自然幅度一拍一拍地发（不放大单步，一步到位会暴露）；剩下的按比例
+ * 缩放到剩余量——不足一拍的缩小，事件数用完还剩很多的放大。按累计比例取整，每一步都是
+ * 不小于 0 的整数，总和不多不少。
+ */
+export function inertialWheelSteps(
+  distance: number,
+  config: StealthConfig = DEFAULT_STEALTH_CONFIG,
+): number[] {
+  const target = Math.max(0, Math.round(distance));
+  if (target === 0) return [];
+
+  // 一拍的自然序列：峰值起步、指数衰减，衰减到不足 1px 为止
+  const raw: number[] = [];
+  for (let step = 0; step < MAX_STEPS_PER_FLICK; step++) {
+    const d = wheelDelta(step, config);
+    if (d < 1) break;
+    raw.push(d);
+  }
+  const natural = raw.reduce((a, b) => a + b, 0);
+  if (natural <= 0) return [target];
+
+  const steps: number[] = [];
+  let remaining = target;
+  const fullFlicks = Math.min(Math.floor(target / natural), MAX_NATURAL_FLICKS);
+  for (let i = 0; i < fullFlicks; i++) {
+    steps.push(...raw);
+    remaining -= natural;
+  }
+
+  // 剩下的部分按比例缩放：按累计比例取整，最后一步正好补到剩余量
+  let cumRaw = 0;
+  let prev = 0;
+  for (const r of raw) {
+    cumRaw += r;
+    const t = Math.round((cumRaw / natural) * remaining);
+    if (t > prev) steps.push(t - prev);
+    prev = t;
+  }
+  return steps;
+}
+
 // ============================================================
 // Key metadata lookup
 // ============================================================

@@ -75,7 +75,7 @@ describe('Scroll Command', () => {
     const calls = wheelCalls(ctx);
     expect(calls.length).toBeGreaterThanOrEqual(5);
     const sum = calls.reduce((a, c) => a + c[1], 0);
-    expect(sum).toBeLessThanOrEqual(-480); // ≈ -500（末步截断容差）
+    expect(sum).toBe(-500);
     expect(result).toEqual({ success: true, data: { direction: 'up', distance: 500 }, tips: [] });
   });
 
@@ -86,7 +86,7 @@ describe('Scroll Command', () => {
     expect(calls.length).toBeGreaterThanOrEqual(5);
     for (const [, dy] of calls) expect(dy).toBe(0);
     const sum = calls.reduce((a, c) => a + c[0], 0);
-    expect(sum).toBeLessThanOrEqual(-480);
+    expect(sum).toBe(-500);
     expect(result).toEqual({ success: true, data: { direction: 'left', distance: 500 }, tips: [] });
   });
 
@@ -96,18 +96,50 @@ describe('Scroll Command', () => {
     const calls = wheelCalls(ctx);
     expect(calls.length).toBeGreaterThanOrEqual(5);
     const sum = calls.reduce((a, c) => a + c[0], 0);
-    expect(sum).toBeGreaterThanOrEqual(480);
+    expect(sum).toBe(500);
     expect(result).toEqual({ success: true, data: { direction: 'right', distance: 500 }, tips: [] });
   });
 
-  it('should scroll with custom distance: series sums to ~distance', async () => {
+  it('should scroll with custom distance: series sums to exactly the distance', async () => {
     const { scrollCommand } = await import('../../src/commands/scroll.js');
     const result = await scrollCommand.handler({ direction: 'down', distance: 300 }, ctx);
     const calls = wheelCalls(ctx);
     const sum = calls.reduce((a, c) => a + c[1], 0);
-    expect(sum).toBeGreaterThanOrEqual(290);
-    expect(sum).toBeLessThanOrEqual(300);
+    expect(sum).toBe(300);
     expect(result).toEqual({ success: true, data: { direction: 'down', distance: 300 }, tips: [] });
+  });
+
+  it('scrolls the whole distance even when it exceeds one inertial burst (#576)', async () => {
+    // 每个事件之间有一帧的等待，这里把时钟拨快，免得真等上几秒
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { scrollCommand } = await import('../../src/commands/scroll.js');
+      for (const distance of [560, 1000, 2000, 5000]) {
+        vi.mocked(ctx.page.mouse.wheel).mockClear();
+        const run = scrollCommand.handler({ direction: 'down', distance }, ctx);
+        let settled = false;
+        void run.then(() => { settled = true; });
+        for (let i = 0; i < 2000 && !settled; i++) await vi.advanceTimersByTimeAsync(30);
+        expect(settled).toBe(true);
+        const result = await run;
+        const sum = wheelCalls(ctx).reduce((a, c) => a + c[1], 0);
+        expect(sum).toBe(distance);
+        expect(result).toEqual({ success: true, data: { direction: 'down', distance }, tips: [] });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('with XBROWSER_STEALTH=off sends one wheel event carrying the whole distance', async () => {
+    vi.stubEnv('XBROWSER_STEALTH', 'off');
+    try {
+      const { scrollCommand } = await import('../../src/commands/scroll.js');
+      await scrollCommand.handler({ direction: 'down', distance: 2000 }, ctx);
+      expect(wheelCalls(ctx)).toEqual([[0, 2000]]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('should scroll element when selector provided', async () => {

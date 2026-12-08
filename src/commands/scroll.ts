@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { ok } from '@dyyz1993/xcli-core';
 import type { BrowserCommandContext } from '../context.js';
 import { registerCommand } from './command-registry.js';
-import { wheelDelta, rand as sRand, sleep } from '../cdp-driver/stealth.js';
+import { inertialWheelSteps, rand as sRand, sleep } from '../cdp-driver/stealth.js';
 
 export const scrollCommand = registerCommand({
   name: 'scroll',
@@ -33,18 +33,13 @@ export const scrollCommand = registerCommand({
     } else if (process.env.XBROWSER_STEALTH !== 'off') {
       // 惯性序列（d51）：人类滚动 = 峰值起步指数衰减的一串 wheel 事件
       // （每帧一个）。旧实现单事件携带整个 distance —— 一步到位暴露。
-      // wheelDelta 一直在 stealth.ts 里躺着，只是命令路径从没接入。
-      let acc = 0;
-      let step = 0;
-      while (acc < distance && step < 60) {
-        const d = Math.min(wheelDelta(step), distance - acc);
-        if (d < 1) break;
+      // 序列的拆分在 inertialWheelSteps 里：加起来正好是 distance，
+      // 超过一拍的自然总量（约 546 px）时分几拍发（#576）。
+      for (const d of inertialWheelSteps(distance)) {
         await ctx.page.mouse.wheel(
           vertical ? 0 : d * s,
           vertical ? d * s : 0,
         );
-        acc += d;
-        step++;
         // 帧级间隔：惯性期间浏览器每帧派发一个 wheel 事件（16.7ms 基准）
         await sleep(sRand(16, 28));
       }
