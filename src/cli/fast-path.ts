@@ -266,7 +266,9 @@ interface ParsedFastCommand {
 
 const FAST_COMMANDS = new Set([
   'title', 'url', 'back', 'forward', 'refresh',
-  'goto', 'open', 'click', 'fill', 'text', 'html', 'snapshot', 'scroll', 'wait',
+  'goto', 'open', 'click', 'dblclick', 'hover', 'check', 'uncheck',
+  'fill', 'select', 'type', 'press', 'text', 'html', 'snapshot', 'scroll', 'wait',
+  'screenshot', 'eval',
 ]);
 
 const GLOBAL_VALUE_FLAGS = new Set(['--session', '--cdp', '--frame', '--tab', '--target', '--timeout']);
@@ -274,7 +276,7 @@ const GLOBAL_BOOL_FLAGS = new Set(['--json', '-j', '--full', '--bridge', '--clou
 
 /**
  * 解析快路径能 100% 无歧义处理的内置单命令。
- * 遇到任何未知旗标、链式操作符、`--yaml`、`--output`、`--help`、`--` 时直接返回 `null` 退回完整 router。
+ * 遇到任何未知旗标、链式操作符、`--yaml`、非 screenshot 的 `--output`、`--help`、`--` 时直接返回 `null` 退回完整 router。
  */
 export function parseFastBrowserCommand(argv: string[]): ParsedFastCommand | null {
   if (argv.length === 0) return null;
@@ -282,10 +284,9 @@ export function parseFastBrowserCommand(argv: string[]): ParsedFastCommand | nul
 
   for (const token of argv) {
     if (CHAIN_OPERATORS.has(token)) return null;
-    if (token === '--' || token === '--help' || token === '-h' || token === '--yaml' || token === '--output' || token === '-o') {
+    if (token === '--' || token === '--help' || token === '-h' || token === '--yaml' || token.startsWith('--yaml=')) {
       return null;
     }
-    if (token.startsWith('--output=') || token.startsWith('--yaml=')) return null;
   }
   // 单参数里含空格可能是引号包住的链字符串（如 `xbrowser "goto x && title"`）
   if (argv.length === 1 && /\s/.test(argv[0])) return null;
@@ -383,7 +384,11 @@ export function parseFastBrowserCommand(argv: string[]): ParsedFastCommand | nul
       if (globalTimeout !== undefined) params.timeout = globalTimeout;
       break;
     }
-    case 'click': {
+    case 'click':
+    case 'dblclick':
+    case 'hover':
+    case 'check':
+    case 'uncheck': {
       let selector: string | undefined;
       for (let i = 0; i < cmdTokens.length; i++) {
         const t = cmdTokens[i];
@@ -403,7 +408,8 @@ export function parseFastBrowserCommand(argv: string[]): ParsedFastCommand | nul
       params.selector = selector;
       break;
     }
-    case 'fill': {
+    case 'fill':
+    case 'select': {
       let selector: string | undefined;
       let value: string | undefined;
       for (let i = 0; i < cmdTokens.length; i++) {
@@ -428,6 +434,139 @@ export function parseFastBrowserCommand(argv: string[]): ParsedFastCommand | nul
       if (!selector || value === undefined) return null;
       params.selector = selector;
       params.value = value;
+      break;
+    }
+    case 'type': {
+      let selector: string | undefined;
+      let text: string | undefined;
+      let delay: number | undefined;
+      for (let i = 0; i < cmdTokens.length; i++) {
+        const t = cmdTokens[i];
+        if (t === '-s' || t === '--selector') {
+          const val = cmdTokens[++i];
+          if (!val) return null;
+          selector = normalizeSelector(val);
+        } else if (t === '-v' || t === '--value' || t === '--text') {
+          text = cmdTokens[++i];
+          if (text === undefined) return null;
+        } else if (t === '--delay') {
+          const n = Number(cmdTokens[++i]);
+          if (!Number.isFinite(n)) return null;
+          delay = n;
+        } else if (t.startsWith('-') && !/^-\d+(?:\.\d+)?$/.test(t)) {
+          return null;
+        } else if (!selector) {
+          selector = normalizeSelector(t);
+        } else if (text === undefined) {
+          text = t;
+        } else {
+          return null;
+        }
+      }
+      if (!selector || text === undefined) return null;
+      params.selector = selector;
+      params.text = text;
+      if (delay !== undefined) params.delay = delay;
+      break;
+    }
+    case 'press': {
+      let selector: string | undefined;
+      let key: string | undefined;
+      const pos: string[] = [];
+      for (let i = 0; i < cmdTokens.length; i++) {
+        const t = cmdTokens[i];
+        if (t === '-s' || t === '--selector') {
+          const val = cmdTokens[++i];
+          if (!val) return null;
+          selector = normalizeSelector(val);
+        } else if (t === '-v' || t === '--value' || t === '--key') {
+          key = cmdTokens[++i];
+          if (!key) return null;
+        } else if (t.startsWith('-')) {
+          return null;
+        } else {
+          pos.push(t);
+        }
+      }
+      if (!selector && !key) {
+        if (pos.length === 1) key = pos[0];
+        else if (pos.length === 2) { selector = normalizeSelector(pos[0]); key = pos[1]; }
+        else return null;
+      } else if (selector && !key) {
+        if (pos.length !== 1) return null;
+        key = pos[0];
+      } else if (!selector && key) {
+        if (pos.length === 1) selector = normalizeSelector(pos[0]);
+        else if (pos.length > 1) return null;
+      } else if (pos.length > 0) {
+        return null;
+      }
+      if (!key) return null;
+      if (selector) params.selector = selector;
+      params.key = key;
+      break;
+    }
+    case 'screenshot': {
+      let outputPath: string | undefined;
+      let selector: string | undefined;
+      let fullPage = false;
+      let base64 = false;
+      let imgType: string | undefined;
+      for (let i = 0; i < cmdTokens.length; i++) {
+        const t = cmdTokens[i];
+        const eq = t.startsWith('--') ? t.indexOf('=') : -1;
+        const flag = eq === -1 ? t : t.slice(0, eq);
+        const valOf = (): string | undefined => (eq === -1 ? cmdTokens[++i] : t.slice(eq + 1));
+        if (flag === '--output' || flag === '-o' || flag === '--path') {
+          outputPath = valOf();
+          if (!outputPath) return null;
+        } else if (flag === '--selector' || flag === '-s') {
+          selector = valOf();
+          if (!selector) return null;
+        } else if (flag === '--type') {
+          imgType = valOf();
+          if (!imgType) return null;
+        } else if (flag === '--full-page' || flag === '--fullPage') {
+          fullPage = eq === -1 ? true : t.slice(eq + 1) !== 'false';
+        } else if (flag === '--base64') {
+          base64 = eq === -1 ? true : t.slice(eq + 1) !== 'false';
+        } else if (t.startsWith('-')) {
+          return null;
+        } else if (!outputPath) {
+          outputPath = t;
+        } else {
+          return null;
+        }
+      }
+      params.fullPage = fullPage;
+      params.base64 = base64;
+      if (imgType) params.type = imgType;
+      if (selector) params.selector = selector;
+      if (outputPath) params.output = outputPath;
+      break;
+    }
+    case 'eval': {
+      // --file / --script-b64 / 未知长旗标（如 --bogus）一律退回 router 走 handleEvalScript（保留 #579 报错与文件读取）
+      const scriptLines: string[] = [];
+      const expressionLines: string[] = [];
+      for (let i = 0; i < cmdTokens.length; i++) {
+        const t = cmdTokens[i];
+        const eq = t.startsWith('--') ? t.indexOf('=') : -1;
+        const flag = eq === -1 ? t : t.slice(0, eq);
+        if (flag === '--expression') {
+          const val = eq === -1 ? cmdTokens[++i] : t.slice(eq + 1);
+          if (val === undefined) return null;
+          expressionLines.push(val);
+          continue;
+        }
+        if (flag === '--file' || flag === '--script-b64' || t === '-o') return null;
+        if (/^--[a-zA-Z][a-zA-Z0-9-]+$/.test(flag)) return null;
+        scriptLines.push(t);
+      }
+      const script = (expressionLines.length ? expressionLines : scriptLines).join('\n');
+      if (!script.trim()) return null;
+      params['script-b64'] = Buffer.from(script, 'utf8').toString('base64url');
+      if (globalFrame) params.frame = globalFrame;
       break;
     }
     case 'text':
@@ -552,7 +691,7 @@ export function parseFastBrowserCommand(argv: string[]): ParsedFastCommand | nul
 
   if (target) params._target = target;
   if (tabIndex !== undefined) params._tabIndex = tabIndex;
-  if (globalFrame) params._frame = globalFrame;
+  if (globalFrame && cmdName !== 'eval') params._frame = globalFrame;
 
   const effectiveCloud = !cdpEndpoint && !bridge && cloud;
   const effectiveHeaded = !cdpEndpoint && !bridge && !effectiveCloud && headed;
@@ -718,7 +857,62 @@ export async function tryFastPath(argv: string[]): Promise<string | null> {
     return `fast:daemon:${parsed.command}`;
   }
 
-  // text 模式
+  // text 模式：eval 沿用 printChainResult 形态（`[OK] eval\n     result: ...` / `[FAIL] eval: ...`），
+  // 保持与 handleEvalScript 文本输出一致（供 harness 与既有脚本正则解析）
+  if (parsed.command === 'eval') {
+    const stepRaw = parsed.full ? 'eval --full' : 'eval';
+    if (!result.success) {
+      console.error(`[FAIL] ${stepRaw}: ${result.message || 'Command failed'}`);
+      process.exitCode = 1;
+      markStartupPhase('output');
+      return 'fast:daemon:eval';
+    }
+    const evalLines: string[] = [`[OK] ${stepRaw}`];
+    if (result.data && typeof result.data === 'object' && !Array.isArray(result.data)) {
+      const d = result.data as Record<string, unknown>;
+      const obj = 'success' in d && 'data' in d && d.data && typeof d.data === 'object'
+        ? (d.data as Record<string, unknown>)
+        : d;
+      for (const [k, v] of Object.entries(obj)) {
+        if (k !== 'ok') {
+          evalLines.push(`     ${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`);
+        }
+      }
+    }
+    const renderedEval = evalLines.join('\n');
+    if (!parsed.full && renderedEval.length > maxChars) {
+      const { capOutput, formatCapNotice, resolveOutputCap } = await import('./output-cap.js');
+      const { printChainResult } = await import('./chain-output.js');
+      const capped = capOutput('eval', result.data, { mode: 'text', full: false });
+      const tips = capped.truncated
+        ? [...(result.tips ?? []), { level: 'info' as const, message: formatCapNotice('eval', capped, resolveOutputCap().maxChars) }]
+        : result.tips;
+      printChainResult({
+        success: true,
+        steps: [{
+          command: 'eval',
+          raw: stepRaw,
+          success: true,
+          data: capped.data,
+          message: result.message,
+          tips: tips as Parameters<typeof printChainResult>[0]['steps'][number]['tips'],
+          duration: result.duration ?? 0,
+        }],
+        totalDuration: result.duration ?? 0,
+      });
+      markStartupPhase('output-capped');
+      return 'fast:daemon:eval';
+    }
+    console.log(renderedEval);
+    for (const raw of result.tips ?? []) {
+      const { message } = tipInfo(raw);
+      if (message) console.log(`  💡 ${message}`);
+    }
+    markStartupPhase('output');
+    return 'fast:daemon:eval';
+  }
+
+  // text 模式（其余命令）
   if (!result.success) {
     const msg = result.message || 'Command failed';
     const prefix = wantsColor(process.stderr) ? '\u001b[31mError:\u001b[0m' : 'Error:';

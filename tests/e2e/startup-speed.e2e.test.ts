@@ -9,7 +9,8 @@
  */
 import { describe, it, expect, afterAll } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canRunRealBrowser } from './helpers/cloud-or-chrome.js';
@@ -108,5 +109,21 @@ maybeDescribe('#582 warm daemon commands hit the zero-xcli-core fast path', () =
     expect(jsonRes.code).toBe(0);
     expect(JSON.parse(jsonRes.out)).toMatchObject({ success: true, command: 'title', data: { title: 'Warm Speed' } });
     expect(jsonRes.err).toContain('[xbrowser:timing] path=fast:daemon:title');
+
+    const evalRes = await runCli([...sess, 'eval', 'document.title'], { XBROWSER_STARTUP_TIMING: '1' });
+    expect(evalRes.code).toBe(0);
+    expect(evalRes.out).toContain('[OK] eval');
+    expect(evalRes.out).toContain('result: Warm Speed');
+    expect(evalRes.err).toContain('[xbrowser:timing] path=fast:daemon:eval');
+
+    const shotPath = join(tmpdir(), `xb-fast-shot-${process.pid}.png`);
+    try {
+      const shotRes = await runCli([...sess, 'screenshot', '--output', shotPath], { XBROWSER_STARTUP_TIMING: '1' });
+      expect(shotRes.code).toBe(0);
+      expect(existsSync(shotPath)).toBe(true);
+      expect(shotRes.err).toContain('[xbrowser:timing] path=fast:daemon:screenshot');
+    } finally {
+      if (existsSync(shotPath)) unlinkSync(shotPath);
+    }
   }, 60_000);
 });

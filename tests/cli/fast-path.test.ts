@@ -43,6 +43,31 @@ describe('parseFastBrowserCommand (#582)', () => {
       command: 'scroll',
       params: { direction: 'down', distance: 1000 },
     });
+    expect(parseFastBrowserCommand(['select', '#dept', 'design'])).toMatchObject({
+      command: 'select',
+      params: { selector: '#dept', value: 'design' },
+    });
+    expect(parseFastBrowserCommand(['check', '#terms'])).toMatchObject({
+      command: 'check',
+      params: { selector: '#terms' },
+    });
+    expect(parseFastBrowserCommand(['press', 'Enter'])).toMatchObject({
+      command: 'press',
+      params: { key: 'Enter' },
+    });
+    expect(parseFastBrowserCommand(['screenshot', '--output', '/tmp/a.png', '--full-page'])).toMatchObject({
+      command: 'screenshot',
+      params: { output: '/tmp/a.png', fullPage: true, base64: false },
+    });
+    expect(parseFastBrowserCommand(['eval', 'document.title', '--json'])).toMatchObject({
+      command: 'eval',
+      params: { 'script-b64': Buffer.from('document.title', 'utf8').toString('base64url') },
+      mode: 'json',
+    });
+    expect(parseFastBrowserCommand(['eval', '--expression', '1+1', '--frame', 'sub'])).toMatchObject({
+      command: 'eval',
+      params: { 'script-b64': Buffer.from('1+1', 'utf8').toString('base64url'), frame: 'sub' },
+    });
   });
 
   it('returns null (falls back to full router) for unknown flags, --help, --yaml, --output, chains, and --', () => {
@@ -55,6 +80,8 @@ describe('parseFastBrowserCommand (#582)', () => {
     expect(parseFastBrowserCommand(['goto', 'https://example.com', '&&', 'title'])).toBeNull();
     expect(parseFastBrowserCommand(['fill', '--', '#q', '-item'])).toBeNull();
     expect(parseFastBrowserCommand(['screenshot', '--fullpage'])).toBeNull();
+    expect(parseFastBrowserCommand(['eval', '--bogus', '1', '1+1'])).toBeNull();
+    expect(parseFastBrowserCommand(['eval', '--file', 'a.js'])).toBeNull();
   });
 });
 
