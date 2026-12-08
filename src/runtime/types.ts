@@ -28,6 +28,11 @@ export interface AgentObservation {
   title: string;
   /** 页面状态哈希；actOnPage 用它做 ref staleness（过期）检测 */
   screenHash: string;
+  /**
+   * 页面（或 --selector 限定的范围）里一共采集到多少个目标；targets 只装了前 limit 个。
+   * 没有这个字段时按 targets.length 算。
+   */
+  total?: number;
   targets: AgentTarget[];
   compact?: string;
   selectors?: Record<string, string>;
