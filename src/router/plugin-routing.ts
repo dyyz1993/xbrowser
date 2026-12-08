@@ -30,6 +30,7 @@ import {
 } from '../browser.js';
 import { buildRestoreTips, buildSessionDiskMeta, SessionRestoreError } from '../browser/restore-types.js';
 import { buildViewerUrl } from '../utils/viewer-url.js';
+import { assertNoHandoffGate } from '../human-handoff-gate.js';
 import { attachDetectAntiBot } from '../context.js';
 import { loadHooks } from '../hooks/loader.js';
 import { outputEnvelope, outputError, outputResult } from '../cli/output.js';
@@ -509,6 +510,30 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
                 outputLoginRequired(result, mode);
               }
               return true;
+            }
+
+            // #554: 本地插件入口在人工接管期间同样阻断页面写操作
+            if (needsBrowser) {
+              const gate = await assertNoHandoffGate(sessionName);
+              if (gate.blocked) {
+                const msg = `Session "${sessionName}" is in a human handoff (${gate.handoffId}): ${gate.reason}. Plugin "${command}.${subCommand}" is paused until the user continues.`;
+                const tips = [
+                  `会话 "${sessionName}" 当前由人工接管中（${gate.handoffId}），插件操作已暂停`,
+                  ...(gate.viewerUrl ? [`Viewer: ${gate.viewerUrl}`] : []),
+                ];
+                if (mode === 'json' || mode === 'yaml') {
+                  outputEnvelope(
+                    { success: false, data: { ...gate, owner: 'human' }, message: msg, tips, duration: 0 },
+                    { command: `${command} ${subCommand}` },
+                    mode,
+                  );
+                } else {
+                  outputError(`[HUMAN_HANDOFF] ${msg}`);
+                  for (const line of tips) console.error(`  \u{1F4A1} ${line}`);
+                }
+                process.exitCode = 1;
+                return true;
+              }
             }
 
             const cmdHooks = await loadHooks();

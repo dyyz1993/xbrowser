@@ -7,6 +7,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ManagedSession } from '../browser/state.js';
+import { getActiveHandoffGate } from '../human-handoff-gate.js';
 import type { SessionActivityTracker } from './session-activity.js';
 import { overviewHTML } from './overview-template.js';
 
@@ -18,6 +19,10 @@ export interface OverviewSessionItem {
   name: string;
   mode: OverviewSessionMode;
   state: OverviewSessionState;
+  /** #554: 当前控制方（human | agent），便于外部查询解释现在由谁操作 */
+  controller: 'human' | 'agent';
+  /** #554: 活跃交接的唯一标识 */
+  handoffId?: string;
   needsHumanReason?: string;
   url: string | null;
   tabs: number;
@@ -123,14 +128,16 @@ export function buildOverviewPayload(deps: OverviewDeps): OverviewPayload {
     const mode = resolveMode(s);
     const snap = deps.activity.getSnapshot(s.name);
     const waitingHuman = deps.isHumanWaitActive(s.name);
+    const activeHandoff = getActiveHandoffGate(s.name);
     const failClosedHuman = snap.needsHuman;
     const isRunning = snap.running || deps.isManagedBusy(s.name);
 
     let state: OverviewSessionState = 'idle';
     let needsHumanReason: string | undefined;
-    if (waitingHuman || failClosedHuman) {
+    const isHumanControlled = waitingHuman || Boolean(activeHandoff) || Boolean(failClosedHuman);
+    if (isHumanControlled) {
       state = 'needs-human';
-      needsHumanReason = failClosedHuman?.reason ?? '等待人工介入';
+      needsHumanReason = activeHandoff?.reason ?? failClosedHuman?.reason ?? '等待人工介入';
     } else if (isRunning) {
       state = 'running';
     }
@@ -141,6 +148,8 @@ export function buildOverviewPayload(deps: OverviewDeps): OverviewPayload {
       name: s.name,
       mode,
       state,
+      controller: isHumanControlled ? 'human' : 'agent',
+      ...(activeHandoff ? { handoffId: activeHandoff.handoffId } : {}),
       ...(needsHumanReason ? { needsHumanReason } : {}),
       url: safeUrl(s),
       tabs: safeTabCount(s),

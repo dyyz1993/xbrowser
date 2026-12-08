@@ -90,6 +90,7 @@ function createWorkspace({ getUrl, send }) {
   const resume = $('handoff-done');
   let connected = false;
   let waiting = false;
+  let activeHandoffId = '';
   let lastUrl = '';
   let renderedTabs = '';
 
@@ -113,6 +114,7 @@ function createWorkspace({ getUrl, send }) {
 
   function showTabs(message) {
     waiting = message.handoffWaiting === true;
+    activeHandoffId = waiting && typeof message.handoffId === 'string' ? message.handoffId : '';
     showConnection(connected);
     const tabs = Array.isArray(message.tabs) ? message.tabs : [];
     const editable = message.readOnly !== true && tabs.length > 0;
@@ -168,17 +170,29 @@ function createWorkspace({ getUrl, send }) {
     bound() { send({type:'workspace_request'}); },
     close() {
       waiting = false;
+      activeHandoffId = '';
       renderedTabs = '';
       enableControls(false);
       for (const button of tabList.querySelectorAll('button')) button.disabled = true;
       showConnection(false);
     },
     frame() { updateUrl(getUrl()); },
+    getHandoffId() { return activeHandoffId; },
     message(message) {
       if (message.type === 'workspace_state') { showTabs(message); return true; }
       if (message.type === 'workspace_error') { error.textContent = message.message; error.hidden = false; return true; }
-      if (message.type === 'captcha-detected') { waiting = true; showConnection(connected); }
-      if (message.type === 'resolved' || message.type === 'handoff-timeout') { waiting = false; showConnection(connected); }
+      if (message.type === 'captcha-detected') {
+        waiting = true;
+        if (typeof message.handoffId === 'string') activeHandoffId = message.handoffId;
+        showConnection(connected);
+      }
+      if (message.type === 'resolved' || message.type === 'handoff-timeout') {
+        if (!message.handoffId || !activeHandoffId || message.handoffId === activeHandoffId) {
+          waiting = false;
+          activeHandoffId = '';
+        }
+        showConnection(connected);
+      }
       return false;
     },
   };
