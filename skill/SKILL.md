@@ -3,15 +3,23 @@ name: xbrowser
 description: >
   xbrowser — browser automation CLI with plugin system, CDP driver, recording/replay,
   viewer/captcha interaction, and marketplace publishing.
-  Use when: developing xbrowser plugins, writing/modifying .xcli/plugins/,
+  Use when: driving a browser for someone from the command line — opening, reading or
+  scrolling a page, extracting content, clicking and typing, taking a screenshot, checking
+  or reusing a login; doing any of that in the user's own already-open Chrome (chrome-bridge,
+  `--bridge`), in the cloud browser (`--cloud`) or over a debugging port (`--cdp`);
+  AND when developing xbrowser plugins, writing/modifying .xcli/plugins/,
   publishing plugins to marketplace, building/testing xbrowser core, debugging CDP connections,
   recording/replaying browser flows, implementing login/captcha handling, adding new commands,
   understanding project architecture, writing plugin tests.
-  Triggers: "xbrowser plugin", "plugin convention", "marketplace publish",
+  Triggers: "用我现有的浏览器", "我当前的浏览器", "别开新的浏览器", "复用登录态", "在我的 Chrome 里",
+  "看看这个网页", "读一下页面", "刷一下", "看评论", "滚动一下", "截图给我",
+  "use my browser", "my own Chrome", "logged-in", "chrome-bridge", "open url", "read page",
+  "scroll", "screenshot",
+  "xbrowser plugin", "plugin convention", "marketplace publish",
   "xbrowser dev", "xbrowser development", "xbrowser build/test", "plugin contract",
   "result schema", "loginConfig", "requiresLogin", "CDP driver",
   "xbrowser viewer", "preview", "captcha", "recording", "replay", "plugin test",
-  "open url", "XBROWSER_CDP", "XBROWSER_SESSION",
+  "XBROWSER_CDP", "XBROWSER_SESSION",
   "upload file", "文件上传", "file chooser", "file input", "setInputFiles",
   "setFiles", "附件上传", "上传图片", "参考图".
 ---
@@ -140,6 +148,8 @@ import {
 
 ## CLI Usage
 
+**先查再手写**：读某个站的时间线、回复、搜索结果这类需求，先看有没有现成的站点命令——`xbrowser plugin list`、`xbrowser plugin search <站点>`（例如 `xbrowser twitter timeline --username <名>`、`xbrowser twitter replies --id <推文 id>`）。内置命令的全表见下面的 Built-in Commands，参数用 `xbrowser <command> --help` 查。
+
 ### Browser Sessions
 
 ```bash
@@ -177,7 +187,28 @@ xbrowser chrome-bridge serve    # ② status 报未启动 → 起服务（独立
 xbrowser chrome-bridge revive   # ③ 服务在但 clients=0 → 唤醒扩展 SW（只开一个新标签页）
 ```
 
-通了之后，按场景选入口：
+通了之后，**首选粘性会话**：第一条命令带 `--bridge`，之后的内置命令照常写，都跑在用户自己的 Chrome 里（后台任务组，带全部登录态）：
+
+```bash
+xbrowser goto https://example.com --session work --bridge        # 开任务组；这个会话名之后一直是桥
+xbrowser text --session work                                     # 读页面（--selector 只读一块）
+xbrowser scroll --direction down --distance 1500 --session work  # 滚动（后台 tab 上走页内滚动，见 #561）
+xbrowser eval "document.querySelectorAll('article').length" --session work
+xbrowser wait --selector "article" --timeout 10000 --session work   # 等元素出现；waitForTimeout <ms> 等固定时间
+xbrowser screenshot --output shot.png --session work
+xbrowser myplugin mycmd --session work                           # 插件命令走同一个粘性会话
+xbrowser session close --session work                            # 收尾：关掉任务组
+```
+
+**后台 tab 三件套**（任务 tab 默认在后台，这三条决定读得到读不到）：
+
+1. **滚动后页面不一定重渲染**——后台 tab 的渲染被节流，虚拟列表站点（X / 微博的时间线）滚了也不出下一批。读之前补一句 `xbrowser eval "window.dispatchEvent(new Event('resize'))" --session work`。
+2. **进详情页用 `goto <url>`，不要点击**——后台 tab 上可信点击会被 Chrome 丢弃（报 `[bridge-input] 页面不可见`）。必须真点击时先 `xbrowser chrome-bridge exec --cmd tab-activate --tab-id <id>`：这会把用户的前台切过去，先确认可以。
+3. **没有事件类能力**——网络捕获、`waitForEvent` 在桥会话里会报未支持；`navigate` 返回 ok 也不等于渲染完。等元素用 `wait --selector`，否则轮询 `eval`。
+
+`eval` 用位置参数写（`xbrowser eval "<js>"`）；多行脚本每个带引号的参数是一行。含引号的长表达式放进文件再用 `xbrowser run <file>`，别在 shell 里手搓转义。
+
+需要更细的控制（接管用户当前 tab、按坐标点、传文件）时才下到原始命令：
 
 ```bash
 xbrowser chrome-bridge task open --name <task> --url <url>  # 新建受控 tab（后台采集/发布任务首选，可 finish 清理）
@@ -186,6 +217,8 @@ xbrowser chrome-bridge exec --cmd evaluate --args '{...}' --tab-id <id>  # 在�
 xbrowser chrome-bridge exec --cmd click --args '{"selector":"#btn","tabId":<id>}'   # 受信任点击（server 编排：定位 + 检查 → trustedClick）
 xbrowser chrome-bridge finish                               # 收尾：自建 tab 关闭，用户 tab 脱组保留
 ```
+
+`exec --cmd` 能用的命令：`navigate` / `evaluate` / `click` / `fill` / `type` / `setFiles` / `smartClick` / `smartType` / `tabs` / `screenshot` / `url` / `ping` / `cdp` / `task-open` / `task-close` / `task-status` / `task-list` / `tab-activate` / `tab-reload` / `tab-move` / `win-open` / `win-close` / `input-health`。`--session` 在 `chrome-bridge` 子命令里是 `--task` 的别名（任务组名），和 `--session <名> --bridge` 的粘性会话是两回事。
 
 `exec --cmd click` 是真实鼠标点击（isTrusted=true，#445 第 1 条）：server 先用一条不含 click 的 evaluate 定位并检查目标（找不到 / 在 iframe 里 / 不可见 / 被遮挡 → 报原因，不点），再 `trustedClick {x, y}`；disabled 控件不点（回 `skipped: 'disabled'`）。`exec --cmd evaluate` 里手写的 `el.click()` 仍只有「拒绝 + 替代指引」。
 
@@ -289,7 +322,7 @@ xbrowser preview --session s1  # Preview specific session
 | Navigate | `goto`/`open`, `back`, `forward`, `refresh`, `title`, `url` |
 | Interact | `click`, `fill`, `type`, `press`, `select`, `check`, `hover`, `dblclick`, `smart-click`, `smart-type`, `profile` |
 | Query | `text`, `html`, `eval` |
-| Wait | `wait`, `waitFor`, `observe`, `act` |
+| Wait | `wait`（等元素）, `waitForTimeout`（等固定毫秒）, `waitFor`, `observe`, `act` |
 | Screenshot | `screenshot` |
 | Scrape | `scrape`, `crawl`, `search`, `map`, `network` |
 | Snapshot | `snapshot`, `structure`, `find` |
