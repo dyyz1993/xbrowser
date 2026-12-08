@@ -61,7 +61,6 @@ import { getPluginLoader as getPluginLoaderSingleton } from '../utils/plugin-sin
 import { buildViewerUrl } from '../utils/viewer-url.js';
 
 const activeRecorders = new Map<string, SessionRecorder>();
-const replayResumeResolvers = new Map<string, () => void>();
 
 /**
  * The recorder action a CLI command injects (action type, raw selector, value).
@@ -124,6 +123,8 @@ export function createRPCHandler(): RPCHandler & {
 } {
   let previewWS: WSServer | null = null;
   const managedRuns = new Set<string>();
+  const replayResumeResolvers = new Map<string, (shouldContinue?: boolean) => void>();
+  const resumedReplaySessions = new Set<string>();
   const activity = new SessionActivityTracker();
   const INTERACTION_COMMANDS = new Set([
     'click', 'fill', 'type', 'press', 'select', 'check', 'hover', 'dblclick', 'scroll',
@@ -506,6 +507,12 @@ export function createRPCHandler(): RPCHandler & {
     // 报成功却留下分组，而且同名会话下次仍粘回那个旧 tab。必须排在 closeSessionByName
     // 前面——它对不在内存的会话会直接删 meta，之后就无从得知任务组名了。
     if (!inMemory) await closeDetachedBridgeSession(name);
+    const pendingReplay = replayResumeResolvers.get(name);
+    if (pendingReplay) {
+      replayResumeResolvers.delete(name);
+      pendingReplay(false);
+    }
+    resumedReplaySessions.delete(name);
     await closeSessionByName(name);
     removeSession(name);
     activity.clear(name);
@@ -1123,14 +1130,32 @@ export function createRPCHandler(): RPCHandler & {
     return { ok: true, checkpoint: cp };
   }
 
-  async function handleReplayResume(_params: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> {
-    const resolver = replayResumeResolvers.get('default');
+  async function handleReplayResume(
+    params: Record<string, unknown>,
+  ): Promise<{ ok: boolean; session: string; code?: 'NO_PAUSED_REPLAY' | 'ALREADY_RESUMED'; error?: string }> {
+    const rawSession = typeof params.session === 'string' ? params.session.trim() : '';
+    const sessionName = rawSession || 'default';
+    const resolver = replayResumeResolvers.get(sessionName);
     if (!resolver) {
-      return { ok: false, error: 'No paused replay to resume' };
+      if (resumedReplaySessions.has(sessionName)) {
+        return {
+          ok: false,
+          code: 'ALREADY_RESUMED',
+          session: sessionName,
+          error: `Paused replay for session "${sessionName}" was already resumed`,
+        };
+      }
+      return {
+        ok: false,
+        code: 'NO_PAUSED_REPLAY',
+        session: sessionName,
+        error: `No paused replay to resume for session "${sessionName}"`,
+      };
     }
-    resolver();
-    replayResumeResolvers.delete('default');
-    return { ok: true };
+    replayResumeResolvers.delete(sessionName);
+    resumedReplaySessions.add(sessionName);
+    resolver(true);
+    return { ok: true, session: sessionName };
   }
 
   async function handleReplay(params: Record<string, unknown>): Promise<PlaybackResult & { ok: boolean }> {
@@ -1217,18 +1242,24 @@ export function createRPCHandler(): RPCHandler & {
     }
 
     // Legacy format — use PlaybackEngine
+    resumedReplaySessions.delete(sessionName);
     const engine = PlaybackEngine.fromFile(session.page, file);
-    const result = await engine.play({
-      slowMo,
-      onCheckpoint: async (checkpoint) => {
-        return new Promise<boolean>((resolve) => {
-          replayResumeResolvers.set(sessionName, () => resolve(true));
-          console.log(`[replay] Checkpoint reached: [${checkpoint.type}] ${checkpoint.hint}`);
-          console.log('[replay] Send "replay:resume" RPC to continue.');
-        });
-      },
-    });
-    return normalizeReplayResult({ ok: result.success, ...result });
+    try {
+      const result = await engine.play({
+        slowMo,
+        onCheckpoint: async (checkpoint) => {
+          return new Promise<boolean>((resolve) => {
+            resumedReplaySessions.delete(sessionName);
+            replayResumeResolvers.set(sessionName, (shouldContinue = true) => resolve(shouldContinue));
+            console.log(`[replay] Checkpoint reached (${sessionName}): [${checkpoint.type}] ${checkpoint.hint}`);
+            console.log(`[replay] Send "replay:resume" RPC for session "${sessionName}" to continue.`);
+          });
+        },
+      });
+      return normalizeReplayResult({ ok: result.success, ...result });
+    } finally {
+      replayResumeResolvers.delete(sessionName);
+    }
   }
 
   /**
