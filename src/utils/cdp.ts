@@ -46,7 +46,15 @@ export async function resolveCDPEndpoint(raw: string): Promise<string> {
 
   if (/^\d+$/.test(raw)) {
     const port = raw;
-    const httpResp = await fetchNoProxy(`http://localhost:${port}/json/version`);
+    let httpResp: globalThis.Response;
+    try {
+      httpResp = await fetchNoProxy(`http://localhost:${port}/json/version`);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `可能未连接到浏览器：无法访问 localhost:${port}/json/version（${reason}）。请确认该端口上有 Chrome 运行（--remote-debugging-port=${port}）。`,
+      );
+    }
     const data = (await httpResp.json()) as { webSocketDebuggerUrl?: string };
     if (!data.webSocketDebuggerUrl) {
       throw new Error(`Could not discover CDP endpoint from localhost:${port}`);

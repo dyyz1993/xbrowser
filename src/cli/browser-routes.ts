@@ -682,27 +682,24 @@ export async function handleBrowserCommand(
 	    : result.tips;
 	  const forOutput = capNotice ? { ...result, data: outputCap.data, tips: resultTips } : result;
 
-	  if (mode === 'json' || mode === 'yaml') {
-	    outputEnvelope(forOutput, { command: cmdName }, mode);
-	  } else if (!result.success) {
-	    outputError(result.message || 'Command failed');
-	  } else {
-	    // Detect "silent empty" — command succeeded but returned no meaningful data.
-	    // This usually means no browser page is connected (e.g. about:blank with no title).
-	    const data = outputCap.data as Record<string, unknown> | null;
-	    const isEmptyResult = data && typeof data === 'object' &&
-	      Object.values(data).every(v => v === '' || v === null || v === undefined);
-		    if (isEmptyResult) {
-		      const hint = cdpEndpoint
-		        ? `可能未连接到浏览器。请确认 ${cdpEndpoint} 上有 Chrome 运行（--remote-debugging-port）。`
-		        : '可能未连接到浏览器。请使用 --cdp <endpoint> 连接，或安装 cdp-tunnel 复用已有 Chrome。';
-		      outputResult(outputCap.data, mode);
-		      outputError(`\n  ⚠️  ${hint}`);
-		      process.exit(1);
-		    } else {
-	      outputResult(outputCap.data, mode);
-	    }
-	  }
+		  if (mode === 'json' || mode === 'yaml') {
+		    outputEnvelope(forOutput, { command: cmdName }, mode);
+		  } else if (!result.success) {
+		    const msg = result.message || 'Command failed';
+		    outputError(msg);
+		    // 真正连不上 CDP 时（result.success === false）才给连接提示；
+		    // 以前按「data 字段全为空」猜无连接，导致无标题页（about:blank / data:）的 title
+		    // 在文本模式下误退出 1 并报错（#603）
+		    if (
+		      cdpEndpoint
+		      && /ECONNREFUSED|fetch failed|WebSocket|Could not (?:discover|connect)|ENOTFOUND/i.test(msg)
+		      && !msg.includes('--remote-debugging-port')
+		    ) {
+		      outputWarnings([`可能未连接到浏览器。请确认 ${cdpEndpoint} 上有 Chrome 运行（--remote-debugging-port）。`]);
+		    }
+		  } else {
+		    outputResult(outputCap.data, mode);
+		  }
 	  // Warn / error tips are not JSON-only (issue #523): text mode gets them on
 	  // stderr too, same ⚠️ marker; stdout's data format is untouched.
 	  // The cap notice (info tip) is invisible in text mode's tips — it carries
