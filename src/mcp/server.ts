@@ -23,6 +23,7 @@ import { describePlugin, discoverPlugins, listInstalledPlugins, DISCOVERY_SOURCE
 import { analyzePlugin } from '../plugin/access-report.js';
 import { validatePluginDir } from '../plugin/validate.js';
 import { PluginInstaller } from '../plugin/installer.js';
+import { capOutput, formatCapNotice, resolveOutputCap } from '../cli/output-cap.js';
 import { existsSync } from 'fs';
 import { resolve } from 'path';
 import { version as xbrowserVersion } from '../version.js';
@@ -101,6 +102,7 @@ export const TOOLS: McpTool[] = [
         kind: { type: 'string', enum: ['text', 'html', 'title', 'url'] },
         selector: { type: 'string', description: 'Optional CSS selector to scope the read' },
         session: { type: 'string', description: 'Session name (default: mcp)' },
+        full: { type: 'boolean', description: 'Return the uncapped output' },
       },
       required: ['kind'],
     },
@@ -127,6 +129,7 @@ export const TOOLS: McpTool[] = [
         output: { type: 'string', description: 'Output PNG path' },
         fullPage: { type: 'boolean' },
         session: { type: 'string', description: 'Session name (default: mcp)' },
+        full: { type: 'boolean', description: 'Return the uncapped output' },
       },
     },
   },
@@ -138,6 +141,7 @@ export const TOOLS: McpTool[] = [
       properties: {
         action: { type: 'string', enum: ['list', 'top', 'analyze'] },
         session: { type: 'string', description: 'Session name (default: mcp)' },
+        full: { type: 'boolean', description: 'Return the uncapped output' },
       },
       required: ['action'],
     },
@@ -388,6 +392,7 @@ export const TOOLS: McpTool[] = [
         fullPage: { type: 'boolean', description: 'Capture the full scrollable page' },
         session: { type: 'string', description: 'Session name (default: mcp)' },
         bridge: { type: 'boolean', description: 'Run in the user own Chrome' },
+        full: { type: 'boolean', description: 'Return the uncapped output' },
       },
     },
   },
@@ -518,10 +523,25 @@ function extraFrom(args: Record<string, unknown>): { bridge?: boolean } | undefi
   return args.bridge === true ? { bridge: true } : undefined;
 }
 
+/**
+ * #571: MCP 工具的返回与 CLI 输出走的是同一个上下文——大返回同样截断落盘。
+ * 工具可以带 `full: true` 拿全文。command 用底层命令名（eval/html/...），
+ * 提示里的"怎么少拿"才对得上。
+ */
+function cappedText(command: string, v: unknown, full?: boolean): { content: Array<{ type: string; text: string }> } {
+  const capped = capOutput(command, v, { mode: 'json', full: full === true });
+  const notice = capped.truncated ? formatCapNotice(command, capped, resolveOutputCap().maxChars) : undefined;
+  const payload = notice && typeof capped.data === 'object' && capped.data !== null
+    ? { ...capped.data as Record<string, unknown>, notice }
+    : notice ? { result: capped.data, notice } : capped.data;
+  return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+}
+
 /** 工具实现入口（导出供测试直接调用；stdio 循环也走这里） */
 export async function runTool(name: string, args: Record<string, unknown>): Promise<{ content: Array<{ type: string; text: string }> }> {
   const session = (args.session as string) || DEFAULT_SESSION;
   const sessionOpts = { sessionName: session };
+  const full = args.full === true;
   const text = (v: unknown) => ({ content: [{ type: 'text', text: JSON.stringify(v, null, 2) }] });
   switch (name) {
     case 'browser_navigate': {
@@ -535,19 +555,19 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
       const command = args.command as string;
       const cmdArgs = (args.args as Record<string, unknown>) || {};
       const result = await executeCommand(command, cmdArgs, session, {});
-      return text(result);
+      return cappedText(command, result, full);
     }
     case 'browser_read': {
       const kind = args.kind as string;
       const params: Record<string, unknown> = {};
       if (args.selector) params.selector = args.selector;
       const result = await executeCommand(kind, params, session, {});
-      return text(result);
+      return cappedText(kind, result, full);
     }
     case 'browser_snapshot': {
       const params: Record<string, unknown> = { interactiveOnly: args.interactiveOnly !== false };
       const result = await executeCommand('snapshot', params, session, {});
-      return text(result);
+      return cappedText('snapshot', result, full);
     }
     case 'browser_screenshot': {
       const params: Record<string, unknown> = {
@@ -555,11 +575,11 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
         ...(args.fullPage ? { fullPage: true } : {}),
       };
       const result = await executeCommand('screenshot', params, session, {});
-      return text(result);
+      return cappedText('screenshot', result, full);
     }
     case 'browser_network': {
       const result = await executeCommand(`network:${args.action}`, {}, session, {});
-      return text(result);
+      return cappedText(`network:${args.action}`, result, full);
     }
     case 'browser_replay': {
       const params: Record<string, unknown> = {

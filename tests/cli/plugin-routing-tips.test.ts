@@ -667,6 +667,23 @@ describe('plugin commands follow the --bridge session switch', () => {
     expect((mockForwardPluginExec.mock.calls[0] as unknown[])[5]).toBe(false);
   });
 
+  it('accepts --full (the output-cap switch) as a global option', async () => {
+    // 与 --bridge 同理：不在全局 flag 白名单里的话，插件命令一带它就被判 Unknown parameter
+    setupLoaderWithSites([createMockSite()]);
+    mockForwardPluginExec.mockResolvedValue({ success: true, data: { ok: 1 }, duration: 2 });
+
+    const handled = await handlePluginOrChainRoute(buildRequest({
+      command: 'mysite',
+      cmdArgs: ['mycmd', '--full'],
+      argv: ['mysite', 'mycmd', '--full'],
+      options: { full: true },
+    }));
+
+    expect(handled).toBe(true);
+    expect(mockOutputError).not.toHaveBeenCalled();
+    expect(mockForwardPluginExec).toHaveBeenCalled();
+  });
+
   it('still rejects flags that are neither parameters nor global options', async () => {
     setupLoaderWithSites([createMockSite()]);
 

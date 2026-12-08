@@ -32,6 +32,8 @@ import { buildViewerUrl } from '../utils/viewer-url.js';
 import { attachDetectAntiBot } from '../context.js';
 import { loadHooks } from '../hooks/loader.js';
 import { outputEnvelope, outputError, outputResult } from '../cli/output.js';
+import { capOutput, formatCapNotice, resolveOutputCap, type OutputMode } from '../cli/output-cap.js';
+import { tip as makeTipInfo } from '@dyyz1993/xcli-core';
 import { outputLoginRequired, showCommandHelp } from './help.js';
 
 export interface PluginRouteRequest {
@@ -55,6 +57,8 @@ export const KNOWN_GLOBAL_OPTIONS = new Set([
   'bridge',
   // --headed（隐藏有头）/ --cloud（极云浏览器）：写在插件子命令后面也要被认成全局选项
   'headed', 'cloud',
+  // --full（#571 的输出截断开关）：写在插件子命令后面也要被认成全局选项
+  'full',
 ]);
 
 /**
@@ -86,7 +90,7 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
         // Only fall through to chain parsing if NOT a registered plugin site
         if (!site) {
           // Build chain input from non-global-flag args only
-          const globalFlagSet = new Set(['--session', '--cdp', '--json', '--yaml', '--help', '-h', '--version', '--output', '-o', '--bridge', '--headed', '--cloud']);
+          const globalFlagSet = new Set(['--session', '--cdp', '--json', '--yaml', '--help', '-h', '--version', '--output', '-o', '--bridge', '--headed', '--cloud', '--full']);
           const cleanParts: string[] = [];
           // 链区在 cleanParts 中的位置（regionLast 为排他端点）：链区 token 已被
           // router unquote，重组时要用原始串（chainRaw）替换，见下方 fullInput。
@@ -347,22 +351,30 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
             if (result && result.success !== false) {
               // 与本地执行路径同一个信封：以前这里在 --json / --yaml 下直接打印 data，
               // 失败时却打印信封，同一个命令成功和失败的输出形状不一样。
+              // #571: 大返回同样截断落盘。
+              const fwdCap = capOutput(`${command} ${subCommand}`, result.data, {
+                mode: mode as OutputMode,
+                full: options.full === true,
+              });
+              const fwdTips = fwdCap.truncated
+                ? [...(result.tips ?? []), makeTipInfo.info(formatCapNotice(`${command} ${subCommand}`, fwdCap, resolveOutputCap().maxChars))]
+                : result.tips;
               if (mode === 'json' || mode === 'yaml') {
                 outputEnvelope(
                   {
                     success: true,
-                    data: result.data,
+                    data: fwdCap.data,
                     message: result.message,
-                    tips: result.tips,
+                    tips: fwdTips,
                     duration: result.duration || Date.now() - forwardStart,
                   },
                   { command: `${command} ${subCommand}` },
                   mode,
                 );
               } else {
-                console.log(outputFormatter.format(result.data, { mode: 'text', color: true, emoji: true }));
-                if (result.tips?.length) {
-                  for (const tip of result.tips) {
+                console.log(outputFormatter.format(fwdCap.data, { mode: 'text', color: true, emoji: true }));
+                if (fwdTips?.length) {
+                  for (const tip of fwdTips) {
                     const text = typeof tip === 'string' ? tip : (tip as { message?: string }).message;
                     if (text) console.log(`  \u{1F4A1} ${text}`);
                   }
@@ -530,6 +542,16 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
             const resultSuccess = isCommandResult(result) ? result.success !== false : true;
             if (!resultSuccess) process.exitCode = 1;
 
+            // #571: 插件命令的大返回同样截断落盘（--full 关掉；notice 作为 info tip 走 stderr / 信封 tips）
+            const pluginCap = capOutput(`${command} ${subCommand}`, outputData, {
+              mode: mode as OutputMode,
+              full: options.full === true,
+            });
+            const outputDataCapped = pluginCap.data;
+            const tipsWithCap = pluginCap.truncated
+              ? [...(tips ?? []), makeTipInfo.info(formatCapNotice(`${command} ${subCommand}`, pluginCap, resolveOutputCap().maxChars))]
+              : tips;
+
             if (mode === 'json' || mode === 'yaml') {
               const resultMsg = isCommandResult(result) ? result.message : undefined;
               const duration = Date.now() - cmdStart;
@@ -537,14 +559,14 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
               if (injectedViewerUrl) envelopeMeta.viewerUrl = injectedViewerUrl;
               if (hookOutputs.length > 0) envelopeMeta.hooks = hookOutputs;
               outputEnvelope(
-                { success: resultSuccess, data: outputData, message: resultMsg, tips, duration },
+                { success: resultSuccess, data: outputDataCapped, message: resultMsg, tips: tipsWithCap, duration },
                 envelopeMeta as { command: string; [key: string]: unknown },
                 mode,
               );
             } else {
-              console.log(outputFormatter.format(outputData, { mode: 'text', color: true, emoji: true }));
-              if (tips?.length) {
-                for (const tip of tips) console.log(`  \u{1F4A1} ${typeof tip === 'string' ? tip : tip.message}`);
+              console.log(outputFormatter.format(outputDataCapped, { mode: 'text', color: true, emoji: true }));
+              if (tipsWithCap?.length) {
+                for (const tip of tipsWithCap) console.log(`  \u{1F4A1} ${typeof tip === 'string' ? tip : tip.message}`);
               }
               if (hookOutputs.length > 0) {
                 for (const ho of hookOutputs) {

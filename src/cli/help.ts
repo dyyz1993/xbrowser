@@ -164,6 +164,9 @@ Global Flags:
                                     (billed per minute; always 'session close' when done)
   --headed                          Start a headed browser hidden (macOS; no window, no focus steal)
   --cdp <endpoint>                  Connect via CDP (url, port, or 'auto')
+  --full                            Do not cap the output. Returns over ~8000 chars
+                                    are cut by default; the full text goes to
+                                    ~/.xbrowser/output/ and the result names that file
   --help, -h                        Show help
 `);
 }
