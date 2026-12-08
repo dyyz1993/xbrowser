@@ -309,7 +309,9 @@ export class BridgePage implements XBPage {
   }
 
   async waitForFunction<R>(fn: string | Function, opts?: { timeout?: number; polling?: number | 'raf' }, ...args: unknown[]): Promise<R> {
-    const expression = toExpression(fn, args);
+    const fnBody = (typeof fn === 'function' ? fn.toString() : fn).trim().replace(/;+\s*$/, '');
+    const argList = args.length > 0 ? ', ' + args.map((a) => JSON.stringify(a ?? null)).join(', ') : '';
+    const expression = `(function(fnStr, ...evalArgs) { const val = new Function('return (\\n' + fnStr + '\\n)')(); return typeof val === 'function' ? val(...evalArgs) : val; })(${JSON.stringify(fnBody)}${argList})`;
     const timeout = opts?.timeout ?? 30000;
     const interval = typeof opts?.polling === 'number' ? opts.polling : 120;
     let last: unknown = null;

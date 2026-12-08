@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ok } from '@dyyz1993/xcli-core';
+import { ok, tip } from '@dyyz1993/xcli-core';
 import type { BrowserCommandContext } from '../context.js';
 import { registerCommand } from './command-registry.js';
 
@@ -14,6 +14,11 @@ const waitForSelectorDef = {
   result: z.object({
     selector: z.string(),
     found: z.boolean(),
+    state: z.enum(['attached', 'detached', 'visible', 'hidden']).optional(),
+    timeout: z.number().optional(),
+    // 实际等了多久（ms）；#578 起没等到时命令失败，数据里仍保留 found: false 和等待时长
+    elapsed: z.number().optional(),
+    note: z.string().optional(),
   }),
   handler: async (p: { selector: string; state?: string; timeout?: number }, ctx: BrowserCommandContext) => {
     // #573: 模型常把等待时长当位置参数敲（`wait 5` / `wait 3000`）——归档里 108 次
@@ -30,7 +35,7 @@ const waitForSelectorDef = {
         note: `数字参数按等待时长处理：等了 ${ms}ms（要等元素请用 wait --selector <sel>）`,
       });
     }
-    const timeout = p.timeout || 30000;
+    const timeout = p.timeout ?? 30000;
     const state = (p.state || 'visible') as string;
     const startTime = Date.now();
 
@@ -52,13 +57,27 @@ const waitForSelectorDef = {
       }, { sel: p.selector, st: state });
     };
 
-    while (Date.now() - startTime < timeout) {
+    // #578: 等满超时也没等到，以前返回 ok({ found: false })（退出码 0、success: true），
+    // 只看退出码或 success 的 agent 以为元素已经出现，接着往下点。
+    // 至少查一次，并把末次休眠截到剩余时间，避免 --timeout 500 多睡 200ms。
+    for (;;) {
       if (await checkElement()) {
         return ok({ selector: p.selector, found: true });
       }
-      await new Promise(r => setTimeout(r, 200));
+      const remaining = timeout - (Date.now() - startTime);
+      if (remaining <= 0) break;
+      await new Promise(r => setTimeout(r, Math.min(200, remaining)));
     }
-    return ok({ selector: p.selector, found: false });
+    const elapsed = Date.now() - startTime;
+    const nextStep = state === 'hidden' || state === 'detached'
+      ? '元素仍停留在页面上：用 xbrowser snapshot 查看当前状态，或增大 --timeout'
+      : '用 xbrowser snapshot 看页面上实际有什么（换选择器或 @ref）；如果要等元素消失请加 wait --state hidden';
+    return {
+      success: false,
+      data: { selector: p.selector, state, found: false, timeout, elapsed },
+      message: `Timed out after ${elapsed}ms waiting for ${p.selector} (${state})`,
+      tips: [tip.warn(nextStep)],
+    };
   },
 };
 
