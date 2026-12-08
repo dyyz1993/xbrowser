@@ -141,6 +141,21 @@ describe('main channel — a lone click runs as a trusted click', () => {
     expect((page as unknown as { takeTrustedClickNotes: () => string[] }).takeTrustedClickNotes()).toEqual([]);
   });
 
+  // 和 XBLocatorImpl.click 一致：XBROWSER_STEALTH=off 时是普通点击（#583）
+  it('with XBROWSER_STEALTH=off the converted click is a plain click: one move, no drift', async () => {
+    vi.stubEnv('XBROWSER_STEALTH', 'off');
+    const { page, ws } = makePage();
+    await page.evaluate(`document.querySelector('#ok').click()`);
+
+    const mouse = mouseFrames(ws);
+    expect(mouse.map((f) => f.params.type)).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
+    const press = mouse[1].params;
+    const release = mouse[2].params;
+    expect([release.x, release.y]).toEqual([press.x, press.y]);
+    // 落点就是准备好的那个点：没有拟人化的落点偏移
+    expect([press.x, press.y]).toEqual([OK_BUTTON.x, OK_BUTTON.y]);
+  });
+
   it('function argument: the receiver is evaluated inside the very same wrapper, with the same arguments', async () => {
     const { page, ws } = makePage();
     const fn = (sel: string) => (document.querySelector(sel) as HTMLElement | null)?.click();
