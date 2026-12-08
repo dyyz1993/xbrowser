@@ -3,6 +3,7 @@ import { isChainInput } from './executor.js';
 import { splitOutsideQuotes } from './chain-parser.js';
 import { getCommandNames } from './commands/command-registry.js';
 import { version } from './version.js';
+import { collectRawOptionValues, restoreBracketStrings } from './utils/raw-options.js';
 
 import { handleBrowserCommand } from './cli/index.js';
 import { outputEnvelope, outputError } from './cli/output.js';
@@ -198,6 +199,9 @@ export async function routeCommand(
 
   const parsed = parseArgs(protectedArgv, { booleanFlags: ['json', 'yaml', 'bridge', 'headless', 'headed', 'cloud'] });
   const { positional, options } = parsed;
+  // 旗标的原始 token：parseArgs 会把 `[a,b]` 形态的值变成数组，内置命令的路由要按
+  // schema 还原本该是字符串的参数（`--selector "[role='tab']"`，#562）——见 utils/raw-options.ts
+  const rawOptions = collectRawOptionValues(protectedArgv);
   // 还原被保护的负数（positional 与旗标值两条通道都可能承载）
   for (let i = 0; i < positional.length; i++) {
     if (positional[i].startsWith('\x00')) positional[i] = positional[i].slice(1);
@@ -277,6 +281,9 @@ export async function routeCommand(
     if (handled) return;
 
 
+        // `--selector "[role='tab']"`：被 parseArgs 解析成数组的字符串参数在这里就地
+        // 还原，内置命令处理器与下游的调用形状不变（#562）
+        restoreBracketStrings(command, options, rawOptions);
         // `--` 之后有字面量位置参数时多传一个 true：内置命令处理器据此不再把
         // 以 - 开头的位置参数当旗标筛掉。没有 `--` 时调用形状不变。
         await handleBrowserCommand(

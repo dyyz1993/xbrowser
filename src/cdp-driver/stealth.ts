@@ -301,20 +301,32 @@ export function wheelDelta(
 const MAX_STEPS_PER_FLICK = 60;
 
 /**
- * 一次滚动里按自然幅度发出的拍数上限。每拍约 15 个事件、事件之间隔一帧（16–28ms），
- * 4 拍约 1.3 秒；再远的距离交给最后按比例放大的一拍，免得一次长滚动拖上好几秒。
+ * 一拍里单个事件的最小幅度。自然序列的尾巴上是一串不到 10px 的小事件：对滚动距离贡献很小，
+ * 却和别的事件一样各占一帧。从小到这个值起截掉，少掉的距离由按比例缩放补齐。
+ */
+const MIN_WHEEL_STEP = 8;
+
+/**
+ * 一次滚动最多发多少个 wheel 事件。事件之间隔一帧（16–28ms），加上派发本身的一次往返，
+ * 实测（基准机）每个事件约 35ms：不设上限时 2000px 要 59 个事件、2.07 秒（#585）。
+ */
+export const MAX_SCROLL_EVENTS = 30;
+
+/**
+ * 一次滚动里按自然幅度发出的拍数上限（还要受 MAX_SCROLL_EVENTS 约束）。每拍不到 10 个事件，
+ * 事件之间隔一帧（16–28ms）；再远的距离交给按比例放大的拍，免得一次长滚动拖上好几秒。
  */
 const MAX_NATURAL_FLICKS = 4;
 
 /**
  * 把一段滚动距离拆成惯性 wheel 序列（d51）：峰值起步、指数衰减，加起来正好等于 distance。
  *
- * 单拍的自然总量有上限（wheelPeak 180、wheelDecayRate 0.4 时约 546 px）。之前的实现在衰减到
+ * 单拍的自然总量有上限（wheelPeak 180、wheelDecayRate 0.4 时约 530 px）。之前的实现在衰减到
  * 不足 1px 时就停，`--distance` 超过约 550 px 时滚不到底，却按请求的距离返回成功（#576）。
  *
  * 现在：够整拍的部分按自然幅度一拍一拍地发（不放大单步，一步到位会暴露）；剩下的按比例
- * 缩放到剩余量——不足一拍的缩小，事件数用完还剩很多的放大。按累计比例取整，每一步都是
- * 不小于 0 的整数，总和不多不少。
+ * 缩放到剩余量。拍数用完（总事件数到了 MAX_SCROLL_EVENTS）还剩很多的，所有拍按同一个比例
+ * 放大——形状不变，最大单步尽可能小。按累计比例取整，每一步都是不小于 0 的整数，总和不多不少。
  */
 export function inertialWheelSteps(
   distance: number,
@@ -323,34 +335,50 @@ export function inertialWheelSteps(
   const target = Math.max(0, Math.round(distance));
   if (target === 0) return [];
 
-  // 一拍的自然序列：峰值起步、指数衰减，衰减到不足 1px 为止
+  // 一拍的自然序列：峰值起步、指数衰减，尾巴上不足 MIN_WHEEL_STEP 的不要
   const raw: number[] = [];
   for (let step = 0; step < MAX_STEPS_PER_FLICK; step++) {
     const d = wheelDelta(step, config);
-    if (d < 1) break;
+    if (d < MIN_WHEEL_STEP) break;
     raw.push(d);
   }
+  // 峰值本身就不满 MIN_WHEEL_STEP 的配置（或者衰减到零）：整个距离就是一个事件
+  if (raw.length === 0) return [target];
   const natural = raw.reduce((a, b) => a + b, 0);
-  if (natural <= 0) return [target];
+
+  // 拍数：够几拍发几拍，但总事件数不超过 MAX_SCROLL_EVENTS
+  const maxFlicks = Math.max(1, Math.min(MAX_NATURAL_FLICKS, Math.floor(MAX_SCROLL_EVENTS / raw.length)));
+  const flicks = Math.min(Math.max(1, Math.ceil(target / natural)), maxFlicks);
+  const fullFlicks = Math.min(Math.floor(target / natural), flicks);
+
+  // 拍数用完了还剩很多：所有拍按同一个比例放大
+  if (fullFlicks === flicks && target > fullFlicks * natural) {
+    const whole: number[] = [];
+    for (let i = 0; i < flicks; i++) whole.push(...raw);
+    return scaleSteps(whole, flicks * natural, target);
+  }
 
   const steps: number[] = [];
-  let remaining = target;
-  const fullFlicks = Math.min(Math.floor(target / natural), MAX_NATURAL_FLICKS);
-  for (let i = 0; i < fullFlicks; i++) {
-    steps.push(...raw);
-    remaining -= natural;
-  }
+  for (let i = 0; i < fullFlicks; i++) steps.push(...raw);
+  // 剩下的部分按比例缩放成一拍
+  return steps.concat(scaleSteps(raw, natural, target - fullFlicks * natural));
+}
 
-  // 剩下的部分按比例缩放：按累计比例取整，最后一步正好补到剩余量
-  let cumRaw = 0;
+/**
+ * 把一段序列按比例缩放到 want：按累计比例取整，最后一步正好补到 want。
+ * 缩得很小时尾巴上的几步会并成一步（取整后没有增量就不发）。
+ */
+function scaleSteps(raw: number[], rawTotal: number, want: number): number[] {
+  const out: number[] = [];
+  let cum = 0;
   let prev = 0;
   for (const r of raw) {
-    cumRaw += r;
-    const t = Math.round((cumRaw / natural) * remaining);
-    if (t > prev) steps.push(t - prev);
+    cum += r;
+    const t = Math.round((cum / rawTotal) * want);
+    if (t > prev) out.push(t - prev);
     prev = t;
   }
-  return steps;
+  return out;
 }
 
 // ============================================================

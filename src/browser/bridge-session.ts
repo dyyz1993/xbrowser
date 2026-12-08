@@ -142,6 +142,9 @@ export class BridgePage implements XBPage {
   private tabId: number;
   private _url: string;
   private closed = false;
+  /** 页面可见性的短缓存：一次惯性滚动最多 60 步，不必每步都问页面 */
+  private _visible = false;
+  private _visibleUntil = 0;
   readonly mouse: XBMouse;
   readonly keyboard: XBKeyboard;
   private readonly ctxStub: BridgeContextStub;
@@ -171,6 +174,42 @@ export class BridgePage implements XBPage {
     const data = await this.exec('evaluate', { expression });
     if (data.ok !== true) throw new Error(`[bridge-session] evaluate 失败: ${String(data.error ?? 'unknown')}`);
     return (data.value ?? null) as R;
+  }
+
+  /**
+   * 页面此刻能不能收到可信输入：`window.outerWidth > 0`（后台 tab、窗口最小化或被
+   * 完全遮挡时读作 0，Chrome 会丢弃鼠标按键与原始按键）。`document.visibilityState`
+   * 在反检测层下恒为 visible，不能用。
+   */
+  async inputVisible(): Promise<boolean> {
+    if (Date.now() < this._visibleUntil) return this._visible;
+    const width = await this.evalExpr<number>('window.outerWidth').catch(() => 0);
+    this._visible = typeof width === 'number' && width > 0;
+    this._visibleUntil = Date.now() + 500;
+    return this._visible;
+  }
+
+  /**
+   * 页内滚动（#561）。后台 tab 不回 `Input.dispatchMouseEvent(mouseWheel)` 的包，
+   * 会卡到扩展 12 秒硬超时；`scrollBy` 是页面脚本，不受可见性影响。
+   * 后台 tab 的渲染被节流，滚动后要派发一个 `resize` 才重渲染——虚拟列表站点
+   * 否则滚了也不出下一批（X 的时间线就是这样）。给了坐标就滚坐标下最近的
+   * 可滚动元素，否则滚窗口。
+   */
+  async scrollInPage(deltaX: number, deltaY: number, at?: { x: number; y: number }): Promise<void> {
+    const rerender = 'window.dispatchEvent(new Event("resize"))';
+    if (at) {
+      await this.evalExpr(`((x, y, dx, dy) => {`
+        + ` let el = document.elementFromPoint(x, y);`
+        + ` while (el && el !== document.body && el !== document.documentElement) {`
+        + ` const s = getComputedStyle(el);`
+        + ` if ((el.scrollHeight > el.clientHeight && /(auto|scroll)/.test(s.overflowY))`
+        + ` || (el.scrollWidth > el.clientWidth && /(auto|scroll)/.test(s.overflowX))) { el.scrollBy(dx, dy); ${rerender}; return; }`
+        + ` el = el.parentElement; }`
+        + ` window.scrollBy(dx, dy); ${rerender}; })(${at.x}, ${at.y}, ${deltaX}, ${deltaY})`);
+      return;
+    }
+    await this.evalExpr(`((dx, dy) => { window.scrollBy(dx, dy); ${rerender}; return window.scrollY; })(${deltaX}, ${deltaY})`);
   }
 
   async rectOf(selector: string, index = 0): Promise<Rect | null> {
@@ -213,8 +252,23 @@ export class BridgePage implements XBPage {
     };
   }
 
-  async goBack(): Promise<void> { await this._cdpSend('Page.navigateToHistory', { entryId: -1 }); }
-  async goForward(): Promise<void> { await this._cdpSend('Page.navigateToHistory', { entryId: 1 }); }
+  /**
+   * 历史导航：先查导航历史拿到当前项，再按相邻项的真实 entryId 跳转。
+   * `Page.navigateToHistory` 不是 CDP 方法（#560：必报 wasn't found）。
+   */
+  private async historyStep(delta: -1 | 1): Promise<void> {
+    const history = await this._cdpSend<{ currentIndex: number; entries?: Array<{ id: number; url?: string }> }>(
+      'Page.getNavigationHistory', {},
+    );
+    const target = (history?.entries ?? [])[history.currentIndex + delta];
+    if (!target) return; // 已经到头，没有可去的那一条：安静返回
+    await this._cdpSend('Page.navigateToHistoryEntry', { entryId: target.id });
+    if (target.url) this._url = target.url;
+    // SPA 的 pushState 不触发 load 事件，等到不等得到都不影响「已经跳了」这个结果
+    await this.waitForLoadState('load', 15000).catch(() => { /* 不阻断 */ });
+  }
+  async goBack(): Promise<void> { await this.historyStep(-1); }
+  async goForward(): Promise<void> { await this.historyStep(1); }
   async reload(opts?: { timeout?: number }): Promise<void> {
     await this._cdpSend('Page.reload', {});
     await this.waitForLoadState('load', opts?.timeout ?? 30000).catch(() => { /* busy 页面不阻断 */ });
@@ -756,12 +810,28 @@ class BridgeMouse implements XBMouse {
       await this.dispatch({ type: 'mouseMoved', x: Math.round(x), y: Math.round(y), buttons: 0 });
     }
   }
+  /**
+   * 滚轮（#561）。页面不可见（后台 tab，outerWidth=0）时 Chrome 不回 mouseWheel 的包，
+   * 卡到扩展 12 秒硬超时才失败——直接走页内滚动。可见时保持真实 wheel 事件
+   * （isTrusted，站点自己的滚轮监听照常触发）；CDP 调用失败也回退页内滚动，
+   * 不把超时抛给调用方。
+   */
   async wheel(deltaX: number, deltaY: number): Promise<void> {
-    await this.dispatch({ type: 'mouseWheel', x: 0, y: 0, deltaX, deltaY });
+    if (!(await this.page.inputVisible())) return this.page.scrollInPage(deltaX, deltaY);
+    try {
+      await this.dispatch({ type: 'mouseWheel', x: 0, y: 0, deltaX, deltaY });
+    } catch {
+      return this.page.scrollInPage(deltaX, deltaY);
+    }
   }
   async wheelAt(x: number, y: number, deltaX: number, deltaY: number): Promise<void> {
+    if (!(await this.page.inputVisible())) return this.page.scrollInPage(deltaX, deltaY, { x, y });
     await this.move(x, y);
-    await this.dispatch({ type: 'mouseWheel', x, y, deltaX, deltaY });
+    try {
+      await this.dispatch({ type: 'mouseWheel', x, y, deltaX, deltaY });
+    } catch {
+      return this.page.scrollInPage(deltaX, deltaY, { x, y });
+    }
   }
   async drag(x: number, y: number, opts?: { steps?: number }): Promise<void> {
     await this.dispatch({ type: 'mousePressed', x: 0, y: 0, button: 'left', buttons: 1, clickCount: 1 });
@@ -916,9 +986,24 @@ export async function findOrCreateBridgeSession(
   if (inMemory?.bridge) return inMemory;
 
   const taskName = meta?.taskName ?? name;
-  const opened = await bridgeExec('task-open', { name: taskName }).catch(() => null);
+  let openError = '';
+  const opened = await bridgeExec('task-open', { name: taskName }).catch((e: unknown) => {
+    openError = e instanceof Error ? e.message : String(e);
+    return null;
+  });
   const tabId = Number((opened as { tabId?: number } | null)?.tabId ?? 0);
   if (!opened || !tabId) {
+    // 带出真实原因。扩展报「No current window」是 Chrome 没有打开的窗口，跟桥起没起无关——
+    // 以前一律说「bridge 未启动或扩展未连接」，会把人引去重启桥
+    if (/no current window/i.test(openError)) {
+      throw new Error('[bridge-session] Chrome 没有打开的窗口，开不了任务 tab（打开任意一个 Chrome 窗口后重试）');
+    }
+    if (openError) {
+      // bridgeExec 已经包过一层「task-open 失败: …」的，不重复包
+      const detail = openError.replace(/^\[bridge-session\] /, '').replace(/^task-open 失败[:：]\s*/, '');
+      const unreachable = /通道不可达|fetch failed|ECONNREFUSED/i.test(detail);
+      throw new Error(`[bridge-session] task-open 失败：${detail}${unreachable ? '。bridge 未启动：先跑 xbrowser chrome-bridge serve / revive' : ''}`);
+    }
     throw new Error('[bridge-session] task-open 失败：bridge 未启动或扩展未连接（先跑 xbrowser chrome-bridge serve / revive）');
   }
 

@@ -62,6 +62,22 @@ export async function checkPluginLoginRequired(options: {
 
   const pluginName = site.name || 'plugin';
 
+  // #568: 新建的桥/托管会话页面还停在 about:blank——所有"看当前页"的登录探测
+  // 都会必然误报未登录（twitter 的 isLogin：body 为空 → false）。先落到站点域
+  // 再让探测跑；导航失败或站点 url 缺失则维持原行为。
+  const ensureOnSiteOrigin = async (): Promise<boolean> => {
+    const siteUrl = site.url;
+    const p = (ctx as { page?: { url(): string; goto(u: string, o?: Record<string, unknown>): Promise<unknown> } | null }).page;
+    if (!p || !siteUrl) return false;
+    let host = '';
+    try { host = new URL(siteUrl).hostname; } catch { return false; }
+    let current = '';
+    try { current = p.url(); } catch { return false; }
+    if (current.includes(host)) return false; // 已在站点域，无需导航
+    await p.goto(siteUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => { });
+    return true;
+  };
+
   // First priority: use config.isLogin directly with the full context (which
   // includes page, browserContext, etc.). xcli-core's isLoggedIn() ignores the
   // ctx parameter and builds its own stripped-down context without page, which
@@ -71,7 +87,10 @@ export async function checkPluginLoginRequired(options: {
   const configIsLogin = siteConfig?.isLogin as ((ctx: unknown) => boolean | Promise<boolean>) | undefined;
   if (configIsLogin) {
     try {
-      const loggedIn = await configIsLogin(ctx);
+      let loggedIn = await configIsLogin(ctx);
+      if (!loggedIn && await ensureOnSiteOrigin()) {
+        loggedIn = await configIsLogin(ctx);
+      }
       if (loggedIn) return { ok: true };
       return buildLoginRequired({
         plugin: pluginName,
@@ -87,7 +106,10 @@ export async function checkPluginLoginRequired(options: {
 
   if (typeof site.isLoggedIn === 'function') {
     try {
-      const loggedIn = await site.isLoggedIn(ctx);
+      let loggedIn = await site.isLoggedIn(ctx);
+      if (!loggedIn && await ensureOnSiteOrigin()) {
+        loggedIn = await site.isLoggedIn(ctx);
+      }
       if (loggedIn) return { ok: true };
       return buildLoginRequired({
         plugin: pluginName,
@@ -102,7 +124,10 @@ export async function checkPluginLoginRequired(options: {
   }
 
   if (page && loginConfig) {
-    const generic = await detectLoginFromPage(page, loginConfig);
+    let generic = await detectLoginFromPage(page, loginConfig);
+    if (generic !== 'logged-in' && await ensureOnSiteOrigin()) {
+      generic = await detectLoginFromPage(page, loginConfig);
+    }
     if (generic === 'logged-in') return { ok: true };
     if (generic === 'logged-out') {
       return buildLoginRequired({
