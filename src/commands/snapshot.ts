@@ -1,11 +1,27 @@
 import { z } from 'zod';
-import { ok, fail, normalizeTips } from '@dyyz1993/xcli-core';
+import { ok, fail, normalizeTips, tip, type Tip } from '@dyyz1993/xcli-core';
 import type { BrowserCommandContext } from '../context.js';
 import type { Page } from '../browser-shim.js';
+import type { AgentObservation } from '../runtime/types.js';
 import { registerCommand } from './command-registry.js';
 import { resolveSelectors } from '../utils/resolve-selector.js';
 import { extractSemanticElements, extractDomain, saveSemantics, enhanceSemanticsWithLLM } from '../utils/site-semantics.js';
-import { buildSelectorMap, formatObservationCompact, observePage } from '../runtime/agent-runtime.js';
+import { buildSelectorMap, formatObservationCompact, observePage, omittedTargetsNotice } from '../runtime/agent-runtime.js';
+
+/** `--limit` 最多到多少 */
+const MAX_SNAPSHOT_LIMIT = 1000;
+
+/** 页面目标比列出的多时，怎么拿到剩下的（紧凑文本的末行和 warn 提示是同一句话） */
+const howToGetTheRest = (observation: AgentObservation): string =>
+  (observation.total ?? 0) > MAX_SNAPSHOT_LIMIT
+    ? `the most --limit takes is ${MAX_SNAPSHOT_LIMIT}, so narrow the scope with --selector`
+    : `snapshot --limit ${observation.total} lists them all, or --selector narrows the scope`;
+
+/** 没列全时的 warn 提示，放在其它提示前面 */
+function omittedWarning(observation: AgentObservation): Tip[] {
+  const omitted = omittedTargetsNotice(observation, howToGetTheRest(observation));
+  return omitted ? [tip.warn(omitted)] : [];
+}
 
 export const snapshotCommand = registerCommand({
   name: 'snapshot',
@@ -44,6 +60,9 @@ export const snapshotCommand = registerCommand({
     ),
     selector: z.string().optional().describe('限定到某个元素（CSS 选择器），只快照该子树'),
     depth: z.number().optional().default(6).describe('aria/dom 树的最大深度'),
+    limit: z.number().int().positive().max(MAX_SNAPSHOT_LIMIT).optional().default(80).describe(
+      `interactive 模式最多列出多少个可操作目标（默认 80，最多 ${MAX_SNAPSHOT_LIMIT}）；页面更多时输出末尾会说还剩多少`
+    ),
     interactive: z.boolean().optional().default(false).describe('强制 interactive 模式（等同 --type interactive，兼容 -i）'),
     interactiveOnly: z.boolean().optional().default(false).describe('interactive 的别名'),
     i: z.boolean().optional().default(false).describe('interactive 的短别名'),
@@ -55,6 +74,8 @@ export const snapshotCommand = registerCommand({
   result: z.object({
     url: z.string(),
     title: z.string(),
+    // 页面里一共采集到多少个目标；targets 只装了前 limit 个（#580）
+    total: z.number().optional(),
     aria: z.string().optional(),
     text: z.string().optional(),
     dom: z.record(z.unknown()).optional(),
@@ -69,13 +90,21 @@ export const snapshotCommand = registerCommand({
     // or any of the -i/--interactive/--compact/--selectors flags.
     const wantInteractive = p.type === 'interactive' || p.interactive || p.interactiveOnly || p.i || p.compact || p.c || p.selectors;
     if (wantInteractive) {
+      // --limit 和 --selector 以前只对 aria / text / dom 起作用，interactive 模式整个页面照采、
+      // 到 80 个就静默结束（#580）
       const observation = await observePage(page, ctx.sessionId, {
         includeHidden: p.all,
+        limit: p.limit,
+        root: p.selector,
       });
       if (p.selectors) observation.selectors = buildSelectorMap(observation);
       // compact is always generated for interactive mode (it's the primary human/AI-readable output)
-      observation.compact = formatObservationCompact(observation, { selectors: p.selectors });
+      observation.compact = formatObservationCompact(
+        observation,
+        { selectors: p.selectors, moreHint: howToGetTheRest(observation) },
+      );
       return ok(observation, normalizeTips([
+        ...omittedWarning(observation),
         `refs refreshed for ${observation.targets.length} targets; use click @e1 or fill @e2 "text"`,
       ]));
     }
@@ -99,17 +128,21 @@ export const snapshotCommand = registerCommand({
 
     if (p.type === 'all') {
       const [observation, aria, text, dom] = await Promise.all([
-        observePage(page, ctx.sessionId, { includeHidden: p.all }),
+        observePage(page, ctx.sessionId, { includeHidden: p.all, limit: p.limit, root: p.selector }),
         captureAriaSnapshot(page, p.selector, p.depth),
         captureTextSnapshot(page, p.selector),
         captureDomSnapshot(page, p.selector, p.depth ?? 6),
       ]);
-      observation.compact = formatObservationCompact(observation, { selectors: p.selectors });
+      observation.compact = formatObservationCompact(
+        observation,
+        { selectors: p.selectors, moreHint: howToGetTheRest(observation) },
+      );
       if (p.selectors) observation.selectors = buildSelectorMap(observation);
       const tips = await buildRefTips(page, aria);
       persistSemantics(url, aria);
       // all = interactive targets + aria outline + text content + dom tree
       return ok({ ...observation, aria, text, dom }, normalizeTips([
+        ...omittedWarning(observation),
         ...tips,
         `${observation.targets.length} interactive targets + aria + text + dom combined`,
       ]));

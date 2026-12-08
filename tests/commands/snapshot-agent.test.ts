@@ -9,6 +9,7 @@ function createContext(targets: unknown[] = []): BrowserCommandContext {
     // observePage 的 evaluate 返回：screenHash + targets（已精简，无 box/actions/visible）
     evaluate: vi.fn().mockResolvedValue({
       screenHash: 'abc123',
+      more: 0,
       targets: targets.length > 0 ? targets : [
         {
           selector: '#email',
@@ -151,5 +152,67 @@ describe('snapshot agent compatibility', () => {
     // 有效内容保留
     expect(aria).toContain('button: 登录');
     expect(aria).toContain('link: 首页');
+  });
+});
+
+describe('snapshot --limit and --selector in the default mode (#580)', () => {
+  const oneTarget = [{
+    selector: '#email',
+    role: 'textbox',
+    name: 'Email',
+    tag: 'input',
+    enabled: true,
+    editable: true,
+  }];
+  const params = {
+    type: 'interactive' as const,
+    i: false,
+    selectors: false,
+    depth: 6,
+    all: false,
+    compact: false,
+    c: false,
+    interactive: false,
+    interactiveOnly: false,
+  };
+  type Result = { success: boolean; data: { total?: number; compact?: string }; tips: Array<{ level: string; message: string }> };
+  const evaluateOf = (ctx: BrowserCommandContext) => (ctx.page as unknown as { evaluate: ReturnType<typeof vi.fn> }).evaluate;
+
+  beforeEach(() => {
+    clearAllRefs();
+  });
+
+  it('passes --limit and --selector to the page, and warns when targets are left out', async () => {
+    const ctx = createContext();
+    evaluateOf(ctx).mockResolvedValue({ screenHash: 'abc123', targets: oneTarget, more: 810 });
+    const { snapshotCommand } = await import('../../src/commands/snapshot.js');
+    const result = await snapshotCommand.handler({ ...params, limit: 1000, selector: '#main' }, ctx) as Result;
+
+    // 修复前 interactive 模式这两个参数都不传：整个页面照采，到 80 个就停
+    expect(evaluateOf(ctx)).toHaveBeenCalledWith(expect.any(Function), { includeHidden: false, limit: 1000, root: '#main' });
+    expect(result.data.total).toBe(811);
+    expect(result.data.compact?.split('\n').at(-1)).toBe(
+      '(Only the first 1 of 811 targets are listed: snapshot --limit 811 lists them all, or --selector narrows the scope)',
+    );
+    expect(result.tips[0]).toMatchObject({ level: 'warn' });
+    expect(result.tips[0].message).toContain('Only the first 1 of 811 targets are listed');
+  });
+
+  it('defaults to 80 targets on the whole page, with nothing left out and no warning', async () => {
+    const ctx = createContext();
+    const { snapshotCommand } = await import('../../src/commands/snapshot.js');
+    const result = await snapshotCommand.handler(params, ctx) as Result;
+
+    expect(evaluateOf(ctx)).toHaveBeenCalledWith(expect.any(Function), { includeHidden: false, limit: 80, root: undefined });
+    expect(result.data.total).toBe(1);
+    expect(result.data.compact).not.toContain('not listed');
+    expect(result.tips.filter((t) => t.level !== 'info')).toEqual([]);
+  });
+
+  it('a --selector that is not on the page fails the command instead of falling back to the whole page', async () => {
+    const ctx = createContext();
+    evaluateOf(ctx).mockResolvedValue({ screenHash: 'abc123', targets: [], more: 0, rootMissing: true });
+    const { snapshotCommand } = await import('../../src/commands/snapshot.js');
+    await expect(snapshotCommand.handler({ ...params, selector: '#nope' }, ctx)).rejects.toThrow('Element not found: #nope');
   });
 });

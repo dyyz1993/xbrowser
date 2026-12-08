@@ -1,8 +1,18 @@
 import { z } from 'zod';
-import { ok, normalizeTips } from '@dyyz1993/xcli-core';
+import { ok, normalizeTips, tip } from '@dyyz1993/xcli-core';
 import type { BrowserCommandContext } from '../context.js';
-import { observePage, actOnPage, waitForPage, buildSelectorMap, formatObservationCompact } from '../runtime/agent-runtime.js';
+import {
+  observePage,
+  actOnPage,
+  waitForPage,
+  buildSelectorMap,
+  formatObservationCompact,
+  omittedTargetsNotice,
+} from '../runtime/agent-runtime.js';
 import { registerCommand } from './command-registry.js';
+
+/** `observe --limit` 最多到多少 */
+const MAX_OBSERVE_LIMIT = 1000;
 
 export const observeCommand = registerCommand({
   name: 'observe',
@@ -10,7 +20,10 @@ export const observeCommand = registerCommand({
   scope: 'page',
   parameters: z.object({
     includeHidden: z.boolean().optional().default(false).describe('Include hidden elements in the target list'),
-    limit: z.number().int().positive().max(300).optional().default(80).describe('Maximum number of targets to return'),
+    // 上限从 300 提到 1000，和 snapshot --limit 一致；页面目标更多时输出里会说（#580）
+    limit: z.number().int().positive().max(MAX_OBSERVE_LIMIT).optional().default(80).describe(
+      `Maximum number of targets to list (default 80, at most ${MAX_OBSERVE_LIMIT}); when the page has more, the output says how many are missing`,
+    ),
     compact: z.boolean().optional().default(false).describe('Include compact xbrowser style snapshot text'),
     selectors: z.boolean().optional().default(false).describe('Include ref to stable CSS selector map'),
   }),
@@ -25,8 +38,14 @@ export const observeCommand = registerCommand({
       limit: p.limit,
     });
     if (p.selectors) observation.selectors = buildSelectorMap(observation);
-    if (p.compact) observation.compact = formatObservationCompact(observation, { selectors: p.selectors });
+    const total = observation.total ?? observation.targets.length;
+    const how = total > MAX_OBSERVE_LIMIT
+      ? `the most --limit takes is ${MAX_OBSERVE_LIMIT}`
+      : `observe --limit ${total} lists them all`;
+    if (p.compact) observation.compact = formatObservationCompact(observation, { selectors: p.selectors, moreHint: how });
+    const omitted = omittedTargetsNotice(observation, how);
     return ok(observation, normalizeTips([
+      ...(omitted ? [tip.warn(omitted)] : []),
       `refs refreshed for ${observation.targets.length} targets; use act --ref @e1 --action click or click @e1`,
     ]));
   },
