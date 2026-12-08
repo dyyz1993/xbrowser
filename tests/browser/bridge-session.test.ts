@@ -84,6 +84,7 @@ afterEach(() => {
   for (const name of ['alpha', 'beta', 'plain']) sessions.remove(name);
   __setBridgeMetaStoreForTests(null);
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe('findOrCreateBridgeSession routing', () => {
@@ -209,6 +210,9 @@ describe('BridgePage over /exec', () => {
   });
 
   it('surfaces bridge outage as a closed-style error so the executor rebuilds the session', async () => {
+    // 自定义通道（隔离开关）：自愈（#600）绝不 spawn，断线错误立刻如实抛出——
+    // 默认通道上断线会先走补拉/等待，单元测试不验证那 30 秒
+    vi.stubEnv('XBROWSER_BRIDGE_HTTP', 'http://127.0.0.1:19799');
     const s = await open();
     vi.stubGlobal('fetch', async () => { throw new Error('fetch failed: ECONNREFUSED'); });
     await expect(s.page.evaluate('1')).rejects.toThrow(/closed/i);

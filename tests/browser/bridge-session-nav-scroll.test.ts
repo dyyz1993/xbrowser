@@ -111,6 +111,7 @@ afterEach(() => {
   sessions.remove('nav-scroll');
   __setBridgeMetaStoreForTests(null);
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe('桥会话的历史导航（#560）', () => {
@@ -198,10 +199,13 @@ describe('桥会话开任务 tab 失败时带出真实原因', () => {
     await expect(findOrCreateBridgeSession('nav-scroll', { preferBridge: true })).rejects.toThrow(/Chrome 没有打开的窗口/);
   });
 
-  it('桥通道不可达：保留 fetch 的原因，并给出启动指引', async () => {
+  it('桥通道不可达（自定义通道，不补拉）：保留 fetch 的原因，并给出启动指引', async () => {
+    // 自定义通道（XBROWSER_BRIDGE_HTTP）是桥的唯一隔离开关：ensureBridgeServer 绝不 spawn，
+    // 单元测试在这里走它，保证这条用例永远不起真实服务进程
+    vi.stubEnv('XBROWSER_BRIDGE_HTTP', 'http://127.0.0.1:19799');
     vi.stubGlobal('fetch', async () => { throw new TypeError('fetch failed'); });
     await expect(findOrCreateBridgeSession('nav-scroll', { preferBridge: true }))
-      .rejects.toThrow(/task-open 失败：bridge 通道不可达.*fetch failed。bridge 未启动：先跑 xbrowser chrome-bridge serve/);
+      .rejects.toThrow(/task-open 失败：bridge 通道不可达.*fetch failed.*bridge 未启动：先跑 xbrowser chrome-bridge serve/);
   });
 
   it('扩展回了别的错：原样带出', async () => {
