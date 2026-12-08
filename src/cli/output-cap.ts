@@ -225,7 +225,7 @@ export function textProjection(data: unknown): unknown {
 }
 
 /** What the compact text already carries: the header, the targets, and the selector map when asked for */
-const COMPACT_COVERS = new Set(['url', 'title', 'screenHash', 'total', 'targets', 'compact', 'selectors']);
+const COMPACT_COVERS = new Set(['url', 'title', 'screenHash', 'observationId', 'docToken', 'root', 'total', 'targets', 'compact', 'selectors']);
 
 /**
  * Cap one command's output.

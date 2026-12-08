@@ -51,7 +51,7 @@ maybeDescribe('#558 real-Chromium stale element ref detection (writes to B stay 
           <li><span>Item A</span> <button class="pos-btn" onclick="fetch('/edit/A',{method:'POST'})">Open</button></li>
           <li><span>Item B</span> <button class="pos-btn" onclick="fetch('/edit/B',{method:'POST'})">Open</button></li>
         </ul>
-        <div id="virtual-row" data-draft-id="A">
+        <div id="virtual-row" data-draft-id="VA">
           <span id="v-label">Virtual A</span>
           <button id="v-btn" onclick="fetch('/edit/' + document.getElementById('virtual-row').dataset.draftId,{method:'POST'})">Apply</button>
         </div>

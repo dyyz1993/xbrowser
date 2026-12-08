@@ -122,7 +122,7 @@ export async function observePage(
           return token;
         }
 
-        function recordAnchorFor(el: Element): { key?: string; attrSelector?: string } {
+        function recordAnchorFor(el: Element): { key?: string; attrSelector?: string; tagName?: string } {
           let cur: Element | null = el;
           let depth = 0;
           let containerFallback: Element | null = null;
@@ -133,6 +133,7 @@ export async function observePage(
                 return {
                   key: `${attr}=${val.trim()}`,
                   attrSelector: `[${attr}="${cssEscape(val.trim())}"]`,
+                  tagName: cur.tagName.toLowerCase(),
                 };
               }
             }
@@ -147,7 +148,7 @@ export async function observePage(
           if (containerFallback) {
             const cid = containerFallback.getAttribute('id');
             if (cid && cid.trim()) {
-              return { key: `id=${cid.trim()}`, attrSelector: `#${cssEscape(cid.trim())}` };
+              return { key: `id=${cid.trim()}`, attrSelector: `#${cssEscape(cid.trim())}`, tagName: containerFallback.tagName.toLowerCase() };
             }
             const rowText = (containerFallback.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
             if (rowText) return { key: `row:${rowText}` };
@@ -172,17 +173,21 @@ export async function observePage(
             if (isUnique(tagged)) return tagged;
           }
 
-          // Business-anchored ancestor selector (e.g. [data-draft-id="A"] button) beats fragile nth-of-type
+          // Business-anchored ancestor selector (e.g. [data-draft-id="A"] button or li[data-draft-id="A"] button)
+          // beats fragile nth-of-type even when another widget uses the same attribute value.
           const anchor = recordAnchorFor(el);
-          if (anchor.attrSelector && isUnique(anchor.attrSelector)) {
-            const anchoredTag = `${anchor.attrSelector} ${tag}`;
-            if (isUnique(anchoredTag)) return anchoredTag;
-            const ownTestId = el.getAttribute('data-testid') || el.getAttribute('name') || el.getAttribute('aria-label');
-            if (ownTestId) {
+          if (anchor.attrSelector) {
+            const prefixes = [
+              anchor.attrSelector,
+              ...(anchor.tagName && !anchor.attrSelector.startsWith('#') ? [`${anchor.tagName}${anchor.attrSelector}`] : []),
+            ];
+            for (const prefix of prefixes) {
+              const anchoredTag = `${prefix} ${tag}`;
+              if (isUnique(anchoredTag)) return anchoredTag;
               for (const ownAttr of ['data-testid', 'name', 'aria-label']) {
                 const v = el.getAttribute(ownAttr);
                 if (!v) continue;
-                const combined = `${anchor.attrSelector} ${tag}[${ownAttr}="${cssEscape(v)}"]`;
+                const combined = `${prefix} ${tag}[${ownAttr}="${cssEscape(v)}"]`;
                 if (isUnique(combined)) return combined;
               }
             }
