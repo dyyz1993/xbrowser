@@ -5,6 +5,8 @@
  *   修复前请求 1000 / 2000 / 5000，实际都只滚 520–560 px，却返回成功。
  * - #577 `snapshot` 之后分两次 CLI 调用 `click @eN` / `fill @eN`，按引用生效。
  *   修复前 `@eN` 在路由层被补成 `#@eN`，等约 10 秒后报 Element not found。
+ * - #585 `scroll` 的返回值给出页面实际滚动的距离，到了底部时明说。
+ *   修复前返回的永远是请求的距离，页面在底部不动也报成功。
  * - #575 输出超过 64 KB（stdout 是管道）时一个字节都不少。修复前在 POSIX 上会红：Node 只在
  *   Windows 上把 stdout / stderr 的管道设成阻塞，macOS 上实测修复前只剩 65536 字节。
  *
@@ -116,6 +118,38 @@ describe('#576 scroll --distance reaches the requested distance', () => {
       expect(evalResult(y).replace(/^"|"$/g, '')).toBe(String(distance));
     }, 120_000);
   }
+});
+
+describe('#585 scroll says how far the page actually moved', () => {
+  const sess = ['--session', SESSION];
+  const scrollY = async (): Promise<number> => {
+    const y = await runCli([...sess, 'eval', 'String(Math.round(scrollY))']);
+    expect(y.code).toBe(0);
+    return Number(evalResult(y).replace(/^"|"$/g, ''));
+  };
+
+  maybeIt('the whole distance was scrolled: scrolled equals the request and there is no warning', async () => {
+    expect((await runCli([...sess, 'goto', pageUrl])).code).toBe(0);
+    const r = await runCli([...sess, 'scroll', 'down', '--distance', '1000', '--json']);
+    expect(r.code).toBe(0);
+    const envelope = JSON.parse(r.out);
+    expect(envelope.data).toMatchObject({ direction: 'down', distance: 1000, scrolled: 1000 });
+    expect(envelope.meta.warnings).toBeUndefined();
+  }, 120_000);
+
+  // 修复前：页面在底部不动，返回的仍是 distance: 5000、success: true，没有任何提示
+  maybeIt('already at the bottom: scrolled is 0 and the warning says so', async () => {
+    expect((await runCli([...sess, 'goto', pageUrl])).code).toBe(0);
+    // 先用一个超过整页的距离滚到底
+    expect((await runCli([...sess, 'scroll', 'down', '--distance', '100000', '--json'])).code).toBe(0);
+    const before = await scrollY();
+    const r = await runCli([...sess, 'scroll', 'down', '--distance', '5000', '--json']);
+    expect(r.code).toBe(0);
+    const envelope = JSON.parse(r.out);
+    expect(envelope.data).toMatchObject({ distance: 5000, scrolled: 0 });
+    expect(String(envelope.meta.warnings)).toContain('底部');
+    expect(await scrollY()).toBe(before);
+  }, 120_000);
 });
 
 describe('#577 snapshot refs work across separate CLI calls', () => {
