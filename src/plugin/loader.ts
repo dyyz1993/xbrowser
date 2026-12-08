@@ -8,7 +8,7 @@ import {
   type CoreConfig,
 } from '@dyyz1993/xcli-core';
 import { resolve, basename, dirname } from 'path';
-import { existsSync, readdirSync } from 'fs';
+import { existsSync, readdirSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { PluginMetadataParser } from './metadata-parser.js';
 import { ensurePluginRuntime } from './ensure-deps.js';
@@ -173,7 +173,19 @@ export class XBrowserPluginLoader {
       if (!existsSync(dir)) continue;
       const entries = readdirSync(dir, { withFileTypes: true });
       for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
+        // #567: 软链目录是开发中最自然的接入方式（readdirSync 的 Dirent 对软链
+        // isDirectory() 为 false）——跟随软链解析真实目录；断链/指向非目录的
+        // 条目列出并标明原因，不静默丢弃。
+        let isDir = entry.isDirectory();
+        if (!isDir && entry.isSymbolicLink()) {
+          try {
+            isDir = statSync(resolve(dir, entry.name)).isDirectory();
+          } catch {
+            console.warn(`⚠️  Plugin "${entry.name}" is a symlink whose target does not exist -- fix or remove it (plugin list shows it as broken).`);
+            continue;
+          }
+        }
+        if (!isDir) continue;
         // Skip if already loaded from a higher-priority directory
         if (seen.has(entry.name)) continue;
         seen.add(entry.name);
