@@ -216,8 +216,11 @@ export class XBContextImpl implements XBContext {
     const cdpCookies = cookies.map((c) => ({
       name: c.name,
       value: c.value,
-      domain: c.domain,
-      path: c.path || '/',
+      // The browser scopes a cookie by `domain` + `path`, or by a `url` it derives both from.
+      // `url` used to be dropped here, so a url-only cookie (`set-cookie --url …`) arrived with
+      // neither field and was rejected (#573: 33 of 33 url-only calls failed in one day of
+      // archives, 32 of 32 domain-only calls succeeded). An explicit domain still wins.
+      ...(c.domain || !c.url ? { domain: c.domain, path: c.path || '/' } : { url: c.url }),
       expires: c.expires,
       httpOnly: c.httpOnly,
       secure: c.secure,
