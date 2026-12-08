@@ -90,6 +90,9 @@ Commands:
   record status                     Recording status
 
   config <get|set|list>             Manage config
+  usage [--days N] [--json]         Usage report over command attempts (incl. unknown
+                                    commands and mistyped keys; names only, never values;
+                                    telemetry off: XBROWSER_USAGE_TELEMETRY=off)
   plugin search <query>             Search for plugins
   plugin install <source>           Install plugin
   plugin uninstall <name>           Uninstall plugin
