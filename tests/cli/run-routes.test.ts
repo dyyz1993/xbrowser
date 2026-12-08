@@ -73,6 +73,24 @@ describe('run-routes', () => {
     logSpy.mockRestore();
   });
 
+  /**
+   * 链失败时 handleRun 不自己 process.exit()：它正常返回，把退出码留在 process.exitCode 上，
+   * 由 bin/cli.ts 的 finally 等输出写完后再退出（#575）。记下并还原 exitCode，免得污染测试进程。
+   */
+  async function runFailingChain(): Promise<void> {
+    const previous = process.exitCode;
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('EXIT'); });
+    try {
+      process.exitCode = 0;
+      await expect(handleRun('cmd.txt')).resolves.toBeUndefined();
+      expect(process.exitCode).toBe(1);
+      expect(exitSpy).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = previous;
+      exitSpy.mockRestore();
+    }
+  }
+
   it('should print FAIL for failed steps', async () => {
     mockReadCommandFile.mockReturnValue(['click #missing']);
     mockExecuteChain.mockResolvedValue({
@@ -82,10 +100,8 @@ describe('run-routes', () => {
     });
     // r17: FAIL 路径现走 outputError（非抛出，循环继续收集）——覆盖 beforeEach 的 throw 实现
     mockOutputError.mockImplementation(() => {});
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('EXIT'); });
-    await expect(handleRun('cmd.txt')).rejects.toThrow('EXIT');
+    await runFailingChain();
     expect(mockOutputError).toHaveBeenCalledWith(expect.stringContaining('click #missing'));
-    exitSpy.mockRestore();
   });
 
   it('should print stopped reason when chain is stopped', async () => {
@@ -96,13 +112,11 @@ describe('run-routes', () => {
       stoppedReason: 'Step failed',
     });
     mockOutputError.mockImplementation(() => {});
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('EXIT'); });
-    await expect(handleRun('cmd.txt')).rejects.toThrow('EXIT');
+    await runFailingChain();
     expect(mockOutputError).toHaveBeenCalledWith(expect.stringContaining('Step failed'));
-    exitSpy.mockRestore();
   });
 
-  it('should exit with code 1 when chain fails', async () => {
+  it('should leave exit code 1 when chain fails, for the CLI entry to exit with', async () => {
     mockReadCommandFile.mockReturnValue(['bad-cmd']);
     mockExecuteChain.mockResolvedValue({
       success: false,
@@ -110,10 +124,7 @@ describe('run-routes', () => {
       stoppedReason: null,
     });
     mockOutputError.mockImplementation(() => {});
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('EXIT'); });
-    await expect(handleRun('cmd.txt')).rejects.toThrow('EXIT');
-    expect(exitSpy).toHaveBeenCalledWith(1);
-    exitSpy.mockRestore();
+    await runFailingChain();
   });
 
   it('should pass cdpEndpoint and sessionName options', async () => {

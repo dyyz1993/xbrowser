@@ -3,6 +3,7 @@ import { routeCommand } from '../src/router.js';
 import { readStdin } from '../src/stdin.js';
 import { ensureProxyFetch } from '../src/utils/proxy-fetch.js';
 import { registerTmpStorageCleanup } from '../src/plugin/tmp-storage-cleanup.js';
+import { flushStdio } from '../src/cli/flush-stdio.js';
 
 async function main() {
   let exitCode = 0;
@@ -36,6 +37,10 @@ async function main() {
       // so the process can exit cleanly.
       const { ensureProcessCanExit } = await import('../src/browser.js');
       await ensureProcessCanExit().catch(() => {});
+      // stdout / stderr 里可能还有没写出去的内容。POSIX 上往管道写是异步的（Node 只在 Windows 上
+      // 把 stdout / stderr 的管道设成阻塞），直接 exit 会把它们丢掉（输出超过约 64 KB 时必现，
+      // 退出码还是 0），所以先等写完再退。
+      await flushStdio();
       process.exit(process.exitCode || exitCode);
     }
   }

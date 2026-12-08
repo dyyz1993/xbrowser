@@ -113,5 +113,7 @@ export async function handleRun(
     outputError(`Stopped: ${chainResult.stoppedReason}`);
   }
 
-  if (!chainResult.success) process.exit(1);
+  // 不在这里 process.exit()：上面刚写出去的步骤输出可能还没刷到管道上（POSIX 上是异步写），
+  // 立刻退出会丢掉后半段。交给 bin/cli.ts 的 finally，它会先等输出写完再退出。
+  if (!chainResult.success) process.exitCode = 1;
 }

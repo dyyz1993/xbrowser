@@ -18,7 +18,9 @@ export function normalizeSelector(input: string): string {
   // CLI 短旗标解析可能把 -s 当布尔 flag（options.s === true），防御性收敛为字符串
   if (!input) return input as string;
   if (typeof input !== "string") input = String(input);
-  if (/^[#\.\[\:\/]/.test(input)) return input;
+  // `@eN` 是 snapshot 给出的元素引用，交给执行器按引用解析；补了 # 它就认不出来（#577）。
+  // CSS 选择器不会以 @ 开头，所以不会误伤。
+  if (/^[#\.\[\:\/@]/.test(input)) return input;
   if (input === '*') return input;
   if (SELECTOR_DSL_PREFIXES.test(input)) return input;
   if (/[>\s+,~]/.test(input)) return input;
