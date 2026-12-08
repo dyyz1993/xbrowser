@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __setBridgeMetaStoreForTests, findOrCreateBridgeSession } from '../../src/browser/bridge-session.js';
 import { sessions } from '../../src/browser/state.js';
 import type { XBPage } from '../../src/cdp-driver/types.js';
+import type { BrowserCommandContext } from '../../src/context.js';
 
 let outerWidth: number;
 let history: Array<{ id: number; url: string }>;
@@ -167,5 +168,22 @@ describe('桥会话的滚轮（#561）', () => {
     await page.mouse.wheelAt(10, 20, 0, 250);
     expect(wheelCalls()).toHaveLength(0);
     expect(scrolls).toEqual([[0, 250]]);
+  });
+
+  it('scroll 命令在后台 tab：#584 起惯性序列逐步调用 wheel，每步各走一次页内滚动，加起来正好是 distance', async () => {
+    const page = await openPage();
+    const distance = 1200;
+    const { scrollCommand } = await import('../../src/commands/scroll.js');
+    const result = await scrollCommand.handler(
+      { direction: 'down', distance },
+      { page } as unknown as BrowserCommandContext,
+    );
+    expect(wheelCalls()).toHaveLength(0);
+    // 步数每次带随机抖动（inertialWheelSteps 不是确定性的），只断言「多步」和总和
+    expect(scrolls.length).toBeGreaterThan(10);
+    expect(scrolls.every(([dx, dy]) => dx === 0 && dy > 0)).toBe(true);
+    expect(scrolls.reduce((sum, [, dy]) => sum + dy, 0)).toBe(distance);
+    expect(resizeEvents).toBe(scrolls.length);
+    expect(result).toMatchObject({ success: true, data: { direction: 'down', distance } });
   });
 });
