@@ -17,15 +17,23 @@ interface RawTarget {
 interface RawObservation {
   screenHash: string;
   targets: RawTarget[];
+  /** 符合条件、但排在 limit 之后没装进 targets 的目标数 */
+  more: number;
+  /** 给了 root 但页面上找不到它 */
+  rootMissing: boolean;
 }
 
 export interface ObserveOptions {
   includeHidden?: boolean;
   limit?: number;
+  /** 只在这个 CSS 选择器匹配的第一个元素的子树里找目标；页面上找不到时抛错 */
+  root?: string;
 }
 
 export interface CompactObservationOptions {
   selectors?: boolean;
+  /** 还有目标没列出时，怎么拿到剩下的——写进紧凑文本的最后一行 */
+  moreHint?: string;
 }
 
 function sessionKey(sessionId?: string): string {
@@ -40,7 +48,7 @@ export async function observePage(
   const [title, raw] = await Promise.all([
     page.title().catch(() => ''),
     page.evaluate<RawObservation>(
-      ({ includeHidden, limit }: { includeHidden: boolean; limit: number }) => {
+      ({ includeHidden, limit, root }: { includeHidden: boolean; limit: number; root?: string }) => {
         function hash(input: string): string {
           let h = 2166136261;
           for (let i = 0; i < input.length; i++) {
@@ -156,9 +164,15 @@ export async function observePage(
           '[onkeydown]',
         ].join(',');
 
-        const candidates = Array.from(document.querySelectorAll(selector));
+        // 限定在某个子树里找；找不到时回传标记，由 observePage 报错（不悄悄退回整页）
+        const scope = root ? document.querySelector(root) : null;
+        const candidates = root
+          ? (scope ? Array.from(scope.querySelectorAll(selector)) : [])
+          : Array.from(document.querySelectorAll(selector));
         const seen = new Set<string>();
         const targets: RawTarget[] = [];
+        // 到了上限继续数（不建对象）：输出末尾要说清楚还有多少个没列出（#580）
+        let more = 0;
 
         for (const el of candidates) {
           const rect = el.getBoundingClientRect();
@@ -169,6 +183,11 @@ export async function observePage(
           const selectorValue = selectorFor(el);
           if (!selectorValue || seen.has(selectorValue)) continue;
           seen.add(selectorValue);
+
+          if (targets.length >= limit) {
+            more += 1;
+            continue;
+          }
 
           const input = el as HTMLInputElement;
           const tag = el.tagName.toLowerCase();
@@ -193,8 +212,6 @@ export async function observePage(
             ...(checked !== undefined ? { checked } : {}),
             ...(editable && input.value ? { value: input.value.slice(0, 120) } : {}),
           });
-
-          if (targets.length >= limit) break;
         }
 
         const stateText = [
@@ -203,11 +220,20 @@ export async function observePage(
           document.body?.innerText?.slice(0, 5000) || '',
         ].join('\n');
 
-        return { screenHash: hash(stateText), targets };
+        return {
+          screenHash: hash(stateText),
+          targets,
+          more,
+          rootMissing: !!root && !scope,
+        };
       },
-      { includeHidden: !!options.includeHidden, limit: options.limit ?? 80 },
+      { includeHidden: !!options.includeHidden, limit: options.limit ?? 80, root: options.root },
     ) as Promise<RawObservation>,
   ]);
+
+  if (raw.rootMissing) {
+    throw new Error(`Element not found: ${options.root}`);
+  }
 
   const targets = raw.targets.map((target, index) => ({
     ref: `e${index + 1}`,
@@ -219,6 +245,7 @@ export async function observePage(
     url: page.url(),
     title,
     screenHash: raw.screenHash,
+    total: targets.length + raw.more,
     targets,
   };
 }
@@ -239,6 +266,17 @@ function targetFlags(target: AgentTarget): string {
 
 export function buildSelectorMap(observation: AgentObservation): Record<string, string> {
   return Object.fromEntries(observation.targets.map((target) => [target.ref, target.selector]));
+}
+
+/**
+ * 还有目标没列出时的一句话（紧凑文本的末行和 warn 提示共用，#580）；都列全了返回 undefined。
+ * `how` 是拿到剩下的办法，由调用方按自己的命令写。
+ */
+export function omittedTargetsNotice(observation: AgentObservation, how: string): string | undefined {
+  const listed = observation.targets.length;
+  const total = observation.total ?? listed;
+  if (total <= listed) return undefined;
+  return `Only the first ${listed} of ${total} targets are listed: ${how}`;
 }
 
 export function formatObservationCompact(
@@ -264,6 +302,13 @@ export function formatObservationCompact(
     lines.push('', '## Selectors');
     lines.push(observation.targets.map((target) => `${target.ref}: ${target.selector}`).join(' | '));
   }
+
+  // 以前到 80 个就静默结束，agent 不知道页面后面还有（#580）
+  const omitted = omittedTargetsNotice(
+    observation,
+    options.moreHint ?? 'raise --limit, or narrow the scope with --selector',
+  );
+  if (omitted) lines.push('', `(${omitted})`);
 
   return lines.join('\n');
 }
