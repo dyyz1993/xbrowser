@@ -468,13 +468,11 @@ describe('browser-routes', () => {
       );
     });
 
-    it('does not invent a key for a kebab-case flag that is not in the schema', async () => {
+    it('rejects a kebab-case flag that is not in the schema (#579)', async () => {
+      mockOutputError.mockImplementationOnce(() => {});
       await handleBrowserCommand('goto', ['https://example.com'], { 'no-such-flag': 1 }, 'sess', 'text');
-      expect(mockExecuteCommand).toHaveBeenCalledWith(
-        'goto',
-        { url: 'https://example.com', waitUntil: undefined },
-        'sess'
-      );
+      expect(mockExecuteCommand).not.toHaveBeenCalled();
+      expect(mockOutputError).toHaveBeenCalledWith(expect.stringContaining('--no-such-flag'));
     });
   });
 
