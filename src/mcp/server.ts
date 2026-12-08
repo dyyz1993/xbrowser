@@ -261,11 +261,262 @@ export const TOOLS: McpTool[] = [
       required: ['directory'],
     },
   },
+
+  // ── Playwright MCP 兼容面（#569）：同名工具、同名参数，底层走 xbrowser 自己的驱动与桥。
+  // 模型最熟的用法就是它最擅长的用法——这些名字直接接住 Playwright MCP 的肌肉记忆，
+  // 免去"学一遍 xbrowser 工具名"的成本。既有工具（browser_navigate/act/read/…）原样保留。
+  //
+  // 三种通道：不传 channel 相关参数时 session 自动自起一个托管浏览器；
+  // bridge: true 在用户自己的 Chrome 里跑（带用户登录态，#566 的 MCP 通道）；
+  // session 也可以填一个 CLI 侧用 --cdp 建好的会话名。
+
+  {
+    name: 'browser_click',
+    description:
+      'Click an element. Get ref from browser_snapshot (@eN); a CSS selector also works. ' +
+      'element is an optional human-readable description (Playwright habit), not required here.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        element: { type: 'string', description: 'Human-readable element description (optional)' },
+        ref: { type: 'string', description: 'Element ref from browser_snapshot (e.g. e1)' },
+        selector: { type: 'string', description: 'Direct CSS selector (alternative to ref)' },
+        session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: { type: 'boolean', description: 'Run in the user own Chrome (their logins) instead of a managed browser' },
+      },
+    },
+  },
+  {
+    name: 'browser_type',
+    description:
+      'Type text into an editable element (ref from browser_snapshot, or a CSS selector). ' +
+      'submit: true presses Enter afterwards; slowly adds a human-like delay.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        element: { type: 'string', description: 'Human-readable element description (optional)' },
+        ref: { type: 'string', description: 'Element ref from browser_snapshot' },
+        selector: { type: 'string', description: 'Direct CSS selector (alternative to ref)' },
+        text: { type: 'string', description: 'Text to type' },
+        submit: { type: 'boolean', description: 'Press Enter after typing' },
+        slowly: { type: 'boolean', description: 'Type with a keystroke delay' },
+        session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: { type: 'boolean', description: 'Run in the user own Chrome' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'browser_press_key',
+    description: 'Press a keyboard key, e.g. Enter, Tab, Escape, ArrowDown.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        key: { type: 'string', description: 'Key name (Enter / Tab / Escape / ArrowDown ...)' },
+        session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: { type: 'boolean', description: 'Run in the user own Chrome' },
+      },
+      required: ['key'],
+    },
+  },
+  {
+    name: 'browser_select_option',
+    description: 'Select option(s) in a <select> element (ref from browser_snapshot, or a CSS selector).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        element: { type: 'string', description: 'Human-readable element description (optional)' },
+        ref: { type: 'string', description: 'Element ref from browser_snapshot' },
+        selector: { type: 'string', description: 'Direct CSS selector (alternative to ref)' },
+        values: { type: 'array', items: { type: 'string' }, description: 'Option values to select' },
+        session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: { type: 'boolean', description: 'Run in the user own Chrome' },
+      },
+      required: ['values'],
+    },
+  },
+  {
+    name: 'browser_hover',
+    description: 'Hover an element (ref from browser_snapshot, or a CSS selector).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        element: { type: 'string', description: 'Human-readable element description (optional)' },
+        ref: { type: 'string', description: 'Element ref from browser_snapshot' },
+        selector: { type: 'string', description: 'Direct CSS selector (alternative to ref)' },
+        session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: { type: 'boolean', description: 'Run in the user own Chrome' },
+      },
+    },
+  },
+  {
+    name: 'browser_fill_form',
+    description:
+      'Fill multiple form fields in one call. Each field: { selector, value } or { name, value } ' +
+      '(name maps to the [name=] attribute) -- Playwright-style bulk fill.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        fields: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', description: 'Field name attribute' },
+              selector: { type: 'string', description: 'Direct CSS selector (wins over name)' },
+              value: { type: 'string', description: 'Value to fill' },
+            },
+            required: ['value'],
+          },
+          description: 'Fields to fill, in order',
+        },
+        session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: { type: 'boolean', description: 'Run in the user own Chrome' },
+      },
+      required: ['fields'],
+    },
+  },
+  {
+    name: 'browser_take_screenshot',
+    description:
+      'Take a screenshot of the page (or one element) and save it on this machine; ' +
+      'returns the file path. fullPage captures beyond the viewport.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        filename: { type: 'string', description: 'Output PNG path (default: output/mcp-<ts>.png)' },
+        fullPage: { type: 'boolean', description: 'Capture the full scrollable page' },
+        session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: { type: 'boolean', description: 'Run in the user own Chrome' },
+      },
+    },
+  },
+  {
+    name: 'browser_wait_for',
+    description:
+      'Wait for something: time (seconds), text to appear, or textGone to disappear. Exactly one.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        time: { type: 'number', description: 'Seconds to wait' },
+        text: { type: 'string', description: 'Wait until this text appears on the page' },
+        textGone: { type: 'string', description: 'Wait until this text disappears from the page' },
+        session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: { type: 'boolean', description: 'Run in the user own Chrome' },
+      },
+    },
+  },
+  {
+    name: 'browser_evaluate',
+    description:
+      'Evaluate JavaScript in the page and return the result. Playwright-style functions ' +
+      '("() => document.title") and plain expressions ("document.title") both work. ' +
+      'Large returns are capped to ~8k chars with the full text written to a file (#571).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        fn: { type: 'string', description: 'JS function or expression to evaluate' },
+        session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: { type: 'boolean', description: 'Run in the user own Chrome' },
+        full: { type: 'boolean', description: 'Return the uncapped output' },
+      },
+      required: ['fn'],
+    },
+  },
+  {
+    name: 'browser_navigate_back',
+    description: 'Go back one page in history.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: { type: 'boolean', description: 'Run in the user own Chrome' },
+      },
+    },
+  },
+  {
+    name: 'browser_navigate_forward',
+    description: 'Go forward one page in history.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: { type: 'boolean', description: 'Run in the user own Chrome' },
+      },
+    },
+  },
+  {
+    name: 'browser_tabs',
+    description:
+      'Manage tabs: action=list (all tabs), new (url), close (index), select (activate index).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'new', 'close', 'select'], description: 'Tab operation' },
+        index: { type: 'number', description: 'Tab index (close/select)' },
+        url: { type: 'string', description: 'URL for a new tab' },
+        session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: { type: 'boolean', description: 'Run in the user own Chrome' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'browser_console_messages',
+    description: 'Collect recent browser console messages (errors, warnings, logs).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: { type: 'boolean', description: 'Run in the user own Chrome' },
+      },
+    },
+  },
+  {
+    name: 'browser_network_requests',
+    description: 'Capture network traffic of the current page and return the request summary.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: { type: 'boolean', description: 'Run in the user own Chrome' },
+      },
+    },
+  },
 ];
 
 // ── 工具实现（复用 executor，薄壳） ─────────────────────────
 
 const DEFAULT_SESSION = 'mcp';
+
+/** Playwright 的 ref（快照里给的形式）→ xbrowser 的 @ref 选择器。 */
+function refSelector(ref: unknown): string | undefined {
+  if (typeof ref !== 'string' || !ref.trim()) return undefined;
+  const bare = ref.trim().replace(/^@/, '');
+  return bare ? `@${bare}` : undefined;
+}
+
+/** ref / selector 二选一；都没有返回 undefined（调用方提示先跑 browser_snapshot）。 */
+function targetSelector(args: Record<string, unknown>): string | undefined {
+  return refSelector(args.ref) ?? (typeof args.selector === 'string' && args.selector.trim() ? args.selector : undefined);
+}
+
+/**
+ * Playwright 的 browser_evaluate 传函数（"() => ..."）；模型也可能直接给表达式。
+ * 函数形态包一层 IIFE 求值，表达式原样。
+ */
+function expressionFromFunction(fn: string): string {
+  const trimmed = fn.trim();
+  if (/^(async\s*)?(function\b|[\w$]+\s*=>|\([^)]*\)\s*=>)/.test(trimmed)) {
+    return `( ${trimmed} )()`;
+  }
+  return trimmed;
+}
+
+/** bridge 参数 → executeCommand 的 extraOpts（其余路由参数形状不变）。 */
+function extraFrom(args: Record<string, unknown>): { bridge?: boolean } | undefined {
+  return args.bridge === true ? { bridge: true } : undefined;
+}
 
 /** 工具实现入口（导出供测试直接调用；stdio 循环也走这里） */
 export async function runTool(name: string, args: Record<string, unknown>): Promise<{ content: Array<{ type: string; text: string }> }> {
@@ -374,6 +625,108 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
     case 'plugin_validate': {
       return text(validatePluginDir(String(args.directory ?? '')));
     }
+    // ── Playwright MCP 兼容面（#569）─────────────────────────
+    case 'browser_click': {
+      const selector = targetSelector(args);
+      if (!selector) return text({ error: 'Provide ref (from browser_snapshot) or selector. Tip: call browser_snapshot first.' });
+      return text(await executeCommand('click', { selector }, session, extraFrom(args)));
+    }
+    case 'browser_type': {
+      const selector = targetSelector(args);
+      if (!selector) return text({ error: 'Provide ref (from browser_snapshot) or selector.' });
+      const value = String(args.text ?? '');
+      if (!value) return text({ error: 'text is required' });
+      const results: unknown[] = [];
+      // xbrowser type 命令的参数名就是 text（与 Playwright 同名，#569）
+      const typeParams: Record<string, unknown> = { selector, text: value };
+      if (args.slowly === true) typeParams.delay = 50;
+      const typed = await executeCommand('type', typeParams, session, extraFrom(args));
+      results.push(typed.data ?? typed.message);
+      if (args.submit === true) {
+        const pressed = await executeCommand('press', { selector, key: 'Enter' }, session, extraFrom(args));
+        results.push(pressed.data ?? pressed.message);
+      }
+      return text({ success: typed.success !== false, data: { typed: value, submit: args.submit === true, results } });
+    }
+    case 'browser_press_key': {
+      return text(await executeCommand('press', { key: args.key }, session, extraFrom(args)));
+    }
+    case 'browser_select_option': {
+      const selector = targetSelector(args);
+      if (!selector) return text({ error: 'Provide ref (from browser_snapshot) or selector.' });
+      const values = Array.isArray(args.values) ? args.values.map(String) : [];
+      if (values.length === 0) return text({ error: 'values is required' });
+      const results: unknown[] = [];
+      for (const value of values) {
+        const r = await executeCommand('select', { selector, value }, session, extraFrom(args));
+        results.push(r.data ?? r.message);
+      }
+      return text({ success: true, data: { selector, values, results } });
+    }
+    case 'browser_hover': {
+      const selector = targetSelector(args);
+      if (!selector) return text({ error: 'Provide ref (from browser_snapshot) or selector.' });
+      return text(await executeCommand('hover', { selector }, session, extraFrom(args)));
+    }
+    case 'browser_fill_form': {
+      const fields = Array.isArray(args.fields) ? (args.fields as Array<Record<string, unknown>>) : [];
+      if (fields.length === 0) return text({ error: 'fields is required' });
+      const results: Array<Record<string, unknown>> = [];
+      for (const field of fields) {
+        const selector = typeof field.selector === 'string' && field.selector.trim()
+          ? field.selector
+          : typeof field.name === 'string' && field.name.trim() ? `[name="${field.name}"]` : undefined;
+        if (!selector || field.value === undefined) {
+          results.push({ error: 'field needs selector (or name) and value', field });
+          continue;
+        }
+        const r = await executeCommand('fill', { selector, value: String(field.value) }, session, extraFrom(args));
+        results.push({ selector, ok: r.success !== false });
+      }
+      const okCount = results.filter((r) => r.ok).length;
+      return text({ success: okCount === fields.length, data: { filled: okCount, total: fields.length, results } });
+    }
+    case 'browser_take_screenshot': {
+      const params: Record<string, unknown> = {
+        output: (typeof args.filename === 'string' && args.filename.trim()) || `output/mcp-${Date.now()}.png`,
+        ...(args.fullPage === true ? { fullPage: true } : {}),
+      };
+      return text(await executeCommand('screenshot', params, session, extraFrom(args)));
+    }
+    case 'browser_wait_for': {
+      const has = [args.time, args.text, args.textGone].filter((v) => v !== undefined).length;
+      if (has !== 1) return text({ error: 'Provide exactly one of: time (seconds), text, textGone' });
+      if (args.time !== undefined) {
+        return text(await executeCommand('waitForTimeout', { timeout: Number(args.time) * 1000 }, session, extraFrom(args)));
+      }
+      if (args.text !== undefined) {
+        return text(await executeCommand('waitFor', { text: args.text }, session, extraFrom(args)));
+      }
+      const gone = String(args.textGone);
+      return text(await executeCommand('waitFor', { fn: `!document.body.innerText.includes(${JSON.stringify(gone)})` }, session, extraFrom(args)));
+    }
+    case 'browser_evaluate': {
+      const fn = typeof args.fn === 'string' ? args.fn : '';
+      if (!fn.trim()) return text({ error: 'fn is required' });
+      return text(await executeCommand('eval', { expression: expressionFromFunction(fn) }, session, extraFrom(args)));
+    }
+    case 'browser_navigate_back':
+      return text(await executeCommand('back', {}, session, extraFrom(args)));
+    case 'browser_navigate_forward':
+      return text(await executeCommand('forward', {}, session, extraFrom(args)));
+    case 'browser_tabs': {
+      const actionMap: Record<string, string> = { list: 'list', new: 'new', close: 'close', select: 'switch' };
+      const subcommand = actionMap[String(args.action)] ?? '';
+      if (!subcommand) return text({ error: 'action must be one of: list, new, close, select' });
+      const params: Record<string, unknown> = { subcommand };
+      if (args.index !== undefined) params.index = args.index;
+      if (args.url !== undefined) params.url = args.url;
+      return text(await executeCommand('tab', params, session, extraFrom(args)));
+    }
+    case 'browser_console_messages':
+      return text(await executeCommand('console', {}, session, extraFrom(args)));
+    case 'browser_network_requests':
+      return text(await executeCommand('network', { url: '', format: 'summary' }, session, extraFrom(args)));
     default:
       throw new Error(`unknown tool: ${name}`);
   }
