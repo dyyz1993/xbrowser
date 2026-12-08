@@ -20,6 +20,8 @@ import {
   setActivePage,
   type ManagedSession,
 } from './browser.js';
+import { buildRestoreTips, SessionRestoreError } from './browser/restore.js';
+import { buildSessionDiskMeta } from './browser/state.js';
 import { findOrCreateBridgeSession } from './browser/bridge-session.js';
 import { ago } from './utils/time-ago.js';
 import { getTipsManager } from './tips/index.js';
@@ -195,7 +197,7 @@ export async function executeCommand(
     params = rest;
   }
 
-  let targetPageOverride: { url: string; title: string } | null = null;
+  let targetPageOverride: { pageId: string; url: string; title: string } | null = null;
   if (_target && extraOpts?.cdpEndpoint) {
     const { findTargetPage } = await import('./browser.js');
     targetPageOverride = await findTargetPage(extraOpts.cdpEndpoint, _target);
@@ -266,7 +268,24 @@ export async function executeCommand(
     session = bridgeSession;
   } else {
   // Try in-memory first, then disk restore
-  let existing = await findOrRestoreSession(sessionName, extraOpts?.cdpEndpoint);
+  let existing: ManagedSession | undefined;
+  try {
+    existing = targetPageOverride
+      ? await findOrRestoreSession(sessionName, extraOpts?.cdpEndpoint, { targetId: targetPageOverride.pageId })
+      : await findOrRestoreSession(sessionName, extraOpts?.cdpEndpoint);
+  } catch (err) {
+    if (err instanceof SessionRestoreError) {
+      return {
+        success: false,
+        data: err.details,
+        message: err.message,
+        duration: 0,
+        error: { code: err.code, level: err.details.transient ? 'RETRYABLE' : 'FATAL' },
+        tips: normalizeTips(buildRestoreTips(err.details)),
+      };
+    }
+    throw err;
+  }
   if (existing && await retireCloudSessionIfGone(existing)) existing = undefined;
   if (existing) {
     session = existing;
@@ -283,6 +302,28 @@ export async function executeCommand(
         // 只有连接级死亡（closed/detached/destroyed）才销毁重建。
         const msg = err instanceof Error ? err.message : String(err);
         if (/closed|detached|destroyed|not found|Session closed/i.test(msg)) {
+          if (existing.isCDP && !existing.cloud) {
+            // #556: CDP session target died in-flight — fail explicitly instead of silently
+            // creating a replacement session on another tab.
+            return {
+              success: false,
+              data: {
+                code: 'TARGET_CLOSED',
+                session: sessionName,
+                cdpEndpoint: existing.cdpEndpoint || extraOpts?.cdpEndpoint || '',
+                transient: false,
+                candidates: [],
+                message: `Bound page for CDP session "${sessionName}" closed (${msg})`,
+              },
+              message: `Bound page for CDP session "${sessionName}" closed (${msg})`,
+              duration: 0,
+              error: { code: 'TARGET_CLOSED', level: 'FATAL' },
+              tips: normalizeTips([
+                `会话 "${sessionName}" 绑定的页面已关闭，未静默改到其他标签页执行`,
+                `使用 --target <targetId> 显式重新绑定，或执行 xbrowser session close --session ${sessionName} 清理旧会话`,
+              ]),
+            };
+          }
           await closeSessionByName(session.name);
           session = undefined;
           // A cloud session is replaced right here, so this command still runs
@@ -311,6 +352,9 @@ export async function executeCommand(
       ...(extraOpts?.cloud ? { cloud: true } : {}),
     });
     sessionCreatedHere = true;
+    if (session.isCDP && session.cdpEndpoint) {
+      saveSessionDiskMeta(sessionName, buildSessionDiskMeta(session));
+    }
   }
   } // ← bridge 路由的 else 收尾
 
@@ -414,12 +458,15 @@ export async function executeCommand(
       if (outputs.length > 0) hookOutputs = outputs;
     }
 
-    // Save conversationUrl to session disk metadata when a command returns it
-    if (session && isCommandResult(raw)) {
-      const resultData = raw.data as Record<string, unknown> | undefined;
-      const convUrl = resultData?.conversationUrl as string | undefined;
+    // Save conversationUrl and keep CDP binding fresh on disk after command execution
+    if (session) {
+      const convUrl = isCommandResult(raw)
+        ? ((raw.data as Record<string, unknown> | undefined)?.conversationUrl as string | undefined)
+        : undefined;
       if (convUrl) {
-        saveSessionDiskMeta(sessionName, { conversationUrl: convUrl });
+        saveSessionDiskMeta(sessionName, buildSessionDiskMeta(session, { conversationUrl: convUrl }));
+      } else if (session.isCDP && session.cdpEndpoint) {
+        saveSessionDiskMeta(sessionName, buildSessionDiskMeta(session));
       }
     }
 

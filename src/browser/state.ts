@@ -39,6 +39,12 @@ export interface SessionDiskMeta {
   createdAt: string;
   cdpEndpoint?: string;
   conversationUrl?: string;
+  /** #556: CDP target ID of the bound page (matches XBPageImpl._targetId) */
+  targetId?: string;
+  /** #556: CDP browser context ID owning the bound page (matches XBContextImpl.contextId) */
+  contextId?: string;
+  /** #556: Browser-process instance ID parsed from /devtools/browser/<id> */
+  browserInstanceId?: string;
   /** 会话路由类别：托管浏览器（缺省）| chrome-bridge 通道 */
   kind?: 'browser' | 'bridge';
   /** bridge 会话对应的任务组名（缺省同会话名） */
@@ -65,12 +71,60 @@ export const sharedState: {
   idleTimer: ReturnType<typeof setTimeout> | null;
 } = { browser: null, idleTimer: null };
 
+export function getSessionDir(): string {
+  return process.env.XBROWSER_SESSION_DIR?.trim() || join(homedir(), '.xbrowser', 'sessions');
+}
+
+/** Extract Chromium's per-process instance UUID from a browser-level CDP WebSocket URL. */
+export function extractBrowserInstanceId(wsEndpoint?: string): string | undefined {
+  if (!wsEndpoint) return undefined;
+  const match = wsEndpoint.match(/\/devtools\/browser\/([^/?#]+)/);
+  return match ? match[1] : undefined;
+}
+
+/** Read targetId / contextId / browserInstanceId from a live session when exposed by the CDP driver. */
+export function extractSessionBinding(
+  session: Pick<ManagedSession, 'page' | 'context' | 'browser' | 'cdpEndpoint'>,
+): { targetId?: string; contextId?: string; browserInstanceId?: string } {
+  const targetId = (session.page as unknown as { _targetId?: unknown } | undefined)?._targetId;
+  const contextId = (session.context as unknown as { contextId?: unknown } | undefined)?.contextId;
+  const wsEndpoint = (session.browser as unknown as { wsEndpoint?: unknown } | undefined)?.wsEndpoint;
+  const browserInstanceId =
+    extractBrowserInstanceId(typeof wsEndpoint === 'string' ? wsEndpoint : undefined)
+    ?? extractBrowserInstanceId(session.cdpEndpoint);
+  return {
+    ...(typeof targetId === 'string' && targetId ? { targetId } : {}),
+    ...(typeof contextId === 'string' && contextId ? { contextId } : {}),
+    ...(browserInstanceId ? { browserInstanceId } : {}),
+  };
+}
+
+/** Build full disk metadata for a live session, preserving CDP page/context/browser bindings. */
+export function buildSessionDiskMeta(
+  session: ManagedSession,
+  extra: Partial<SessionDiskMeta> = {},
+): SessionDiskMeta {
+  let url = extra.url ?? '';
+  if (!url) {
+    try { url = session.page?.url?.() ?? ''; } catch { url = ''; }
+  }
+  return {
+    id: session.id,
+    name: session.name,
+    url,
+    createdAt: session.createdAt,
+    ...(session.cdpEndpoint ? { cdpEndpoint: session.cdpEndpoint } : {}),
+    ...extractSessionBinding(session),
+    ...extra,
+  };
+}
+
 export function sessionFile(name: string): string {
-  return join(SESSION_DIR, `${name}.json`);
+  return join(getSessionDir(), `${name}.json`);
 }
 
 export function ensureSessionDir(): void {
-  mkdirSync(SESSION_DIR, { recursive: true });
+  mkdirSync(getSessionDir(), { recursive: true });
 }
 
 export function saveSessionDiskMeta(name: string, data: Partial<SessionDiskMeta>): void {
@@ -107,8 +161,9 @@ export function resetSessionState(): void {
   sharedState.browser = null;
   sharedState.idleTimer = null;
   try {
-    if (!existsSync(SESSION_DIR)) return;
-    for (const file of readdirSync(SESSION_DIR)) unlinkSync(join(SESSION_DIR, file));
+    const dir = getSessionDir();
+    if (!existsSync(dir)) return;
+    for (const file of readdirSync(dir)) unlinkSync(join(dir, file));
   } catch {
     // Directory may not exist.
   }

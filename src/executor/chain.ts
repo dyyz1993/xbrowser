@@ -16,6 +16,8 @@ import {
 } from '../browser.js';
 import { parseCommandChain, splitCommand, parseCommandArgs } from '../chain-parser.js';
 import { findOrCreateBridgeSession } from '../browser/bridge-session.js';
+import { buildRestoreTips, SessionRestoreError } from '../browser/restore.js';
+import { buildSessionDiskMeta } from '../browser/state.js';
 import { getPluginLoader } from '../utils/plugin-singleton.js';
 import { checkPluginLoginRequired } from '../plugin/login-guard.js';
 import { loadHooks } from '../hooks/loader.js';
@@ -67,7 +69,29 @@ export async function executeChain(
   const results: ChainStepResult[] = [];
   const totalStart = Date.now();
 
-  let session: ManagedSession | undefined = await findOrRestoreSession(sessionName, options?.cdpEndpoint);
+  let session: ManagedSession | undefined;
+  try {
+    session = await findOrRestoreSession(sessionName, options?.cdpEndpoint);
+  } catch (err) {
+    if (err instanceof SessionRestoreError) {
+      return {
+        success: false,
+        steps: [{
+          command: 'session:restore',
+          raw: input,
+          success: false,
+          data: err.details,
+          message: err.message,
+          duration: Date.now() - totalStart,
+          tips: normalizeTips(buildRestoreTips(err.details)),
+        }],
+        totalDuration: Date.now() - totalStart,
+        stoppedAt: 0,
+        stoppedReason: err.message,
+      };
+    }
+    throw err;
+  }
 
   /**
    * The session for the steps that run in this process — a plugin step when the
@@ -91,13 +115,7 @@ export async function executeChain(
       if (options?.cloud) launchOpts.cloud = true;
       else if (options?.headed) launchOpts.headed = true;
       session = await createSession(sessionName, undefined, launchOpts);
-      saveSessionDiskMeta(sessionName, {
-        id: session.id,
-        name: sessionName,
-        url: session.page.url(),
-        createdAt: session.createdAt,
-        cdpEndpoint: session.cdpEndpoint,
-      });
+      saveSessionDiskMeta(sessionName, buildSessionDiskMeta(session, { name: sessionName }));
     }
     return session;
   };

@@ -1,7 +1,7 @@
 import { findSession, resetIdleTimer } from '../browser.js';
 
 export { findSession };
-import { newSessionId, sessions, type ManagedSession } from './state.js';
+import { buildSessionDiskMeta, newSessionId, saveSessionDiskMeta, sessions, type ManagedSession } from './state.js';
 
 export function getSessionById(id: string): ManagedSession | undefined {
   return sessions.get(id);
@@ -9,7 +9,14 @@ export function getSessionById(id: string): ManagedSession | undefined {
 
 export function setActivePage(session: ManagedSession, page: ManagedSession['page']): void {
   session.page = page;
+  const pageContext = (page as unknown as { context?: () => ManagedSession['context'] }).context?.();
+  if (pageContext) {
+    session.context = pageContext;
+  }
   session.lastActivityAt = Date.now();
+  if (session.isCDP && session.cdpEndpoint) {
+    saveSessionDiskMeta(session.name, buildSessionDiskMeta(session));
+  }
 }
 
 export function getAllSessions(): ManagedSession[] {
