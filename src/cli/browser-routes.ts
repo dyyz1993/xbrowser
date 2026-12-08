@@ -5,6 +5,8 @@ import { normalizeSelector } from '../utils/selector.js';
 import { asZodSchema } from '../utils/zod-internal.js';
 import { normalizeKebabParams } from '../utils/kebab-params.js';
 import { getCommand } from '../commands/command-registry.js';
+import { recordUsage, type UsageChannel } from '../usage/usage.js';
+import { KNOWN_GLOBAL_OPTIONS } from '../router/plugin-routing.js';
 import { helpGenerator } from '@dyyz1993/xcli-core';
 
 interface ParsedSelectorArgs {
@@ -115,6 +117,44 @@ const CAMEL_TO_KEBAB: Record<string, string> = {
   clearLocalStorage: 'clear-local-storage',
   setViewport: 'set-viewport',
 };
+
+/**
+ * Option keys the CLI layer itself consumes (aliases the per-command cases
+ * read, global flags included) — anything else in `options` is silently
+ * dropped for this command. #570 records those: a key the model typed that
+ * nothing reads is the first-try signal the tool face should learn from.
+ */
+const CLI_CONSUMED_OPTIONS: ReadonlySet<string> = new Set([
+  'action', 'actions', 'actions-file', 'allow-external-links', 'allow-subdomains',
+  'amount', 'base64', 'bridge', 'button', 'cloud', 'concurrency', 'console',
+  'delay', 'distance', 'domain', 'duration', 'e', 'engine', 'exact',
+  'exclude-paths', 'excludePaths', 'expression', 'f', 'F', 'fallback', 'filter',
+  'format', 'frame', 'full', 'cap', 'full-page', 'fullPage', 'h', 'headed',
+  'height', 'help', 'httpOnly', 'include-paths', 'include-subdomains',
+  'includePaths', 'includeSubdomains', 'index', 'key', 'l', 'limit', 'listen',
+  'match', 'max-depth', 'mode', 'name', 'o', 'only-main-content', 'output',
+  'path', 'r', 'recency', 'retries', 's', 'search', 'secure', 'selector',
+  'site', 'sitemap', 'state', 'steps', 'subcommand', 't', 'tab', 'target',
+  'timeout', 'type', 'url', 'v', 'value', 'verbose', 'wait', 'waitUntil',
+  'width', 'ws', 'x', 'y',
+]);
+
+/** Option keys of this invocation that neither the command schema nor the CLI layer reads. */
+function unknownOptionKeys(cmdName: string, options: Record<string, unknown>): string[] {
+  const cmd = getCommand(cmdName);
+  if (!cmd?.parameters) return [];
+  const schema = asZodSchema(cmd.parameters);
+  const shape = (schema?.shape ??
+    (schema?._def as Record<string, unknown> | undefined)?.shape) as
+    Record<string, unknown> | undefined;
+  const known = new Set<string>([
+    ...Object.keys(shape ?? {}),
+    ...KNOWN_GLOBAL_OPTIONS,
+    ...CLI_CONSUMED_OPTIONS,
+  ]);
+  const normalized = normalizeKebabParams(cmd.parameters, { ...options });
+  return Object.keys(normalized).filter((key) => !known.has(key) && !key.startsWith('_'));
+}
 
 export async function handleBrowserCommand(
   command: string,
@@ -613,6 +653,13 @@ export async function handleBrowserCommand(
 	  // --headed（全局 flag 或 env）：自启一个隐藏的有头浏览器（macOS），同一次调用里的其余选项不变
 	  const headedFlag = !cdpEndpoint && !bridgeFlag && (options.headed === true || String(options.headed) === 'true' || process.env.XBROWSER_HEADED === '1');
 	  const extra = bridgeFlag ? { cdpEndpoint, bridge: true } : (cdpEndpoint ? { cdpEndpoint } : cloudFlag ? { cloud: true } : headedFlag ? { headed: true } : undefined);
+	  // #570: 模型第一次就敲错、却被静默忽略的参数键（schema 不认、CLI 层也不读）。
+	  // 只记键名不记值；命令照常继续执行。
+	  const unknownKeys = unknownOptionKeys(cmdName, options);
+	  if (unknownKeys.length > 0) {
+	    const usageChannel: UsageChannel = bridgeFlag ? 'bridge' : cloudFlag ? 'cloud' : cdpEndpoint ? 'cdp' : 'local';
+	    recordUsage({ kind: 'bad-params', command: cmdName, paramKeys: unknownKeys, errorClass: 'bad-params', channel: usageChannel });
+	  }
 	  const result = extra
 	    ? await executeCommand(cmdName, params, sessionName, extra)
 	    : await executeCommand(cmdName, params, sessionName);

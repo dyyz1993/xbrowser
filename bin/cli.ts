@@ -16,8 +16,15 @@ async function main() {
     const isMcp =
       process.argv[2] === 'mcp' ||
       (process.argv[2] === 'site-memory' && process.argv[3] === 'mcp');
-    const stdinCommands = isMcp ? [] : await readStdin();
-    await routeCommand(process.argv.slice(2), stdinCommands);
+    // `eval --file -` 的 stdin 是脚本本体（#572）：不能让 readStdin 把它当命令吃掉。
+    const argv = process.argv.slice(2);
+    const evalReadsStdinScript = argv.some((token, index) => {
+      if (token !== 'eval') return false;
+      const next = argv[index + 1];
+      return next === '--file' && argv[index + 2] === '-';
+    });
+    const stdinCommands = isMcp || evalReadsStdinScript ? [] : await readStdin();
+    await routeCommand(argv, stdinCommands);
   } catch (err: unknown) {
     console.error(err instanceof Error ? err.message : String(err));
     exitCode = 1;

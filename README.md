@@ -385,7 +385,16 @@ xbrowser --cdp auto "goto https://example.com , title"
 
 配置文件位置：`~/.xbrowser/config.json`
 
-### 录制与回放
+### 用量遥测（本地，可关）
+
+xbrowser 会在本地记录每次命令尝试（含敲错的命令名和参数键），用于发现「模型第一次就敲错的用法」并据此兼容更多模型：
+
+- **记什么**：命令名、参数**键名**（不记值）、成功 / 失败、失败类别、耗时、通道。不记 URL、选择器、页面内容和任何参数值
+- **记在哪**：`~/.xbrowser/usage/YYYY-MM-DD.jsonl`（只在本机，不上传）
+- **怎么关**：环境变量 `XBROWSER_USAGE_TELEMETRY=off`，或 `xbrowser config set usage.enabled false`
+- **怎么看**：`xbrowser usage [--days N] [--json]` —— 调用量与失败率按命令、头部失败类别、未知命令排行、写错的参数键排行
+
+## 录制与回放
 
 | 命令 | 说明 | 示例 |
 |------|------|------|
