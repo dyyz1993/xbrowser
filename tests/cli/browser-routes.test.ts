@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach, beforeAll } from 'vitest';
 
-const { mockOutputEnvelope, mockOutputResult, mockOutputError, mockExecuteCommand, mockNormalizeSelector } = vi.hoisted(
+const { mockOutputEnvelope, mockOutputResult, mockOutputError, mockOutputWarnings, mockExecuteCommand, mockNormalizeSelector } = vi.hoisted(
   () => ({
     mockOutputEnvelope: vi.fn(),
     mockOutputResult: vi.fn(),
     mockOutputError: vi.fn(),
+    mockOutputWarnings: vi.fn(),
     mockExecuteCommand: vi.fn(),
     mockNormalizeSelector: vi.fn((s: string) => s),
   })
@@ -14,6 +15,7 @@ vi.mock('../../src/cli/output.js', () => ({
   outputEnvelope: mockOutputEnvelope,
   outputResult: mockOutputResult,
   outputError: mockOutputError,
+  outputWarnings: mockOutputWarnings,
 }));
 
 vi.mock('../../src/executor.js', () => ({
@@ -398,6 +400,24 @@ describe('browser-routes', () => {
       mockExecuteCommand.mockResolvedValueOnce({ success: true, data: { title: 'Test' } });
       await handleBrowserCommand('title', [], {}, 'sess', 'text');
       expect(mockOutputResult).toHaveBeenCalledWith({ title: 'Test' }, 'text');
+    });
+
+    // #603：命令成功但数据字段为空（如 about:blank 的 { title: "" }）时不能按「未连接浏览器」判失败
+    it('outputs empty fields without error when the command succeeded (#603)', async () => {
+      mockExecuteCommand.mockResolvedValueOnce({ success: true, data: { title: '' } });
+      await handleBrowserCommand('title', [], {}, 'sess', 'text');
+      expect(mockOutputResult).toHaveBeenCalledWith({ title: '' }, 'text');
+      expect(mockOutputError).not.toHaveBeenCalled();
+    });
+
+    it('adds the browser connection hint only when a --cdp command actually fails to connect (#603)', async () => {
+      mockExecuteCommand.mockResolvedValueOnce({ success: false, message: 'connect ECONNREFUSED 127.0.0.1:19999' });
+      mockOutputError.mockImplementationOnce(() => {});
+      await handleBrowserCommand('title', [], {}, 'sess', 'text', 'http://127.0.0.1:19999');
+      expect(mockOutputError).toHaveBeenCalledWith('connect ECONNREFUSED 127.0.0.1:19999');
+      expect(mockOutputWarnings).toHaveBeenCalledWith([
+        expect.stringContaining('可能未连接到浏览器'),
+      ]);
     });
   });
 
