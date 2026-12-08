@@ -140,15 +140,21 @@ function runFastConfig(args: string[]): boolean {
       'captcha.notifyUrl', 'captcha.autoOpen', 'captcha.timeout', 'captcha.strategy',
       'preview.port', 'preview.quality', 'preview.fps',
       'cloud.manager', 'cloud.keyFile',
+      'mcp.defaultChannel',
     ]);
     const isKnownNamespace =
-      key.startsWith('browser.') || key.startsWith('captcha.') || key.startsWith('preview.') || key.startsWith('cloud.');
+      key.startsWith('browser.') || key.startsWith('captcha.') || key.startsWith('preview.') || key.startsWith('cloud.') || key.startsWith('mcp.');
     if (!knownKeys.has(key) && !isKnownNamespace) {
       console.error(
         `Unknown config key: "${key}".\n` +
-        'Known namespaces: browser.*, captcha.*, preview.*, cloud.*\n' +
+        'Known namespaces: browser.*, captcha.*, preview.*, cloud.*, mcp.*\n' +
         'Run "xbrowser config list" to see current keys.',
       );
+      process.exitCode = 1;
+      return true;
+    }
+    if (key === 'mcp.defaultChannel' && value !== 'managed' && value !== 'bridge') {
+      console.error(`Invalid value for mcp.defaultChannel: "${value}". Expected "managed" or "bridge".`);
       process.exitCode = 1;
       return true;
     }

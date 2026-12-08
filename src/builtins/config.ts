@@ -17,6 +17,7 @@ export const configBuiltin: BuiltinCommand = {
         description: 'Set config value',
       },
       { cmd: 'xbrowser config set cloud.manager http://192.0.2.10:3011', description: 'Point --cloud sessions at a cloud browser manager' },
+      { cmd: 'xbrowser config set mcp.defaultChannel bridge', description: 'Route MCP tool calls to your Chrome via chrome-bridge by default (managed | bridge)' },
     ],
   },
   execute: async (args, _options, _ctx: BuiltinContext) => {
@@ -75,15 +76,20 @@ export const configBuiltin: BuiltinCommand = {
         'captcha.notifyUrl', 'captcha.autoOpen', 'captcha.timeout', 'captcha.strategy',
         'preview.port', 'preview.quality', 'preview.fps',
         'cloud.manager', 'cloud.keyFile',
+        'mcp.defaultChannel',
       ]);
       const isKnownNamespace =
-        key.startsWith('browser.') || key.startsWith('captcha.') || key.startsWith('preview.') || key.startsWith('cloud.');
+        key.startsWith('browser.') || key.startsWith('captcha.') || key.startsWith('preview.') || key.startsWith('cloud.') || key.startsWith('mcp.');
       if (!knownKeys.has(key) && !isKnownNamespace) {
         console.error(
           `Unknown config key: "${key}".\n` +
-          `Known namespaces: browser.*, captcha.*, preview.*, cloud.*\n` +
+          `Known namespaces: browser.*, captcha.*, preview.*, cloud.*, mcp.*\n` +
           `Run "xbrowser config list" to see current keys.`
         );
+        process.exit(1);
+      }
+      if (key === 'mcp.defaultChannel' && value !== 'managed' && value !== 'bridge') {
+        console.error(`Invalid value for mcp.defaultChannel: "${value}". Expected "managed" or "bridge".`);
         process.exit(1);
       }
       setConfigValue(key, value);
