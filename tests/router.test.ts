@@ -65,7 +65,11 @@ vi.mock('../src/cli/index.js', () => ({
   handleConvert: vi.fn(),
   handleExtract: vi.fn(),
   handleFilter: vi.fn(),
+}));
+
+vi.mock('../src/cli/run-routes.js', () => ({
   handleRun: vi.fn(),
+  handleManagedRunFile: vi.fn(),
 }));
 
 vi.mock('../src/cli/output.js', () => ({
@@ -292,7 +296,7 @@ describe('router', () => {
   });
 
   it('routes run subcommand with file argument', async () => {
-    const { handleRun } = await import('../src/cli/index.js');
+    const { handleRun } = await import('../src/cli/run-routes.js');
     await routeCommand(['run', 'test.script']);
     expect(handleRun).toHaveBeenCalledWith(
       'test.script',

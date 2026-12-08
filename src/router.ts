@@ -1,6 +1,9 @@
 import { parseArgs, splitCommand, unquote } from '@dyyz1993/xcli-core';
 import { isChainInput } from './executor.js';
 import { splitOutsideQuotes } from './chain-parser.js';
+// 慢路径路由（startsWithCommand / help-routing）读 command-registry，必须确保命令定义已注册
+// （subcommands 改为懒加载后不再顺带拉起 commands/index.js，#582）
+import './commands/index.js';
 import { getCommandNames } from './commands/command-registry.js';
 import { version } from './version.js';
 import { collectRawOptionValues, restoreBracketStrings } from './utils/raw-options.js';

@@ -41,6 +41,7 @@ import type { ManagedSession } from './state.js';
 import { registerSession } from './lifecycle.js';
 
 import { bridgeHttpBase } from './bridge-endpoint.js';
+import { ensureBridgeServer } from '../bridge/ensure-server.js';
 import { buildRoleSelector, parseRoleSelector, roleFilterMainJS } from '../cdp-driver/selector-utils.js';
 export { bridgeHttpBase, DEFAULT_BRIDGE_HTTP } from './bridge-endpoint.js';
 import { createRuleEngine } from '../cdp-interceptor/rules-engine.js';
@@ -62,15 +63,28 @@ interface BridgeReply {
 
 /** bridge /exec 命令；网络级失败统一带 closed 字样（executor 探活据此重建会话） */
 async function bridgeExec(cmd: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const post = () => fetch(`${bridgeHttpBase()}/exec`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cmd, args }),
+  });
   let resp: Response;
   try {
-    resp = await fetch(`${bridgeHttpBase()}/exec`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ cmd, args }),
-    });
+    resp = await post();
   } catch (e) {
-    throw new Error(`[bridge-session] bridge 通道不可达（会话视为 closed）: ${e instanceof Error ? e.message : String(e)}`);
+    // #600：服务进程可能中途退了（daemon 只在启动那一刻自启，之后没人管）。默认通道
+    // 补拉一次并重试一次；每进程只试一次，服务真起不来时后续命令快速失败。
+    // 自定义通道（XBROWSER_BRIDGE_HTTP，隔离测试常指向死端口）由操作方自管，绝不 spawn。
+    const ensured = await ensureBridgeServer();
+    if (!ensured.up) {
+      const why = ensured.reason ? `（补拉服务未成功：${ensured.reason}）` : '';
+      throw new Error(`[bridge-session] bridge 通道不可达（会话视为 closed）: ${e instanceof Error ? e.message : String(e)}${why}`);
+    }
+    try {
+      resp = await post();
+    } catch (e2) {
+      throw new Error(`[bridge-session] bridge 通道不可达（会话视为 closed）: ${e2 instanceof Error ? e2.message : String(e2)}（服务已补拉 pid=${ensured.pid ?? '?'}）`);
+    }
   }
   const reply = await resp.json().catch(() => null) as BridgeReply | null;
   if (!reply) throw new Error('[bridge-session] bridge 响应非 JSON（会话视为 closed）');
@@ -997,12 +1011,26 @@ export async function findOrCreateBridgeSession(
   if (inMemory?.bridge) return inMemory;
 
   const taskName = meta?.taskName ?? name;
-  let openError = '';
-  const opened = await bridgeExec('task-open', { name: taskName }).catch((e: unknown) => {
-    openError = e instanceof Error ? e.message : String(e);
-    return null;
-  });
-  const tabId = Number((opened as { tabId?: number } | null)?.tabId ?? 0);
+  const openTask = async (): Promise<{ opened: Record<string, unknown> | null; error: string }> => {
+    let error = '';
+    const opened = await bridgeExec('task-open', { name: taskName }).catch((e: unknown) => {
+      error = e instanceof Error ? e.message : String(e);
+      return null;
+    });
+    return { opened, error };
+  };
+  let { opened, error: openError } = await openTask();
+  let tabId = Number((opened as { tabId?: number } | null)?.tabId ?? 0);
+  // #600：服务可能刚被自愈拉起，扩展还在重连路上（服务在、通道通，task-open 报
+  // 「no extension connected」）。等扩展回来（最多 30s，每进程一次）再试一次 task-open；
+  // 还不行就走下面的报错路径，原因如实带出。
+  if ((!opened || !tabId) && /no extension connected/i.test(openError)) {
+    const ensured = await ensureBridgeServer();
+    if (ensured.up && (ensured.clients ?? 0) > 0) {
+      ({ opened, error: openError } = await openTask());
+      tabId = Number((opened as { tabId?: number } | null)?.tabId ?? 0);
+    }
+  }
   if (!opened || !tabId) {
     // 带出真实原因。扩展报「No current window」是 Chrome 没有打开的窗口，跟桥起没起无关——
     // 以前一律说「bridge 未启动或扩展未连接」，会把人引去重启桥
