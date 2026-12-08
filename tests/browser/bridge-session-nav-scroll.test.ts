@@ -21,6 +21,7 @@ let cdpCalls: Array<{ method: string; params: Record<string, unknown> }>;
 let scrolls: Array<[number, number]>;
 let resizeEvents: number;
 let metaFiles: Record<string, Record<string, unknown>>;
+let taskOpenError: string | null;
 
 function installBridgeFetch(): void {
   outerWidth = 0;
@@ -31,6 +32,7 @@ function installBridgeFetch(): void {
   ];
   currentIndex = 1;
   wheelFails = false;
+  taskOpenError = null;
   cdpCalls = [];
   scrolls = [];
   resizeEvents = 0;
@@ -40,6 +42,8 @@ function installBridgeFetch(): void {
     try { body = JSON.parse(String((init as { body?: unknown } | undefined)?.body ?? '{}')); } catch { /* ignore */ }
     switch (body.cmd) {
       case 'task-open':
+        // 设了 taskOpenError：扩展那边开不了 tab（真实桥的回包形如 {ok:false, error:'Error: No current window'}）
+        if (taskOpenError) return { ok: true, json: async () => ({ ok: false, error: taskOpenError }) };
         return json({ tabId: 4242, groupId: 7, reused: false, stealth: true });
       case 'task-close':
         return json({ closed: 1, ungrouped: 0 });
@@ -185,5 +189,23 @@ describe('桥会话的滚轮（#561）', () => {
     expect(scrolls.reduce((sum, [, dy]) => sum + dy, 0)).toBe(distance);
     expect(resizeEvents).toBe(scrolls.length);
     expect(result).toMatchObject({ success: true, data: { direction: 'down', distance } });
+  });
+});
+
+describe('桥会话开任务 tab 失败时带出真实原因', () => {
+  it('扩展报 No current window（Chrome 没有打开的窗口）：不再说成桥没启动', async () => {
+    taskOpenError = 'Error: No current window';
+    await expect(findOrCreateBridgeSession('nav-scroll', { preferBridge: true })).rejects.toThrow(/Chrome 没有打开的窗口/);
+  });
+
+  it('桥通道不可达：保留 fetch 的原因，并给出启动指引', async () => {
+    vi.stubGlobal('fetch', async () => { throw new TypeError('fetch failed'); });
+    await expect(findOrCreateBridgeSession('nav-scroll', { preferBridge: true }))
+      .rejects.toThrow(/task-open 失败：bridge 通道不可达.*fetch failed。bridge 未启动：先跑 xbrowser chrome-bridge serve/);
+  });
+
+  it('扩展回了别的错：原样带出', async () => {
+    taskOpenError = 'Error: debugger attach failed';
+    await expect(findOrCreateBridgeSession('nav-scroll', { preferBridge: true })).rejects.toThrow(/task-open 失败：Error: debugger attach failed$/);
   });
 });

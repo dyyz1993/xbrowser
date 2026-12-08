@@ -986,9 +986,24 @@ export async function findOrCreateBridgeSession(
   if (inMemory?.bridge) return inMemory;
 
   const taskName = meta?.taskName ?? name;
-  const opened = await bridgeExec('task-open', { name: taskName }).catch(() => null);
+  let openError = '';
+  const opened = await bridgeExec('task-open', { name: taskName }).catch((e: unknown) => {
+    openError = e instanceof Error ? e.message : String(e);
+    return null;
+  });
   const tabId = Number((opened as { tabId?: number } | null)?.tabId ?? 0);
   if (!opened || !tabId) {
+    // 带出真实原因。扩展报「No current window」是 Chrome 没有打开的窗口，跟桥起没起无关——
+    // 以前一律说「bridge 未启动或扩展未连接」，会把人引去重启桥
+    if (/no current window/i.test(openError)) {
+      throw new Error('[bridge-session] Chrome 没有打开的窗口，开不了任务 tab（打开任意一个 Chrome 窗口后重试）');
+    }
+    if (openError) {
+      // bridgeExec 已经包过一层「task-open 失败: …」的，不重复包
+      const detail = openError.replace(/^\[bridge-session\] /, '').replace(/^task-open 失败[:：]\s*/, '');
+      const unreachable = /通道不可达|fetch failed|ECONNREFUSED/i.test(detail);
+      throw new Error(`[bridge-session] task-open 失败：${detail}${unreachable ? '。bridge 未启动：先跑 xbrowser chrome-bridge serve / revive' : ''}`);
+    }
     throw new Error('[bridge-session] task-open 失败：bridge 未启动或扩展未连接（先跑 xbrowser chrome-bridge serve / revive）');
   }
 
