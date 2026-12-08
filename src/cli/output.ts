@@ -152,6 +152,12 @@ export function outputEnvelope(
     return;
   }
 
+  // A failed command exits 1 in text mode (outputError sets the code). The envelope is the
+  // same answer in machine-readable form, and it used to leave the exit code at 0: an agent
+  // that only looked at the exit code took every failure for a success (#597). A warning is
+  // not a failure — it changes neither `success` nor the exit code.
+  if (!result.success) process.exitCode = 1;
+
   // JSON/YAML mode: delegate to xcli-core 0.19.0 formatEnvelope
   // xbrowser's ExecutionResult has top-level `duration`, but CommandResult.meta
   // expects it under `meta`. Map it here.
