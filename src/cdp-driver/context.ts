@@ -113,6 +113,15 @@ export class XBContextImpl implements XBContext {
     return [...this._pages.values()];
   }
 
+  /** Remove page wrappers whose CDP target is no longer present in Target.getTargets. */
+  _pruneClosedTargets(liveTargetIds: ReadonlySet<string>): void {
+    for (const targetId of [...this._pages.keys()]) {
+      if (!liveTargetIds.has(targetId)) {
+        this._pages.delete(targetId);
+      }
+    }
+  }
+
   browser(): XBBrowser {
     return this._browser;
   }

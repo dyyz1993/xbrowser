@@ -13,7 +13,10 @@ import {
   sessions,
   sharedState,
 } from './browser/state.js';
-import { findOrRestoreSession as findOrRestoreSessionImpl } from './browser/restore.js';
+import {
+  findOrRestoreSession as findOrRestoreSessionImpl,
+  type RestoreSessionOptions,
+} from './browser/restore.js';
 import { createSessionImpl, type CreateSessionDependencies } from './browser/create-session.js';
 import { registerSession } from './browser/lifecycle.js';
 import { releaseCloudSession, resolveCloudConfig } from './cloud/manager.js';
@@ -55,12 +58,17 @@ export function resetIdleTimer(): void {
   }
 }
 
-export async function findOrRestoreSession(name: string, cdpEndpoint?: string): Promise<ManagedSession | undefined> {
+export async function findOrRestoreSession(
+  name: string,
+  cdpEndpoint?: string,
+  options?: RestoreSessionOptions,
+): Promise<ManagedSession | undefined> {
   return findOrRestoreSessionImpl(
     name,
     cdpEndpoint,
     closeSessionByName,
-    installNetworkCapture
+    installNetworkCapture,
+    options,
   );
 }
 

@@ -17,6 +17,8 @@ export interface XBBrowser {
   readonly processId?: number;
   /** 极云浏览器 session this browser is (see cloud/types.ts); absent for local and attached browsers */
   readonly cloud?: import('../cloud/types.js').CloudSessionInfo;
+  /** Resolved browser-level CDP WebSocket URL (carries Chrome's per-process /devtools/browser/<id> instance UUID) */
+  readonly wsEndpoint?: string;
 
   close(): Promise<void>;
   /**

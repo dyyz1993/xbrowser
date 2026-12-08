@@ -150,7 +150,7 @@ export async function launch(options: XBLaunchOptions = {}): Promise<LaunchResul
       // A page the cloud browser gets from us starts with the container's own
       // fingerprint; navigation waits until the machine's injection has landed.
       ...(cloud ? { pageReady: async (page) => { await waitForFingerprintToSettle(page); } } : {}),
-    }, appBundle, cloud);
+    }, appBundle, cloud, wsEndpoint);
 
     return cloud ? { browser, wsEndpoint, cloud } : { browser, wsEndpoint };
   } catch (err) {

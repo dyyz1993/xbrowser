@@ -3,60 +3,16 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFile
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { SessionStore } from '@dyyz1993/xcli-core';
-import type { Browser, BrowserContext, Page } from '../browser-shim.js';
-import type { CDPInterceptorConfig } from '../cdp-interceptor/types.js';
-import type { CloudSessionInfo } from '../cloud/types.js';
-import type { LoginSyncOutcome } from '../cloud/login-sync.js';
-
-export interface ManagedSession {
-  id: string;
-  name: string;
-  context: BrowserContext;
-  page: Page;
-  browser: Browser;
-  createdAt: string;
-  lastActivityAt: number;
-  isCDP?: boolean;
-  cdpEndpoint?: string;
-  /** True when CDP attach reused an existing user tab; close must only disconnect. */
-  reusedExistingPage?: boolean;
-  /** --session 统一路由：chrome-bridge 通道会话（page 是 BridgePage，close 即 task-close） */
-  bridge?: { taskName: string; tabId: number };
-  /** --headed: a headed browser started hidden; `session show` brings it out */
-  appBundle?: string;
-  /** PID of that browser process — `session show` / `session hide` act on exactly this process */
-  browserPid?: number;
-  /** --cloud: the browser is a 极云浏览器 session xbrowser created; closing the session releases it */
-  cloud?: CloudSessionInfo;
-  /** --cloud: what became of the logins named in `cloud.login` — one entry per site, counts and reasons only */
-  cloudLogins?: LoginSyncOutcome[];
-}
-
-export interface SessionDiskMeta {
-  id: string;
-  name: string;
-  url: string;
-  createdAt: string;
-  cdpEndpoint?: string;
-  conversationUrl?: string;
-  /** 会话路由类别：托管浏览器（缺省）| chrome-bridge 通道 */
-  kind?: 'browser' | 'bridge';
-  /** bridge 会话对应的任务组名（缺省同会话名） */
-  taskName?: string;
-  /** bridge 会话锚定的 tab（task-open 返回） */
-  tabId?: number;
-}
-
-export interface BrowserLaunchOptions {
-  headless?: boolean;
-  /** --headed: a real (headed) browser, started hidden on macOS so it never takes the focus */
-  headed?: boolean;
-  /** --cloud: the browser runs on 极云浏览器 (the NAS) instead of this machine; nothing is launched locally */
-  cloud?: boolean;
-  executablePath?: string;
-  cdpEndpoint?: string;
-  intercept?: boolean | CDPInterceptorConfig;
-}
+import type { Browser } from '../browser-shim.js';
+import type { ManagedSession, SessionDiskMeta } from './restore-types.js';
+export {
+  buildSessionDiskMeta,
+  extractBrowserInstanceId,
+  extractSessionBinding,
+  type BrowserLaunchOptions,
+  type ManagedSession,
+  type SessionDiskMeta,
+} from './restore-types.js';
 
 export const SESSION_DIR = join(homedir(), '.xbrowser', 'sessions');
 export const sessions = new SessionStore<ManagedSession>();
@@ -65,12 +21,16 @@ export const sharedState: {
   idleTimer: ReturnType<typeof setTimeout> | null;
 } = { browser: null, idleTimer: null };
 
+export function getSessionDir(): string {
+  return process.env.XBROWSER_SESSION_DIR?.trim() || join(homedir(), '.xbrowser', 'sessions');
+}
+
 export function sessionFile(name: string): string {
-  return join(SESSION_DIR, `${name}.json`);
+  return join(getSessionDir(), `${name}.json`);
 }
 
 export function ensureSessionDir(): void {
-  mkdirSync(SESSION_DIR, { recursive: true });
+  mkdirSync(getSessionDir(), { recursive: true });
 }
 
 export function saveSessionDiskMeta(name: string, data: Partial<SessionDiskMeta>): void {
@@ -107,8 +67,9 @@ export function resetSessionState(): void {
   sharedState.browser = null;
   sharedState.idleTimer = null;
   try {
-    if (!existsSync(SESSION_DIR)) return;
-    for (const file of readdirSync(SESSION_DIR)) unlinkSync(join(SESSION_DIR, file));
+    const dir = getSessionDir();
+    if (!existsSync(dir)) return;
+    for (const file of readdirSync(dir)) unlinkSync(join(dir, file));
   } catch {
     // Directory may not exist.
   }

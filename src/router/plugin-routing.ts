@@ -28,6 +28,7 @@ import {
   saveSessionDiskMeta,
   type ManagedSession,
 } from '../browser.js';
+import { buildRestoreTips, buildSessionDiskMeta, SessionRestoreError } from '../browser/restore-types.js';
 import { buildViewerUrl } from '../utils/viewer-url.js';
 import { attachDetectAntiBot } from '../context.js';
 import { loadHooks } from '../hooks/loader.js';
@@ -394,13 +395,48 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
             const bridgeSession = await findOrCreateBridgeSession(sessionName, {
               preferBridge: options.bridge === true || String(options.bridge) === 'true' || process.env.XBROWSER_BRIDGE === '1',
             }).catch(() => null);
-            session = bridgeSession ?? await findOrRestoreSession(sessionName, cdpEndpoint);
+            try {
+              const targetOpt = typeof options.target === 'string' && options.target.trim()
+                ? { targetId: options.target.trim() }
+                : undefined;
+              session = bridgeSession ?? (targetOpt
+                ? await findOrRestoreSession(sessionName, cdpEndpoint, targetOpt)
+                : await findOrRestoreSession(sessionName, cdpEndpoint));
+            } catch (err) {
+              if (err instanceof SessionRestoreError) {
+                const restoreTips = buildRestoreTips(err.details);
+                if (mode === 'json' || mode === 'yaml') {
+                  outputEnvelope(
+                    {
+                      success: false,
+                      data: err.details,
+                      message: err.message,
+                      tips: restoreTips,
+                      duration: 0,
+                    },
+                    { command: `${command} ${subCommand}` },
+                    mode,
+                  );
+                } else {
+                  outputError(`[${err.code}] ${err.message}`);
+                  for (const line of restoreTips) {
+                    console.error(`  \u{1F4A1} ${line}`);
+                  }
+                }
+                process.exitCode = 1;
+                return true;
+              }
+              throw err;
+            }
             if (!session) {
               // --cloud / XBROWSER_CLOUD=1：没有 --cdp 时，首次把会话建在远程云浏览器里（优先于 --headed）
               const cloud = !cdpEndpoint && (options.cloud === true || String(options.cloud) === 'true' || process.env.XBROWSER_CLOUD === '1');
               // --headed / XBROWSER_HEADED=1：没有 --cdp 时，首次把会话建在隐藏的有头浏览器里
               const headed = !cdpEndpoint && (options.headed === true || String(options.headed) === 'true' || process.env.XBROWSER_HEADED === '1');
               session = await createSession(sessionName, undefined, cdpEndpoint ? { cdpEndpoint } : cloud ? { cloud: true } : headed ? { headed: true } : {});
+              if (session.isCDP && session.cdpEndpoint) {
+                saveSessionDiskMeta(sessionName, buildSessionDiskMeta(session));
+              }
             }
           }
 
@@ -521,7 +557,9 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
             if (session && result && result.data) {
               const convUrl = (result.data as Record<string, unknown>).conversationUrl as string | undefined;
               if (convUrl) {
-                saveSessionDiskMeta(sessionName, { conversationUrl: convUrl, cdpEndpoint });
+                saveSessionDiskMeta(sessionName, buildSessionDiskMeta(session, { conversationUrl: convUrl, ...(cdpEndpoint ? { cdpEndpoint } : {}) }));
+              } else if (session.isCDP && session.cdpEndpoint) {
+                saveSessionDiskMeta(sessionName, buildSessionDiskMeta(session));
               }
             }
             // Inject viewerUrl for login-related failures (custom fail() calls that bypass login-guard)

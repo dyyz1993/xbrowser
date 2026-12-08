@@ -54,7 +54,8 @@ import {
   buildNeedsHumanResult,
 } from '../plugin/human-wait.js';
 import { findOrCreateBridgeSession, closeDetachedBridgeSession } from '../browser/bridge-session.js';
-import { readSessionDiskMeta } from '../browser/state.js';
+import { buildSessionDiskMeta, readSessionDiskMeta } from '../browser/state.js';
+import { buildRestoreTips, findOrRestoreSession as restoreDiskSession, SessionRestoreError } from '../browser/restore.js';
 import { checkPluginLoginRequired } from '../plugin/login-guard.js';
 import { TipCollector, normalizeTips, tip, type Tip } from '@dyyz1993/xcli-core';
 import { getPluginLoader as getPluginLoaderSingleton } from '../utils/plugin-singleton.js';
@@ -288,6 +289,25 @@ export function createRPCHandler(): RPCHandler & {
         // 浏览器——否则 daemon 重启后，同一条 --session 的内置命令走真浏览器、插件命令走无头
         session = (await findOrCreateBridgeSession(sessionName, { preferBridge: params.bridge === true }).catch(() => null)) ?? undefined;
       }
+      if (!session && params.headed !== true && params.cloud !== true) {
+        // #556: 恢复磁盘上已绑定的 CDP 会话；恢复失败返回结构化状态，不静默新建会话
+        try {
+          const restored = await restoreDiskSession(sessionName, cdp, closeSessionByName);
+          if (restored) session = restored;
+        } catch (err) {
+          if (err instanceof SessionRestoreError) {
+            return {
+              success: false,
+              data: err.details,
+              message: err.message,
+              duration: 0,
+              error: { code: err.code, level: err.details.transient ? 'RETRYABLE' : 'FATAL' },
+              tips: normalizeTips(buildRestoreTips(err.details)),
+            };
+          }
+          throw err;
+        }
+      }
       if (!session) {
         let endpoint: string | undefined;
         if (cdp) {
@@ -297,6 +317,9 @@ export function createRPCHandler(): RPCHandler & {
           try { endpoint = await resolveCDPEndpoint('auto'); } catch { endpoint = undefined; }
         }
         session = await createSession(sessionName, undefined, endpoint ? { cdpEndpoint: endpoint } : params.headed === true ? { headed: true } : params.cloud === true ? { cloud: true } : {});
+        if (session.isCDP && session.cdpEndpoint) {
+          saveSessionDiskMeta(sessionName, buildSessionDiskMeta(session));
+        }
         console.log(`[PLUGIN] Created session "${sessionName}" for plugin "${pluginName}.${subCommand}"`);
       }
     }
@@ -446,13 +469,7 @@ export function createRPCHandler(): RPCHandler & {
       if (url && existing.page.url() !== url) {
         await existing.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
       }
-      saveSessionDiskMeta(name, {
-        id: existing.id,
-        name: existing.name,
-        url: existing.page.url(),
-        createdAt: existing.createdAt,
-        cdpEndpoint: existing.cdpEndpoint,
-      });
+      saveSessionDiskMeta(name, buildSessionDiskMeta(existing));
       if (previewWS) previewWS.registerSession(existing.name, existing.page);
       return existing.id;
     }
@@ -481,13 +498,7 @@ export function createRPCHandler(): RPCHandler & {
       }
     }
     if (previewWS) previewWS.registerSession(session.name, session.page);
-    saveSessionDiskMeta(name, {
-      id: session.id,
-      name: session.name,
-      url: session.page.url(),
-      createdAt: session.createdAt,
-      cdpEndpoint: session.cdpEndpoint,
-    });
+    saveSessionDiskMeta(name, buildSessionDiskMeta(session));
     // Also register in xcli-core session store for metadata queries
     createSessionMeta(name, {
       id: session.id,
@@ -955,13 +966,7 @@ export function createRPCHandler(): RPCHandler & {
         const sessionOpts = cdpEndpoint ? { cdpEndpoint } : undefined;
         session = await createSession(sessionName, url, sessionOpts);
         if (previewWS) previewWS.registerSession(session.name, session.page);
-        saveSessionDiskMeta(sessionName, {
-          id: session.id,
-          name: session.name,
-          url: session.page.url(),
-          createdAt: session.createdAt,
-          cdpEndpoint: session.cdpEndpoint,
-        });
+        saveSessionDiskMeta(sessionName, buildSessionDiskMeta(session));
         createSessionMeta(sessionName, {
           id: session.id,
           url: session.page.url(),

@@ -114,6 +114,7 @@ export async function createSessionImpl(
     context = contexts[0] || (await b.newContext());
 
     let targetPage: Page | null = null;
+    let targetContext: BrowserContext | null = null;
 
     // 第零遍（S96，d07 下一切片）：精确 URL 匹配 —— goto 特定 URL 时优先
     // 绑定"已是该 URL"的页面（无需导航，也绝不会把别的 session 的页面
@@ -129,7 +130,7 @@ export async function createSessionImpl(
           try {
             const pUrl = await resolvePageUrl(p);
             if (ownedUrls.has(pUrl)) continue;
-            if (pUrl === url) { targetPage = p; break; }
+            if (pUrl === url) { targetPage = p; targetContext = ctx; break; }
           } catch { /* ignore */ }
         }
         if (targetPage) break;
@@ -152,11 +153,15 @@ export async function createSessionImpl(
           } catch { /* unresolved or invalid URL */ }
           if (isRealPageUrl(pUrl) && hostnameMatches) {
             targetPage = p;
+            targetContext = ctx;
             break;
           }
         }
         if (targetPage) break;
       }
+    }
+    if (targetContext) {
+      context = targetContext;
     }
 
     // Do not fall back to an arbitrary tab. An unmatched page may be the

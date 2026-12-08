@@ -55,6 +55,8 @@ export class XBBrowserImpl implements XBBrowser {
     readonly appBundle?: string,
     /** 极云浏览器 session this browser is, when it is one */
     readonly cloud?: import('../cloud/types.js').CloudSessionInfo,
+    /** Resolved browser-level CDP WebSocket URL (contains the per-process browser UUID) */
+    readonly wsEndpoint?: string,
   ) {
     this.conn = conn;
     this.childProcess = childProcess ?? null;
@@ -387,9 +389,11 @@ export class XBBrowserImpl implements XBBrowser {
     }
 
     // 2) Group page targets by browserContextId
+    const livePageTargetIds = new Set<string>();
     const pagesByContext = new Map<string, typeof targetInfos>();
     for (const t of targetInfos) {
       if (t.type !== 'page') continue;
+      livePageTargetIds.add(t.targetId);
       // Skip chrome:// and devtools:// — they're internal pages
       if (!t.url || t.url.startsWith('chrome://') || t.url.startsWith('devtools://')) {
         continue;
@@ -399,22 +403,28 @@ export class XBBrowserImpl implements XBBrowser {
       pagesByContext.get(ctxId)!.push(t);
     }
 
-    // 3) For each context, create wrapper and attach to existing pages
-    for (const [ctxId, pages] of pagesByContext) {
-      if (this._contexts.has(ctxId)) continue;
+    // Prune closed targets from already-tracked contexts so pooled browsers do not report dead pages.
+    for (const entry of this._contexts.values()) {
+      entry.context._pruneClosedTargets(livePageTargetIds);
+    }
 
-      const context = new XBContextImpl(this.conn, ctxId, this, {
-        ...(this.launchOpts?.hidden ? { emulateFocus: true } : {}),
-        ...(this.launchOpts?.pageReady ? { pageReady: this.launchOpts.pageReady } : {}),
-      });
+    // 3) For each context, reuse or create wrapper and attach to any unattached pages
+    for (const [ctxId, pages] of pagesByContext) {
+      let entry = this._contexts.get(ctxId);
+      if (!entry) {
+        const context = new XBContextImpl(this.conn, ctxId, this, {
+          ...(this.launchOpts?.hidden ? { emulateFocus: true } : {}),
+          ...(this.launchOpts?.pageReady ? { pageReady: this.launchOpts.pageReady } : {}),
+        });
+        entry = { contextId: ctxId, context };
+        this._contexts.set(ctxId, entry);
+      }
 
       for (const p of pages) {
         // 注册表去重：显式 attach 的回显事件 / auto-attach 补附着会并发建
         // wrapper，_attachExistingPage 内部同步预约保证同一 target 只有一个
-        await context._attachExistingPage(p.targetId).catch(() => null);
+        await entry.context._attachExistingPage(p.targetId).catch(() => null);
       }
-
-      this._contexts.set(ctxId, { contextId: ctxId, context });
     }
 
     // 4) Enable auto-attach for any future pages (e.g. window.open, target=_blank)
