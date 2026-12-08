@@ -16,8 +16,7 @@ import {
 } from '../browser.js';
 import { parseCommandChain, splitCommand, parseCommandArgs } from '../chain-parser.js';
 import { findOrCreateBridgeSession } from '../browser/bridge-session.js';
-import { buildRestoreTips, SessionRestoreError } from '../browser/restore.js';
-import { buildSessionDiskMeta } from '../browser/state.js';
+import { buildRestoreTips, buildSessionDiskMeta, SessionRestoreError } from '../browser/restore-types.js';
 import { getPluginLoader } from '../utils/plugin-singleton.js';
 import { checkPluginLoginRequired } from '../plugin/login-guard.js';
 import { loadHooks } from '../hooks/loader.js';

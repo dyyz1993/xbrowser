@@ -28,8 +28,7 @@ import {
   saveSessionDiskMeta,
   type ManagedSession,
 } from '../browser.js';
-import { buildRestoreTips, SessionRestoreError } from '../browser/restore.js';
-import { buildSessionDiskMeta } from '../browser/state.js';
+import { buildRestoreTips, buildSessionDiskMeta, SessionRestoreError } from '../browser/restore-types.js';
 import { buildViewerUrl } from '../utils/viewer-url.js';
 import { attachDetectAntiBot } from '../context.js';
 import { loadHooks } from '../hooks/loader.js';

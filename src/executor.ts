@@ -20,8 +20,7 @@ import {
   setActivePage,
   type ManagedSession,
 } from './browser.js';
-import { buildRestoreTips, SessionRestoreError } from './browser/restore.js';
-import { buildSessionDiskMeta } from './browser/state.js';
+import { buildRestoreTips, buildSessionDiskMeta, SessionRestoreError } from './browser/restore-types.js';
 import { findOrCreateBridgeSession } from './browser/bridge-session.js';
 import { ago } from './utils/time-ago.js';
 import { getTipsManager } from './tips/index.js';
