@@ -64,10 +64,17 @@ describe('eval --expression（#559）', () => {
     expect(forwardedScript()).toBe('--a\n++b');
   });
 
-  it('未知旗标保持旧行为（留在脚本里），只跳过已知的那几个', async () => {
+  it('未知长旗标被拒绝，不再混进脚本（#579）；-- 之后仍按字面量保留', async () => {
     const { handleEvalScript } = await import('../../src/router/input-modes.js');
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const parts = ['let a = 1', '--unknown-flag', 'a'];
-    await handleEvalScript(parts, ['eval', ...parts]);
+    await expect(handleEvalScript(parts, ['eval', ...parts])).rejects.toThrow('Command failed');
+    expect(forwardExecMock).not.toHaveBeenCalled();
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('--unknown-flag'));
+    errSpy.mockRestore();
+
+    const literalParts = ['--', 'let a = 1', '--unknown-flag', 'a'];
+    await handleEvalScript(literalParts, ['eval', ...literalParts]);
     expect(forwardedScript()).toBe('let a = 1\n--unknown-flag\na');
   });
 });
