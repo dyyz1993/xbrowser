@@ -557,6 +557,27 @@ async function writeTaskStates(states) {
   try { await chrome.storage.session.set({ [TASK_STATES_KEY]: states }); } catch {}
 }
 
+const WIN_TASKS_KEY = 'winTasks';
+
+async function readWinTasks() {
+  try {
+    return (await chrome.storage.session.get(WIN_TASKS_KEY))[WIN_TASKS_KEY] || {};
+  } catch {
+    return {};
+  }
+}
+
+async function writeWinTasks(map) {
+  try { await chrome.storage.session.set({ [WIN_TASKS_KEY]: map }); } catch {}
+}
+
+async function dropWinTask(tabId) {
+  const map = await readWinTasks();
+  if (map[String(tabId)] == null) return;
+  delete map[String(tabId)];
+  await writeWinTasks(map);
+}
+
 async function clearTaskState(title) {
   const parsed = parseTaskTitle(title);
   if (!parsed) return;
@@ -1018,13 +1039,15 @@ const executors = {
   }),
   'task-close': ({ name }) => enqueueLifecycle(async () => {
     const groups = await chrome.tabGroups.query({});
-    const wanted = name ? sanitizeTaskName(name) : '';
+    const rawWanted = name ? String(name).trim() : '';
+    const wanted = rawWanted ? (parseTaskTitle(rawWanted)?.name ?? sanitizeTaskName(rawWanted)) : '';
     const targets = groups.filter((g) => {
       if (!isTaskGroupTitle(g.title)) return false;
       const t = parseTaskTitle(g.title);
       return !wanted || t.name === wanted;
     });
     let closed = 0, ungrouped = 0;
+    const removedIds = new Set();
     for (const g of targets) {
       const mine = new Set((await chrome.storage.local.get('taskTabs')).taskTabs || []);
       const tabs = await chrome.tabs.query({ groupId: g.id });
@@ -1037,12 +1060,17 @@ const executors = {
         }
         await chrome.tabs.remove(t.id).catch(() => {});
         stealthTabs.delete(t.id);
+        removedIds.add(t.id);
         closed++;
       }
       await clearTaskState(g.title);
     }
-    if (targets.some((g) => g.title && g.title.startsWith('🤖'))) {
-      await chrome.storage.local.set({ taskTabs: [], taskUsedAt: 0 }).catch(() => {});
+    if (targets.some((g) => g.title && g.title.startsWith('\u{1F916}'))) {
+      const stored = (await chrome.storage.local.get('taskTabs')).taskTabs || [];
+      const remaining = wanted ? stored.filter((id) => !removedIds.has(id)) : [];
+      const patch = { taskTabs: remaining };
+      if (remaining.length === 0) patch.taskUsedAt = 0;
+      await chrome.storage.local.set(patch).catch(() => {});
     }
     return { closed, ungrouped };
   }),
@@ -1085,9 +1113,15 @@ const executors = {
     });
     const tab = win && win.tabs && win.tabs[0];
     if (!tab) return { ok: false, error: 'no tab in window' };
+    const taskName = name ? sanitizeTaskName(String(name)) : '';
+    if (taskName) {
+      const winTasks = await readWinTasks();
+      winTasks[String(tab.id)] = taskName;
+      await writeWinTasks(winTasks);
+    }
     // 与 task tab 同享可见性一致性层（双保险：真渲染 + 环境戳自洽）
     const stealth = await enableTaskStealth(tab.id).catch((e) => ({ ok: false, error: String(e) }));
-    return { ok: true, tabId: tab.id, windowId: win.id, stealth: stealth.ok };
+    return { ok: true, tabId: tab.id, windowId: win.id, stealth: stealth.ok, ...(taskName ? { task: taskName } : {}) };
   },
   'win-close': async ({ windowId }) => {
     if (windowId == null) return { ok: false, error: 'no windowId' };
@@ -1244,9 +1278,40 @@ const executors = {
   // （popup.html 页面载体的 chrome.runtime 绑定时好时坏，此执行器取代该路径）
   'ext-reload': async () => { setTimeout(() => chrome.runtime.reload(), 50); return { ok: true, reloading: true }; },
 
-  tabs: async () => {
-    const tabs = await chrome.tabs.query({});
-    return tabs.map((t) => ({ id: t.id, title: t.title, url: t.url, active: t.active }));
+  tabs: async (args) => {
+    const a = args || {};
+    const [tabs, groups, winTasks] = await Promise.all([
+      chrome.tabs.query({}),
+      chrome.tabGroups.query({}).catch(() => []),
+      readWinTasks(),
+    ]);
+    const groupById = new Map();
+    for (const g of groups) {
+      groupById.set(g.id, { title: g.title, parsed: parseTaskTitle(g.title) });
+    }
+    let list = tabs.map((t) => {
+      const item = { id: t.id, title: t.title, url: t.url, active: t.active };
+      if (typeof t.groupId === 'number' && t.groupId !== -1) {
+        const g = groupById.get(t.groupId);
+        if (g?.parsed) {
+          item.groupId = t.groupId;
+          item.task = g.parsed.name;
+        }
+      } else if (winTasks[String(t.id)]) {
+        item.task = winTasks[String(t.id)];
+      }
+      return item;
+    });
+    const rawFilter = a.task ?? a.group;
+    if (rawFilter != null && String(rawFilter).trim() !== '') {
+      const raw = String(rawFilter).trim();
+      const wanted = parseTaskTitle(raw)?.name ?? sanitizeTaskName(raw);
+      list = list.filter((item) => item.task === wanted);
+    } else if (a.groupId != null) {
+      const wantedId = Number(a.groupId);
+      list = list.filter((item) => item.groupId === wantedId);
+    }
+    return list;
   },
 
   navigate: async ({ url, tabId }) => {
@@ -1824,6 +1889,7 @@ reconcileTaskTabs();
 chrome.tabs.onRemoved.addListener((tabId, info) => {
   void recordDiagnostic('tab-removed', { tabId, windowId: info.windowId, isWindowClosing: info.isWindowClosing });
   stealthTabs.delete(tabId);
+  void dropWinTask(tabId);
 });
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   if (info.status === 'loading') void recordDiagnostic('page-loading', { tabId, url: info.url || tab.url });
