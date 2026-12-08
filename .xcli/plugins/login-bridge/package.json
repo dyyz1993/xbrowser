@@ -1,8 +1,20 @@
 {
   "name": "xbrowser-plugin-login-bridge",
   "version": "1.5.9",
+  "description": "Chrome ↔ xbrowser 登录态同步：把 Chrome 里的登录态导入自动化浏览器、用固定 profile 启动带登录态的 Chromium；内含 chrome-bridge 扩展，装上后 xbrowser 可直接控制你自己的 Chrome",
+  "license": "MIT",
+  "author": "dyyz1993",
   "main": "index.ts",
   "type": "module",
+  "keywords": [
+    "xbrowser",
+    "xbrowser-plugin",
+    "login-bridge",
+    "chrome",
+    "extension",
+    "cookies",
+    "login-state"
+  ],
   "dependencies": {
     "zod": "^3.24.0"
   },
@@ -17,11 +29,27 @@
     "description": "Chrome ↔ xbrowser 登录态双向同步：Chrome 插件导出 cookie → bridge(9355) → 注入固定 profile 的自动化 Chromium",
     "site": "http://local.bridge",
     "requiresLogin": false,
+    "tags": [
+      "chrome",
+      "extension",
+      "cookies",
+      "login-state"
+    ],
+    "repositoryUrl": "https://github.com/dyyz1993/xbrowser/tree/master/.xcli/plugins/login-bridge",
+    "seoDescription": "把 Chrome 的登录态交给 xbrowser；内含 chrome-bridge 扩展，是 xbrowser 控制你自己 Chrome 的前提。",
     "commands": [
       "serve",
       "save",
       "apply",
+      "import-from-chrome",
       "launch"
+    ],
+    "permissions": [
+      "shell",
+      "filesystem-write",
+      "filesystem-read",
+      "network",
+      "cookies"
     ]
   }
 }

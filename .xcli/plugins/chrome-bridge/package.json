@@ -1,8 +1,20 @@
 {
   "name": "xbrowser-plugin-chrome-bridge",
-  "version": "1.1.3",
+  "version": "1.2.0",
+  "description": "用你自己的 Chrome 跑自动化：经本地通道控制已打开的 Chrome（导航 / 取值 / 点击 / 填充 / 截图），不用开调试端口，登录态就是浏览器里的真实登录态。需配合 login-bridge 插件里的扩展",
+  "license": "MIT",
+  "author": "dyyz1993",
   "main": "index.ts",
   "type": "module",
+  "keywords": [
+    "xbrowser",
+    "xbrowser-plugin",
+    "chrome-bridge",
+    "chrome",
+    "cdp",
+    "extension",
+    "browser-automation"
+  ],
   "dependencies": {
     "zod": "^3.24.0"
   },
@@ -12,16 +24,39 @@
   "xbrowser": {
     "name": "chrome-bridge",
     "slug": "chrome-bridge",
-    "version": "1.1.3",
+    "version": "1.2.0",
     "author": "dyyz1993",
     "description": "Chrome 扩展控制通道：插件装进用户浏览器，xbrowser 经 WS 直接控制（无需调试端口）",
     "site": "https://127.0.0.1",
     "requiresLogin": false,
+    "tags": [
+      "chrome",
+      "bridge",
+      "cdp",
+      "extension",
+      "login-state"
+    ],
+    "repositoryUrl": "https://github.com/dyyz1993/xbrowser/tree/master/.xcli/plugins/chrome-bridge",
+    "seoDescription": "控制你自己的 Chrome：不用开调试端口，带真实登录态；tabs 标出任务组，finish 只收自己的组。",
     "commands": [
       "serve",
       "status",
       "exec",
-      "open"
+      "open",
+      "tabs",
+      "task",
+      "attach",
+      "finish",
+      "cdp",
+      "input-health",
+      "revive",
+      "acceptance"
+    ],
+    "permissions": [
+      "shell",
+      "filesystem-write",
+      "filesystem-read",
+      "network"
     ]
   }
 }
