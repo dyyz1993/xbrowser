@@ -20,6 +20,7 @@ import { releaseCloudSession, resolveCloudConfig } from './cloud/manager.js';
 import { unregisterCloudSession } from './cloud/registry.js';
 import { resolveCloudLoginDomains, syncCloudLogins } from './cloud/login-sync.js';
 import type { CloudSessionInfo } from './cloud/types.js';
+import { markBrowserUsed } from './cli/browser-used.js';
 export type { BrowserLaunchOptions, ManagedSession, SessionDiskMeta } from './browser/state.js';
 export * from './browser/index.js';
 
@@ -106,6 +107,7 @@ process.on('exit', () => {
  * ```
  */
 export async function getBrowser(options?: BrowserLaunchOptions): Promise<Browser> {
+  markBrowserUsed();
   if (sharedState.browser) return sharedState.browser;
   sharedState.browser = await createBrowser(options);
   // Track CDP proxy for shared browser cleanup
@@ -147,6 +149,7 @@ export function setActivePage(session: ManagedSession, page: Page): void {
 export async function createEphemeralContext(
   options?: BrowserLaunchOptions,
 ): Promise<{ context: BrowserContext; page: Page }> {
+  markBrowserUsed();
   if (options?.cdpEndpoint) {
     // CDP mode: create a dedicated connection (new client) for isolation.
     // CDP Tunnel assigns each connectOverCDP a separate clientId.
@@ -395,6 +398,7 @@ export async function createSession(
   /** Tests decide what carries the logins: the real one reads this machine's config and Chrome */
   overrides: { carryLogins?: CreateSessionDependencies['carryLogins'] } = {},
 ): Promise<ManagedSession> {
+  markBrowserUsed();
   return createSessionImpl(name, url, options, {
     closeSessionByName,
     installNetworkCapture,

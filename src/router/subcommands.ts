@@ -1,4 +1,3 @@
-import { allBuiltins } from '../builtins/index.js';
 import { showMainHelp } from '../cli/help.js';
 import { outputError } from '../cli/output.js';
 import {
@@ -11,17 +10,11 @@ import {
   handlePlugin,
   handleRecord,
   handleReplay,
-  handleRun,
   handleSession,
-  handleSiteMemory,
   handleTest,
-  handleViewer,
-  handleOverview,
-  handleConsoleServe,
   handleCloud,
   handleUsage,
 } from '../cli/index.js';
-import { handleRemote, handleServe, startMcpServer } from './services.js';
 import { handleCommandHelp } from './help-routing.js';
 
 export interface SubcommandRequest {
@@ -58,6 +51,7 @@ export async function dispatchSubcommand(request: SubcommandRequest): Promise<bo
       await handleReplay(cmdArgs, options, mode);
       return true;
     case 'config': {
+      const { allBuiltins } = await import('../builtins/index.js');
       const builtin = allBuiltins.find((item) => item.name === 'config');
       if (builtin) builtin.execute(cmdArgs, options, { cwd: process.cwd() });
       return true;
@@ -82,18 +76,25 @@ export async function dispatchSubcommand(request: SubcommandRequest): Promise<bo
           await handleManagedRunFile(cmdArgs[0], { sessionName, parallel: options.parallel, mode });
         }
       } else {
+        const { handleRun } = await import('../cli/run-routes.js');
         await handleRun(cmdArgs[0], { cdpEndpoint, sessionName });
       }
       return true;
-    case 'serve':
+    case 'serve': {
+      const { handleServe } = await import('./services.js');
       await handleServe(cmdArgs, options, mode);
       return true;
-    case 'mcp':
+    }
+    case 'mcp': {
+      const { startMcpServer } = await import('./services.js');
       await startMcpServer();
       return true;
-    case 'remote':
+    }
+    case 'remote': {
+      const { handleRemote } = await import('./services.js');
       await handleRemote(cmdArgs, options, mode);
       return true;
+    }
     case 'preview':
       await executeBuiltin('preview', cmdArgs, options);
       return true;
@@ -101,12 +102,16 @@ export async function dispatchSubcommand(request: SubcommandRequest): Promise<bo
     case 'know':
       await executeBuiltin('knowledge', cmdArgs, options);
       return true;
-    case 'viewer':
+    case 'viewer': {
+      const { handleViewer } = await import('../cli/viewer-routes.js');
       await handleViewer(cmdArgs, options, mode, cdpEndpoint);
       return true;
-    case 'overview':
+    }
+    case 'overview': {
+      const { handleOverview } = await import('../cli/viewer-routes.js');
       await handleOverview(cmdArgs, options, mode);
       return true;
+    }
     case 'help':
       // `xbrowser help <cmd>` 与 `xbrowser <cmd> --help` 给同一条命令的帮助
       // （#564：此前无视参数，一律打印总帮助）
@@ -122,12 +127,16 @@ export async function dispatchSubcommand(request: SubcommandRequest): Promise<bo
     case 'net':
       await handleNetCommand(cmdArgs, options, mode, sessionName);
       return true;
-    case 'site-memory':
+    case 'site-memory': {
+      const { handleSiteMemory } = await import('../site-memory/cli.js');
       await handleSiteMemory(cmdArgs, options, mode);
       return true;
-    case 'console-panel':
+    }
+    case 'console-panel': {
+      const { handleConsoleServe } = await import('../console/serve.js');
       await handleConsoleServe(cmdArgs, options, mode);
       return true;
+    }
     case 'cloud':
       await handleCloud(cmdArgs, options, mode);
       return true;
@@ -144,6 +153,7 @@ async function executeBuiltin(
   cmdArgs: string[],
   options: Record<string, unknown>
 ): Promise<void> {
+  const { allBuiltins } = await import('../builtins/index.js');
   const builtin = allBuiltins.find((item) => item.name === name);
   if (builtin) await builtin.execute(cmdArgs, options, { cwd: process.cwd() });
 }

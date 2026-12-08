@@ -5,10 +5,35 @@ import { ContextTracker } from './context-tracker.js';
 import { TipGenerator, buildSnapshot } from './tip-generator.js';
 import { detectAntiBot, formatDetectionMessage, type DetectionConfig } from '../lib/anti-bot.js';
 
+// #582：以前每条命令结束后固定死等 120ms 再扫描弹窗，连只读命令 `title`/`url` 也要付这笔税。
+// 默认不再阻塞等待（设 XBROWSER_TIPS_DEBOUNCE=<ms> 可显式开启延迟）。
 function tipsDebounceMs(): number {
-  const v = parseInt(process.env.XBROWSER_TIPS_DEBOUNCE ?? '120', 10);
+  const v = parseInt(process.env.XBROWSER_TIPS_DEBOUNCE ?? '0', 10);
   return Number.isFinite(v) && v > 0 ? v : 0;
 }
+
+// 纯只读命令不会触发弹窗/遮罩，跳过 DomWatcher 注入与前后两次 DOM 扫描（#582）
+const READ_ONLY_COMMANDS = new Set([
+  'title',
+  'url',
+  'text',
+  'html',
+  'snapshot',
+  'observe',
+  'frames',
+  'get-cookies',
+  'get-local-storage',
+  'screenshot',
+  'console',
+  'perf',
+  'health',
+  'structure',
+  'extract',
+  'network',
+  'history',
+  'detect',
+  'profile',
+]);
 
 // 需要跳过检测的命令列表
 const SKIP_DETECT_COMMANDS = new Set([
@@ -102,6 +127,11 @@ export class TipsManager {
           });
         } catch { /* ignore */ }
       });
+    }
+
+    if (READ_ONLY_COMMANDS.has(commandName)) {
+      this.beforeSnapshot = null;
+      return;
     }
 
     if (!this.domWatcher) {
