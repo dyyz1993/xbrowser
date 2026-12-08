@@ -4,6 +4,8 @@ import { getCommandNames } from '../commands/command-registry.js';
 import { printChainResult, printChainResultJsonLines } from '../cli/chain-output.js';
 import { outputEnvelope } from '../cli/output.js';
 import { showMainHelp } from '../cli/help.js';
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
 
 /**
  * The output mode the global flags on the command line ask for. Shared by the
@@ -161,6 +163,41 @@ export async function handleEvalScript(parts: string[], argv: string[]): Promise
       printChainResult({ success: result.success, steps: [{ command: 'eval', raw: 'eval', success: result.success, data: result.data, message: result.message, tips: result.tips, duration }], totalDuration: duration });
     }
   };
+
+  // `--file <路径>` / `--file=-`：脚本从文件或 stdin 读，客户端侧处理——多行、带引号、
+  // 带正则的脚本不再过 shell 引号（归档里 `eval "<js>"` 写法失败率 12.6%，约八成
+  // 是引号/反斜杠层次把脚本改坏了）。读完编码成 script-b64，走与内联脚本同一条路。
+  const fileIdx = parts.findIndex((part) => part === '--file' || part.startsWith('--file='));
+  if (fileIdx >= 0) {
+    const inline = parts[fileIdx].startsWith('--file=') ? parts[fileIdx].slice('--file='.length) : parts[fileIdx + 1];
+    if (!inline) {
+      console.error('Error: eval --file requires a path (or - for stdin)');
+      throw new Error('Command failed');
+    }
+    let script: string;
+    try {
+      if (inline === '-') {
+        if (process.stdin.isTTY) {
+          console.error('Error: eval --file - 需要从 stdin 读脚本（管道传入），当前是终端');
+          throw new Error('eval --file stdin is a TTY');
+        }
+        script = readFileSync(0, 'utf8');
+      } else {
+        script = readFileSync(resolve(inline), 'utf8');
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('--file')) throw err;
+      console.error(`Error: eval --file 读不到 ${inline === '-' ? 'stdin' : inline}: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error('Command failed');
+    }
+    if (!script.trim()) {
+      console.error('Error: eval --file 的脚本是空的');
+      throw new Error('Command failed');
+    }
+    const fileB64 = Buffer.from(script, 'utf8').toString('base64url');
+    // 文件就是整份脚本：其它位置参数一并丢弃（混进来的 token 只会让脚本变怪）
+    parts = ['--script-b64', fileB64];
+  }
 
   if (parts[0] === '--script-b64' && parts[1]) {
     const chainResult = await executeChain(`eval --script-b64 ${parts[1]}`, { cdpEndpoint, sessionName, frame: extractFrameFromArgv(argv), ...(cloud ? { cloud: true } : headed ? { headed: true } : {}) });
