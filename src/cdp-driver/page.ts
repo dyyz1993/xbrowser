@@ -529,19 +529,25 @@ export class XBPageImpl implements XBPage {
     const deadline = Date.now() + timeout;
 
     const fnBody = typeof fn === 'function' ? fn.toString() : fn;
+    const trimmed = fnBody.trim().replace(/;+\s*$/, '');
     let lastError: Error | null = null;
 
-    while (Date.now() < deadline) {
+    // 既接受表达式字符串（"document.title === 'Ready'"），也接受函数 / 函数字符串
+    // （"() => document.title === 'Ready'"）：求值得到函数时必须调用它，否则 CDP
+    // returnByValue 把函数序列化成 undefined，导致永远超时（#578）
+    for (;;) {
       try {
         const result = await this.evaluate<R>(
-          `(function(fnStr, ...evalArgs) { const fn = new Function('return ' + fnStr); return fn(...evalArgs); })(${JSON.stringify(fnBody)}${args.length > 0 ? ', ' + args.map((a) => JSON.stringify(a)).join(', ') : ''})`,
+          `(function(fnStr, ...evalArgs) { const val = new Function('return (\\n' + fnStr + '\\n)')(); return typeof val === 'function' ? val(...evalArgs) : val; })(${JSON.stringify(trimmed)}${args.length > 0 ? ', ' + args.map((a) => JSON.stringify(a)).join(', ') : ''})`,
         );
         if (result) return result;
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(errMsg(err));
       }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
       const pollMs = typeof polling === 'number' ? polling : 16;
-      await this.waitForTimeout(pollMs);
+      await this.waitForTimeout(Math.min(pollMs, remaining));
     }
 
     const detail = lastError ? `\nLast error: ${lastError.message}` : '';

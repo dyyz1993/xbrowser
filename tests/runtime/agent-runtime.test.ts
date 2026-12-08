@@ -302,4 +302,44 @@ describe('agent runtime', () => {
     expect(result.matched).toBe('screenHashChanged');
     expect(result.screenHash).toBe('new-hash');
   });
+
+  // #578: 以前把 { timeout } 传在第三个位置，opts 是 undefined，导致 --timeout 恒被忽略
+  it('waitForPage passes { timeout } as opts (second arg) to page.waitForFunction (#578)', async () => {
+    const waitForFunction = vi.fn().mockResolvedValue(true);
+    const page = { waitForFunction } as unknown as Page;
+
+    const result = await waitForPage(page, { fn: '() => true', timeout: 450 });
+
+    expect(result.success).toBe(true);
+    expect(result.matched).toBe('fn');
+    expect(waitForFunction).toHaveBeenCalledWith('() => true', { timeout: 450 });
+  });
+
+  it('waitForPage returns success: false when text, url, or fn times out (#578)', async () => {
+    const textPage = {
+      getByText: vi.fn().mockReturnValue({
+        first: vi.fn().mockReturnValue({
+          waitFor: vi.fn().mockRejectedValue(new Error('Timeout waiting for visible element')),
+        }),
+      }),
+    } as unknown as Page;
+    const textRes = await waitForPage(textPage, { text: 'Never', timeout: 50 });
+    expect(textRes.success).toBe(false);
+    expect(textRes.matched).toBe('text');
+    expect(textRes.message).toContain('Timeout');
+
+    const urlPage = { url: vi.fn().mockReturnValue('https://example.com/other') } as unknown as Page;
+    const urlRes = await waitForPage(urlPage, { url: '**/target', timeout: 30, pollInterval: 10 });
+    expect(urlRes.success).toBe(false);
+    expect(urlRes.matched).toBe('url');
+    expect(urlRes.message).toContain('**/target');
+
+    const fnPage = {
+      waitForFunction: vi.fn().mockRejectedValue(new Error('waitForFunction timeout after 50ms')),
+    } as unknown as Page;
+    const fnRes = await waitForPage(fnPage, { fn: 'false', timeout: 50 });
+    expect(fnRes.success).toBe(false);
+    expect(fnRes.matched).toBe('fn');
+    expect(fnRes.message).toContain('timeout');
+  });
 });
