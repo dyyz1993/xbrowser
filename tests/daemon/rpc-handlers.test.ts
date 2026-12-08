@@ -86,14 +86,7 @@ vi.mock('../../src/recorder/session-recorder.js', () => {
   return { SessionRecorder: MockSessionRecorder };
 });
 
-// Mock player
-vi.mock('../../src/recorder/player.js', () => {
-  const MockPlaybackEngine = vi.fn().mockImplementation(() => ({
-    play: vi.fn().mockResolvedValue({ success: true, duration: 0, eventsPlayed: 0, totalEvents: 0 }),
-  }));
-  (MockPlaybackEngine as unknown as Record<string, ReturnType<typeof vi.fn>>).fromFile = vi.fn();
-  return { PlaybackEngine: MockPlaybackEngine };
-});
+// Keep real PlaybackEngine so legacy-format replay checkpoint tests exercise the actual engine.
 
 // Mock utils/cdp
 vi.mock('../../src/utils/cdp.js', () => ({
@@ -498,3 +491,210 @@ describe('createRPCHandler — cloud (--cloud) sessions', () => {
     expect(vi.mocked(createSession)).toHaveBeenCalledWith('work', undefined, { cdpEndpoint: 'http://localhost:9222' });
   });
 });
+
+// ── #557：旧格式回放的 replay:resume 按 session 路由，不误唤醒 default ──
+describe('createRPCHandler — legacy replay:resume session isolation (#557)', () => {
+  const mkLegacyFixture = async (): Promise<{ dir: string; file: string }> => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xb-replay-557-'));
+    const file = path.join(dir, 'legacy-checkpoint.json');
+    // 旧 events 格式：event 0（#step-1）后进入检查点，恢复后才执行 event 1（#step-2）
+    fs.writeFileSync(file, JSON.stringify({
+      id: 'rec-557',
+      name: 'legacy-checkpoint',
+      startUrl: '',
+      startTime: '2026-12-08T00:00:00.000Z',
+      duration: 0,
+      events: [
+        { id: '0', type: 'click', selector: '#step-1', timestamp: 0, data: {} },
+        { id: '1', type: 'click', selector: '#step-2', timestamp: 0, data: {} },
+      ],
+      checkpoints: [
+        { id: 'cp-1', type: 'manual', hint: 'Review before step 2', relatedActionId: 0 },
+      ],
+    }), 'utf8');
+    return { dir, file };
+  };
+
+  const makeMockSession = (name: string) => {
+    const clicks: string[] = [];
+    const page = {
+      url: () => `https://example.test/${name}`,
+      goto: vi.fn().mockResolvedValue(undefined),
+      waitForTimeout: vi.fn().mockResolvedValue(undefined),
+      click: vi.fn(async (selector: string) => { clicks.push(selector); }),
+      evaluate: vi.fn().mockResolvedValue(undefined),
+      context: () => ({ newCDPSession: vi.fn() }),
+    };
+    return {
+      clicks,
+      session: {
+        id: `id-${name}`,
+        name,
+        page,
+        context: { browser: () => ({}), on: vi.fn() },
+        createdAt: Date.now(),
+      },
+    };
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('resumes only session A when only A is paused, and distinguishes already-resumed vs unknown session', async () => {
+    const fs = await import('node:fs');
+    const { findSession } = await import('../../src/browser.js');
+    const sessA = makeMockSession('A');
+    vi.mocked(findSession).mockImplementation((name: string) => (name === 'A' ? sessA.session : undefined) as never);
+
+    const { dir, file } = await mkLegacyFixture();
+    try {
+      const handler = createRPCHandler();
+      const replayA = handler('replay', { file, session: 'A', slowMo: 0 });
+      await vi.waitFor(() => expect(sessA.clicks).toEqual(['#step-1']));
+      await new Promise((r) => setTimeout(r, 15));
+
+      // 未知会话失败，且不唤醒 A
+      const unknownRes = (await handler('replay:resume', { session: 'unknown' })) as Record<string, unknown>;
+      expect(unknownRes).toMatchObject({ ok: false, code: 'NO_PAUSED_REPLAY', session: 'unknown' });
+      expect(sessA.clicks).toEqual(['#step-1']);
+
+      // 恢复 A：只推进 A
+      const resumeA = (await handler('replay:resume', { session: 'A' })) as Record<string, unknown>;
+      expect(resumeA).toMatchObject({ ok: true, session: 'A' });
+      const resultA = (await replayA) as Record<string, unknown>;
+      expect(resultA).toMatchObject({ ok: true, eventsPlayed: 2, totalEvents: 2 });
+      expect(sessA.clicks).toEqual(['#step-1', '#step-2']);
+
+      // 同一检查点再次恢复：返回可与未知会话区分的 ALREADY_RESUMED 失败
+      const dupRes = (await handler('replay:resume', { session: 'A' })) as Record<string, unknown>;
+      expect(dupRes).toMatchObject({ ok: false, code: 'ALREADY_RESUMED', session: 'A' });
+      expect(dupRes.code).not.toBe(unknownRes.code);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('when A and default are both paused, resuming A leaves default paused until default is resumed (and omitted session keeps default semantics)', async () => {
+    const fs = await import('node:fs');
+    const { findSession } = await import('../../src/browser.js');
+    const sessA = makeMockSession('A');
+    const sessDefault = makeMockSession('default');
+    vi.mocked(findSession).mockImplementation((name: string) => {
+      if (name === 'A') return sessA.session as never;
+      if (name === 'default') return sessDefault.session as never;
+      return undefined;
+    });
+
+    const { dir, file } = await mkLegacyFixture();
+    try {
+      const handler = createRPCHandler();
+      const replayA = handler('replay', { file, session: 'A', slowMo: 0 });
+      const replayDefault = handler('replay', { file, session: 'default', slowMo: 0 });
+      await vi.waitFor(() => {
+        expect(sessA.clicks).toEqual(['#step-1']);
+        expect(sessDefault.clicks).toEqual(['#step-1']);
+      });
+      await new Promise((r) => setTimeout(r, 15));
+
+      // 恢复 A：A 完成，default 的 step-2 仍未执行
+      expect(await handler('replay:resume', { session: 'A' })).toMatchObject({ ok: true, session: 'A' });
+      expect(await replayA).toMatchObject({ ok: true, eventsPlayed: 2 });
+      expect(sessA.clicks).toEqual(['#step-1', '#step-2']);
+      expect(sessDefault.clicks).toEqual(['#step-1']);
+
+      // 重复恢复 A 返回 ALREADY_RESUMED，且绝不能误放行 default
+      expect(await handler('replay:resume', { session: 'A' })).toMatchObject({ ok: false, code: 'ALREADY_RESUMED', session: 'A' });
+      expect(sessDefault.clicks).toEqual(['#step-1']);
+
+      // 省略 session 参数沿用旧调用的 default 语义
+      expect(await handler('replay:resume', {})).toMatchObject({ ok: true, session: 'default' });
+      expect(await replayDefault).toMatchObject({ ok: true, eventsPlayed: 2 });
+      expect(sessDefault.clicks).toEqual(['#step-1', '#step-2']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('routes two named sessions over real daemon HTTP /rpc so each legacy replay continues exactly once', async () => {
+    const fs = await import('node:fs');
+    const http = await import('node:http');
+    const { startHttpServer } = await import('@dyyz1993/xcli-core');
+    const { findSession } = await import('../../src/browser.js');
+
+    const sessA = makeMockSession('alpha');
+    const sessB = makeMockSession('beta');
+    vi.mocked(findSession).mockImplementation((name: string) => {
+      if (name === 'alpha') return sessA.session as never;
+      if (name === 'beta') return sessB.session as never;
+      return undefined;
+    });
+
+    const { dir, file } = await mkLegacyFixture();
+    const rpcHandler = createRPCHandler();
+    const server = startHttpServer({ port: 0, rpcHandler });
+    await new Promise<void>((resolve) => {
+      if (server.listening) resolve();
+      else server.once('listening', () => resolve());
+    });
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    const postRpc = (method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> =>
+      new Promise((resolve, reject) => {
+        const payload = JSON.stringify({ method, params });
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: '/rpc',
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () => {
+              const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { data?: Record<string, unknown> } & Record<string, unknown>;
+              resolve(parsed.data ?? parsed);
+            });
+          },
+        );
+        req.on('error', reject);
+        req.write(payload);
+        req.end();
+      });
+
+    try {
+      const replayA = postRpc('replay', { file, session: 'alpha', slowMo: 0 });
+      const replayB = postRpc('replay', { file, session: 'beta', slowMo: 0 });
+      await vi.waitFor(() => {
+        expect(sessA.clicks).toEqual(['#step-1']);
+        expect(sessB.clicks).toEqual(['#step-1']);
+      });
+      await new Promise((r) => setTimeout(r, 15));
+
+      expect(await postRpc('replay:resume', { session: 'alpha' })).toMatchObject({ ok: true, session: 'alpha' });
+      expect(await replayA).toMatchObject({ ok: true, eventsPlayed: 2, totalEvents: 2 });
+      expect(sessA.clicks).toEqual(['#step-1', '#step-2']);
+      expect(sessB.clicks).toEqual(['#step-1']);
+
+      // 重复恢复 alpha 报 ALREADY_RESUMED，beta 仍停在检查点
+      expect(await postRpc('replay:resume', { session: 'alpha' })).toMatchObject({ ok: false, code: 'ALREADY_RESUMED', session: 'alpha' });
+      expect(sessB.clicks).toEqual(['#step-1']);
+
+      expect(await postRpc('replay:resume', { session: 'beta' })).toMatchObject({ ok: true, session: 'beta' });
+      expect(await replayB).toMatchObject({ ok: true, eventsPlayed: 2, totalEvents: 2 });
+      expect(sessB.clicks).toEqual(['#step-1', '#step-2']);
+      expect(await postRpc('replay:resume', { session: 'beta' })).toMatchObject({ ok: false, code: 'ALREADY_RESUMED', session: 'beta' });
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
