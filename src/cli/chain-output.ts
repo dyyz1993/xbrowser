@@ -1,8 +1,43 @@
 import type { ChainExecutionResult } from '../executor.js';
 import { outputEnvelope } from './output.js';
+import { capOutput, formatCapNotice, resolveOutputCap, type OutputMode } from './output-cap.js';
+import { tip } from '@dyyz1993/xcli-core';
+
+/**
+ * Cap one chain step's return value (#571). `--full` inside the step's own
+ * text turns the cap off for that step. The original step result is left
+ * untouched; the notice travels as an info tip so text mode prints it on
+ * stderr and json/yaml put it next to the envelope.
+ */
+function cappedStep(
+  step: ChainExecutionResult['steps'][number],
+  mode: OutputMode,
+): ChainExecutionResult['steps'][number] {
+  const capped = capOutput(step.command, step.data, { mode, full: step.raw.includes('--full') });
+  if (!capped.truncated) return step;
+  return {
+    ...step,
+    data: capped.data,
+    tips: [...(step.tips ?? []), tip.info(formatCapNotice(step.command, capped, resolveOutputCap().maxChars))],
+  };
+}
+
+/**
+ * Every step of a chain with its return value capped (#571) — the one place
+ * `xbrowser run`, the stdin mode and the chain printers all go through, so a
+ * big step return is cut the same way wherever the commands came from. A
+ * failed step is passed through untouched. The caller's result is not mutated.
+ */
+export function cappedChain(chainResult: ChainExecutionResult, mode: OutputMode): ChainExecutionResult {
+  return {
+    ...chainResult,
+    steps: chainResult.steps.map((step) => (step.success ? cappedStep(step, mode) : step)),
+  };
+}
 
 export function printChainResult(chainResult: ChainExecutionResult): void {
-  for (const step of chainResult.steps) {
+  for (const rawStep of chainResult.steps) {
+    const step = rawStep.success ? cappedStep(rawStep, 'text') : rawStep;
     if (step.success) {
       console.log(`[OK] ${step.raw}`);
       if (step.data && typeof step.data === 'object') {
@@ -52,9 +87,10 @@ export function printChainResult(chainResult: ChainExecutionResult): void {
 export function printChainResultJsonLines(chainResult: ChainExecutionResult, mode: 'json' | 'yaml' = 'json'): void {
   chainResult.steps.forEach((step, index) => {
     if (mode === 'yaml' && index > 0) console.log('---');
+    const capped = step.success ? cappedStep(step, mode) : step;
     outputEnvelope(
-      { success: step.success, data: step.data, message: step.message, tips: step.tips, duration: step.duration },
-      { command: step.command, raw: step.raw, ...(step.hookOutputs?.length ? { hooks: step.hookOutputs } : {}) },
+      { success: capped.success, data: capped.data, message: capped.message, tips: capped.tips, duration: capped.duration },
+      { command: capped.command, raw: capped.raw, ...(capped.hookOutputs?.length ? { hooks: capped.hookOutputs } : {}) },
       mode,
       { compact: mode === 'json' },
     );

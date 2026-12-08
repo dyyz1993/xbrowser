@@ -2,6 +2,41 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；由 `npm run lint:changelog` 约束（版本条目齐全、格式、去重、降序）。
 
+## [1.46.0] - 2026-12-08
+
+### Added
+
+- **大输出默认截断，全文落盘**：一条命令返回的内容超过 8000 字符时，终端只留前 8000 字符，剩余部分写到 `~/.xbrowser/output/` 下的文件并给出路径。实测一次 `eval` 最多返回过 198 万字符——这类输出会把模型的上下文直接吃光。`--full` 关掉截断（只对这一次调用生效），`XBROWSER_OUTPUT_MAX_CHARS` 或配置 `output.maxChars` 改阈值，`XBROWSER_OUTPUT_DIR` 改落盘目录。（#571 / #587）
+- **首次尝试的用量记录（只记名字，不记值）**：每条命令的执行、未知命令、参数名拼错，都往 `~/.xbrowser/usage/YYYY-MM-DD.jsonl` 追加一行，只含命令词、参数名、是否成功、耗时和通道。`xbrowser usage` 看报表。`XBROWSER_USAGE_TELEMETRY=off` 或配置 `usage.enabled: false` 关掉。此前「Unknown command」和参数名拼错在归档里根本没有记录，无从知道模型第一次敲的是什么。（#570 / #588）
+- **MCP 工具与 Playwright MCP 同名同参**：`browser_click`、`browser_type`、`browser_navigate_back`、`browser_tabs`、`browser_console_messages`、`browser_network_requests` 等 14 个工具，参数名和 Playwright MCP 一致（`browser_type` 的参数叫 `text` 不叫 `value`）。此前 xbrowser 的工具名和参数名与模型训练数据里的那套对不上，模型得先读文档才知道怎么写。（#569 / #590）
+- **eval 更皮实**：`--file <路径>` 和 `--file -`（stdin）读脚本；顶层的 `const` / `let` 重名时自动包一层作用域重试一次；语法错时明确指出「是不是引号被 shell 吃了」并给出改法。（#572 / #589）
+- **snapshot 说清楚漏了什么**：默认最多列 80 个可操作目标（`--limit` 最多 1000），页面更多时输出末尾会说「还剩多少个」并建议用 `--selector` 缩小范围；新增 `--selector` 只看某个容器里的目标。（#580）
+- **`xbrowser --help` 的 Global Flags 里列出 `--bridge` 和 `--cloud`**；`xbrowser help <cmd>` 转给命令帮助（此前无视参数一律打印总帮助）；skill 文档的桥章节以粘性会话开头，写清后台标签页的三条注意事项（滚动后派发 `resize`；进详情页用 `goto` 不点链接；没有事件类能力，等元素用 `wait --selector`）。（#564 / #595）
+
+### Changed
+
+- **滚动的返回值如实**：返回值多一个 `scrolled`（实际滚了多少像素），滚不到就说明白——「已到页面底部：请求滚动 5000px，实际 0px」或「只滚动了 1200px，位置已不再变化」。此前不管滚没滚动都报 `distance: 5000` 加 `success: true`。（#585 / #596）
+- **滚轮的惯性序列封顶 30 个事件**：一拍（8–9 个事件、约 530 px）用完后，剩下的一律按同一比例放大，单步尽可能小。1000 px 以内不放大。此前 2000 px 要发 59 个事件、耗时 2070 ms，现在 24 个事件、888 ms。（#576 / #596）
+- **快照里的引用（`@e1`）能跨命令用了**：`snapshot` 之后另一条命令里的 `click @e11` 现在能解析到目标；此前必失败，等约 10 秒后报 `Element not found: #@e11`。（#575 / #584）
+- **大输出不再被截断丢弃**：macOS 上超过 64 KB 的输出会被 `process.exit` 砍掉且退出码仍是 0；现在写全。（#575 / #584）
+
+### Fixed
+
+- **`eval --expression <js>` 报 `ReferenceError: expression is not defined`**：`handleEvalScript` 靠一张手写清单跳过旗标，清单里没有 `--expression`，页面实际执行的是 `--expression\n<js>`。而 `--expression` 恰恰是 `eval --help` 列出的写法。（#559 / #594）
+- **`--selector "[role='tab']"` 报 `Expected string, received array`**：`parseArgs` 把 `[a,b]` 形态的值解析成数组，和 CSS 属性选择器撞车；`click` / `text` / `wait` 都中。现在按命令 schema 把本该是字符串的参数还原成原始 token。（#562 / #594）
+- **桥会话里 `back` / `forward` 报 `Page.navigateToHistory wasn't found`**：CDP 没有这个方法名；改为先查导航历史再按真实 entryId 跳转。（#560 / #594）
+- **后台标签页上 `scroll` 卡满 12 秒超时**：滚轮走 `Input.dispatchMouseEvent(mouseWheel)`，后台标签页不回包。现在页面收不到可信输入时改用页内滚动，并派发 `resize` 让被节流的渲染跟上——X 这类虚拟列表此前滚了也不出下一批。（#561 / #594）
+- **带 `--bridge` 的 `eval`、命令链、Heredoc、`-e` 在新会话上落进本地浏览器并报成功**：`--bridge` 没有被带到 daemon 和链执行器，用户明明写的是「在我的 Chrome 里」。修后四个入口全部进用户的 Chrome。（#598 / #594）
+- **桥会话开不了任务标签页时一律报「bridge 未启动或扩展未连接」**：扩展的真实报错被吞掉。现在带出真实原因，例如「Chrome 没有打开的窗口，开不了任务标签页」。（#599 / #594）
+- **`wait 5` 报「元素未找到」**：`wait` 的数字参数此前被当成选择器；现在按等待时长处理（≤60 视作秒，>60 视作毫秒），要等元素用 `wait --selector`。（#573 / #591）
+- **`set-cookie` 里的 `url` 没传到浏览器**：带 `url` 的 cookie 写不进去。（#573 / #591）
+- **插件目录是软链时被静默跳过**：加载器只认真实目录，指向别处的插件目录（开发时常见的写法）不加载也不报错。现在跟随软链，断链时给出警告。（#567 / #593）
+- **新会话的第一条命令报 LOGIN_REQUIRED**：登录探测看的是当前页（约 :blank），不是站点页。现在先导航到站点域再探测。（#568 / #592）
+
+### Security
+
+- 变量后紧跟中文或全角标点时一律写 `${VAR}`：`$code）`、`$FEAT。` 这类写法在 bash 3.2 / C locale 下会把多字节字符的首字节并进变量名——`set -u` 时直接 `unbound variable` 退出，否则展开成空、输出断尾。文档和示例已按此修正。（#586）
+
 ## [1.45.0] - 2026-12-06
 
 ### Added

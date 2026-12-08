@@ -9,6 +9,8 @@
  *   修复前返回的永远是请求的距离，页面在底部不动也报成功。
  * - #575 输出超过 64 KB（stdout 是管道）时一个字节都不少。修复前在 POSIX 上会红：Node 只在
  *   Windows 上把 stdout / stderr 的管道设成阻塞，macOS 上实测修复前只剩 65536 字节。
+ *   #571 起超过 8000 字符的返回默认截断、全文落盘，所以「退出时不丢输出」这两条都带 --full 跑；
+ *   默认截断的行为在同文件末尾单独断言。
  *
  * 运行前置：npm run build（dist 必须新）+ 本机可寻 Chrome，或 XBROWSER_CLOUD=1（浏览器在极云浏览器上；
  * 夹具页经 XBROWSER_TEST_HOST 指向本机的局域网地址，见 helpers/fixture-server.ts）。
@@ -17,7 +19,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
-import { existsSync, writeFileSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -188,20 +190,62 @@ describe('#577 snapshot refs work across separate CLI calls', () => {
 });
 
 describe('#575 large output survives the exit', () => {
-  maybeIt('200000 characters come back whole, as valid JSON', async () => {
+  // #571 起 8000 字符以上的返回默认截断：这里守的是「退出时不丢输出」，所以带 --full 跑
+  maybeIt('200000 characters come back whole with --full, as valid JSON', async () => {
     const r = await runCli(['--session', SESSION, 'goto', 'about:blank']);
     expect(r.code).toBe(0);
-    const big = await runCli(['--session', SESSION, 'eval', '"x".repeat(200000)', '--json']);
+    const big = await runCli(['--session', SESSION, 'eval', '"x".repeat(200000)', '--full', '--json']);
     expect(big.code).toBe(0);
     expect(JSON.parse(big.out).data.result).toHaveLength(200000);
   }, 120_000);
 
   maybeIt('a failing chain still exits 1 and keeps the output of the steps before it', async () => {
-    const r = await runCli(['run', failingRunFile, '--session', SESSION]);
+    const r = await runCli(['run', failingRunFile, '--full', '--session', SESSION]);
     expect(r.code).toBe(1);
     // 第二步读出来的 80000 个字符一个不少：被截在 65536 字节时只剩三万两千多对
     expect((r.out.match(/ab/g) ?? []).length).toBeGreaterThanOrEqual(40000);
     // 最后一步的失败信息也在（退出码没变，失败原因没丢）
+    expect(r.out + r.err).toContain('definitelyNotDefined');
+  }, 120_000);
+});
+
+describe('#571 a big return is capped by default; --full returns everything', () => {
+  maybeIt('200000 characters come back as a head + marker that names a real file with the whole text', async () => {
+    const r = await runCli(['--session', SESSION, 'goto', 'about:blank']);
+    expect(r.code).toBe(0);
+    const capped = await runCli(['--session', SESSION, 'eval', '"x".repeat(200000)', '--json']);
+    expect(capped.code).toBe(0);
+    const result: string = JSON.parse(capped.out).data.result;
+    expect(result.length).toBeLessThan(8000);
+    expect(result).toContain('已截断');
+    // 修复前（master）：这里拿到的是完整的 200000 个字符，全部进模型的上下文
+    expect(result.length).toBeGreaterThan(1000);
+    const file = result.match(/全文见 (\S+?)(（|$)/)?.[1];
+    expect(file, 'marker should name the file').toBeTruthy();
+    expect(existsSync(file!)).toBe(true);
+    expect(readFileSync(file!, 'utf-8')).toContain('x'.repeat(200000));
+  }, 120_000);
+
+  maybeIt('--full placed before the command word is a flag, not a value that swallows the command', async () => {
+    // 修复前：`--full` 把后面的词吃成自己的值，命令词丢了，打出来的是总帮助
+    const r = await runCli(['--full', '--session', SESSION, 'goto', pageUrl]);
+    expect(r.code, r.out + r.err).toBe(0);
+    expect(r.out).not.toContain('Browser Automation CLI');
+    expect(plain(r.out)).toContain(`url: ${pageUrl}`);
+
+    // eval 有自己的路由（在参数解析之前拦截）：`--full` 不能混进脚本
+    const ev = await runCli(['--full', '--session', SESSION, 'eval', '1+1']);
+    expect(ev.code, ev.out + ev.err).toBe(0);
+    expect(evalResult(ev)).toBe('2');
+  }, 120_000);
+
+  maybeIt('`run` caps a big step by default as well', async () => {
+    const r = await runCli(['run', failingRunFile, '--session', SESSION]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('已截断');
+    // 80000 个字符的那一步不再整段回来
+    expect((r.out.match(/ab/g) ?? []).length).toBeLessThan(40000);
+    // 退出码和最后一步的失败原因都还在
     expect(r.out + r.err).toContain('definitelyNotDefined');
   }, 120_000);
 });

@@ -16,6 +16,20 @@ const waitForSelectorDef = {
     found: z.boolean(),
   }),
   handler: async (p: { selector: string; state?: string; timeout?: number }, ctx: BrowserCommandContext) => {
+    // #573: 模型常把等待时长当位置参数敲（`wait 5` / `wait 3000`）——归档里 108 次
+    // wait 失败有 82 次是 "'N' is not a valid selector"。纯数字按超时处理：
+    // ≤60 视为秒、>60 视为毫秒（和 browser_wait_for 的 time、waitForTimeout 的
+    // ms 各自对齐），不再作为选择器发给页面。
+    if (/^[@#]?\d+$/.test(p.selector)) {  // CLI 会把裸数字补成 '#N'（normalizeSelector）
+      const n = Number(p.selector.replace(/^[@#]/, ''));
+      const ms = n <= 60 ? n * 1000 : n;
+      await new Promise((r) => setTimeout(r, ms));
+      return ok({
+        selector: p.selector,
+        found: true,
+        note: `数字参数按等待时长处理：等了 ${ms}ms（要等元素请用 wait --selector <sel>）`,
+      });
+    }
     const timeout = p.timeout || 30000;
     const state = (p.state || 'visible') as string;
     const startTime = Date.now();

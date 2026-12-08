@@ -194,6 +194,58 @@ describe('Executor', () => {
     expect(typeof result.duration).toBe('number');
     expect(result.duration).toBeLessThan(5000);
     expect(Array.isArray(result.tips)).toBe(true);
+    // 没有下一步建议的失败不带提示，tips 仍是数组
+    expect((result.tips as unknown[])).toEqual([]);
+  });
+
+  it('a thrown selector miss says what to do next (#573)', async () => {
+    // 归档里 click / fill 失败后模型最常做的是原样重试（43%）
+    const { registerCommand } = await import('../src/commands/command-registry.js');
+    // 命令注册表用的是 zod（v3）的 schema 类型；文件顶部的 z 是 zod/v4
+    const z3 = (await import('zod')).z;
+    registerCommand({
+      name: 'hint-probe-throw',
+      description: 'throws like an interaction command that found no element',
+      scope: 'project',
+      parameters: z3.object({ message: z3.string() }),
+      handler: async (p) => { throw new Error(p.message); },
+    });
+    const { executeCommand } = await import('../src/executor.js');
+
+    const result = await executeCommand('hint-probe-throw', { message: 'Element not found: #btn' });
+
+    expect(result.success).toBe(false);
+    const tips = (result.tips ?? []).map((t) => (typeof t === 'string' ? t : t.message)).join('\n');
+    expect(tips).toContain('xbrowser snapshot');
+    expect(tips).toContain('find text');
+    expect(result.error).toMatchObject({ code: 'RETRYABLE: selector-not-found' });
+  });
+
+  it('a failed result object gets the same next-step hint as a thrown one (#573)', async () => {
+    const { registerCommand } = await import('../src/commands/command-registry.js');
+    const z3 = (await import('zod')).z;
+    registerCommand({
+      name: 'hint-probe',
+      description: 'returns a failed result object',
+      scope: 'project',
+      parameters: z3.object({ message: z3.string() }),
+      handler: async (p) => ({ success: false, data: null, message: p.message, tips: ['original tip'] }),
+    });
+    const { executeCommand } = await import('../src/executor.js');
+
+    const result = await executeCommand('hint-probe', { message: 'Element not found: #add' });
+
+    const tips = (result.tips ?? []).map((t) => (typeof t === 'string' ? t : t.message));
+    expect(tips[0]).toBe('original tip');
+    expect(tips.some((t) => t.includes('xbrowser snapshot'))).toBe(true);
+    expect(result.error).toMatchObject({ code: 'RETRYABLE: selector-not-found' });
+  });
+
+  it('a failure that already explains itself gets no invented advice', async () => {
+    const { executeCommand } = await import('../src/executor.js');
+    const result = await executeCommand('hint-probe', { message: '需要登录后才能执行' });
+    const tips = (result.tips ?? []).map((t) => (typeof t === 'string' ? t : t.message));
+    expect(tips).toEqual(['original tip']);
   });
 });
 

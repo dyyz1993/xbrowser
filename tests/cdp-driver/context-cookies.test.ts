@@ -101,6 +101,42 @@ describe('XBContext.addCookies', () => {
     ]);
   });
 
+  it('sends a url-only cookie by its url (#573) — it used to arrive with neither url nor domain', async () => {
+    // 归档实测（2026-11-09）：带 url 的 33 次全部失败，带 domain 的 32 次全部成功——
+    // 映射把 url 丢了，浏览器收到一个没有作用域的 cookie
+    const { context, calls } = makeContext(OWN_ID, async () => ({}));
+
+    await context.addCookies([{ name: 'user_token', value: 'jwt', url: 'https://advent.lpm1.top' }]);
+
+    const sent = (calls()[0][1] as { cookies: Array<Record<string, unknown>> }).cookies[0];
+    expect(sent.url).toBe('https://advent.lpm1.top');
+    expect(sent.domain).toBeUndefined();
+    expect(sent.path).toBeUndefined();
+    expect(sent.name).toBe('user_token');
+  });
+
+  it('an explicit domain wins over the url: domain + path go out, the url does not', async () => {
+    const { context, calls } = makeContext(OWN_ID, async () => ({}));
+
+    await context.addCookies([{ name: 'sid', value: 'v', url: 'https://example.com/a/b', domain: 'example.com', path: '/a' }]);
+
+    const sent = (calls()[0][1] as { cookies: Array<Record<string, unknown>> }).cookies[0];
+    expect(sent).toMatchObject({ name: 'sid', value: 'v', domain: 'example.com', path: '/a' });
+    expect('url' in sent).toBe(false);
+  });
+
+  it('the fallback path carries the url too', async () => {
+    const { context, calls } = makeContext(OWN_ID, (method) => {
+      if (method === 'Network.setCookies') return {};
+      throw new Error(`'${method}' wasn't found`);
+    });
+
+    await context.addCookies([{ name: 'sid', value: 'v', url: 'https://example.com' }]);
+
+    const fallback = calls().find(([m]) => m === 'Network.setCookies');
+    expect(((fallback![1] as { cookies: unknown[] }).cookies[0]) as Record<string, unknown>).toMatchObject({ url: 'https://example.com' });
+  });
+
   it('reports the storage error when there is no page session to fall back to', async () => {
     const { context } = makeContext(OWN_ID, () => { throw new Error("'Storage.setCookies' wasn't found"); });
     (context as unknown as { _pages: Map<string, unknown> })._pages.clear();
