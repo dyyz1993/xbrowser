@@ -499,7 +499,9 @@ export async function waitForPage(page: Page, input: AgentWaitInput): Promise<Ag
     }
 
     if (input.fn) {
-      await page.waitForFunction(input.fn, undefined, { timeout });
+      // XBPage.waitForFunction 的第二个参数就是 opts（不是 Playwright 的 arg）；
+      // 以前传 (input.fn, undefined, { timeout }) 导致 --timeout 被丢进 ...args，恒等 30 秒（#578）
+      await page.waitForFunction(input.fn, { timeout });
       return { success: true, matched: 'fn', timeout, elapsed: Date.now() - startedAt };
     }
 
