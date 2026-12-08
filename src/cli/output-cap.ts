@@ -198,6 +198,36 @@ function cutPayload(data: unknown, stringBudget: number, file: string): CutResul
 }
 
 /**
+ * Text mode prints the compact text a command attached, not the verbose list beside it (#581).
+ *
+ * `snapshot` and `observe --compact` return both `targets` (7 lines of fields per target) and
+ * `compact` (1 line per target). Text mode printed both, so every target came out twice; and
+ * because the verbose fields came first, 80 of them already exceeded the cap, and what got
+ * cut was the compact list — the very thing the agent operates on. The projection happens
+ * before anything is measured, so a default snapshot fits and nothing is cut or written to a
+ * file. The verbose fields are in `--json`; a command can also opt back into the full text dump
+ * with `verbose: true` in its data (`snapshot --verbose`).
+ *
+ * Two shapes. When the data holds nothing but what the compact text already says (the header
+ * and the target count), the compact text alone is printed. When it holds more
+ * (`snapshot --type all` also carries the page outline, the text and the DOM), the verbose
+ * `targets` and the header fields go — the compact text repeats them — and everything else is
+ * printed as before, the compact text included: it carries the refs.
+ */
+export function textProjection(data: unknown): unknown {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
+  const record = data as Record<string, unknown>;
+  if (record.verbose === true || typeof record.compact !== 'string') return data;
+  const rest = Object.fromEntries(
+    Object.entries(record).filter(([key]) => key === 'compact' || !COMPACT_COVERS.has(key)),
+  );
+  return Object.keys(rest).length === 1 ? record.compact : rest;
+}
+
+/** What the compact text already carries: the header, the targets, and the selector map when asked for */
+const COMPACT_COVERS = new Set(['url', 'title', 'screenHash', 'total', 'targets', 'compact', 'selectors']);
+
+/**
  * Cap one command's output.
  *
  * The full (uncut) output is written to a file before anything is cut, so
@@ -209,15 +239,16 @@ export function capOutput(
   options: { mode: OutputMode; full?: boolean },
 ): CappedOutput {
   const settings = resolveOutputCap();
-  const originalChars = renderedSize(data, options.mode);
+  const shown = options.mode === 'text' ? textProjection(data) : data;
+  const originalChars = renderedSize(shown, options.mode);
 
   // `--full` anywhere on the command line (the router's module switch) or in this
   // step's own text both turn the cap off.
   if (options.full === true || fullOutput) {
-    return { data, truncated: false, originalChars, notices: [] };
+    return { data: shown, truncated: false, originalChars, notices: [] };
   }
   if (originalChars <= settings.maxChars) {
-    return { data, truncated: false, originalChars, notices: [] };
+    return { data: shown, truncated: false, originalChars, notices: [] };
   }
 
   // The full output goes to a file first — the cut happens after.
@@ -226,8 +257,8 @@ export function capOutput(
   try {
     mkdirSync(settings.outputDir, { recursive: true });
     const full = options.mode === 'json'
-      ? JSON.stringify(data, null, 2)
-      : outputFormatter.format(data, { mode: options.mode, color: false, emoji: false });
+      ? JSON.stringify(shown, null, 2)
+      : outputFormatter.format(shown, { mode: options.mode, color: false, emoji: false });
     writeFileSync(file, full, 'utf-8');
     fileWritten = true;
   } catch {
@@ -237,9 +268,9 @@ export function capOutput(
   // Shrink until the rendered result fits: the marker lines and key names cost
   // characters too, so the per-string budget may need more than one pass.
   let stringBudget = Math.max(256, settings.maxChars - 128);
-  let cut: CutResult = { data, droppedItems: 0 };
+  let cut: CutResult = { data: shown, droppedItems: 0 };
   for (let attempt = 0; attempt < 6; attempt++) {
-    cut = cutPayload(data, stringBudget, file);
+    cut = cutPayload(shown, stringBudget, file);
     if (renderedSize(cut.data, options.mode) <= settings.maxChars) break;
     stringBudget = Math.max(128, Math.floor(stringBudget * 0.6));
   }

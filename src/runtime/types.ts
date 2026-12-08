@@ -36,6 +36,11 @@ export interface AgentObservation {
   targets: AgentTarget[];
   compact?: string;
   selectors?: Record<string, string>;
+  /**
+   * 文本模式下连 targets 的详尽字段一起输出（`snapshot --verbose`）。
+   * 没有这个字段时，文本模式只输出 compact（#581）；`--json` 始终两者都有。
+   */
+  verbose?: boolean;
 }
 
 // 保留 AgentTargetAction 类型供 actOnPage/waitForPage 的 action 参数校验使用

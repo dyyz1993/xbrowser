@@ -1,4 +1,5 @@
 import { outputFormatter, OutputFormatter, type Tip, type TipLevel } from '@dyyz1993/xcli-core';
+import { wantsColor } from './color.js';
 
 const formatter = new OutputFormatter();
 
@@ -22,14 +23,15 @@ export function outputResult(result: unknown, mode: string = 'text'): void {
 
   const output = outputFormatter.format(result, {
     mode: mode as 'text' | 'json' | 'yaml',
-    color: mode === 'text',
+    // 文本输出接的是管道时不带色（#581）
+    color: mode === 'text' && wantsColor(process.stdout),
     emoji: false,
   });
   console.log(output);
 }
 
 export function outputError(message: string): void {
-  const formatted = formatter.formatError(message, { color: true, emoji: false });
+  const formatted = formatter.formatError(message, { color: wantsColor(process.stderr), emoji: false });
   console.error(formatted);
   // Use process.exitCode instead of process.exit(1): process.exit() doesn't
   // halt synchronous execution — cli.ts's finally block still runs and would
@@ -44,7 +46,7 @@ export function outputError(message: string): void {
  * Uses xcli-core 0.9.0 OutputFormatter.formatSuccess().
  */
 export function outputSuccess(message: string): void {
-  const formatted = formatter.formatSuccess(message, { color: true, emoji: false });
+  const formatted = formatter.formatSuccess(message, { color: wantsColor(process.stdout), emoji: false });
   console.log(formatted);
 }
 
