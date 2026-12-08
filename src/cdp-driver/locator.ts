@@ -29,6 +29,16 @@ import { probeEditor } from './editor-profile.js';
  */
 const humanized = (): boolean => process.env.XBROWSER_STEALTH !== 'off';
 
+/**
+ * 显式要求对普通 `<input>`/`<textarea>` 也启用逐字拟人节奏（如强风控站检测击键节奏 CV / 退格率）。
+ * 默认模式下只有受控/富文本编辑器（React/Draft/ProseMirror/Quill/contenteditable）保留逐字拟人节奏，
+ * 普通输入框的短/中文本走真实 CDP 键盘流（isTrusted: true）不额外睡 25–1200ms/字（#583）。
+ */
+const explicitHumanTyping = (): boolean =>
+  process.env.XBROWSER_STEALTH === 'on'
+  || process.env.XBROWSER_STEALTH === 'human'
+  || process.env.XBROWSER_STEALTH === 'strict';
+
 export class XBLocatorImpl implements XBLocator {
   protected page: XBPageImpl;
   protected selector: string;
@@ -137,16 +147,19 @@ export class XBLocatorImpl implements XBLocator {
       const got = await readValue();
       return !(got === '' || got.length < expected.length * 0.5);
     };
-    // 关掉拟人化时不走粘贴快通道（它要写系统剪贴板），改成不带节奏的普通逐字输入。
+    // #583：普通 <input>/<textarea>（!profile.controlled）在默认模式下不再为短/中文本每字睡
+    // 25–1200ms 或改写系统剪贴板：直接走真实 CDP keyboard.type({ stealth: false })（仍是
+    // isTrusted: true 完整键盘事件流，通过字符级 beforeinput 校验），把 15 字符从 8–9 秒压到 ~0.4 秒；
+    // ≥200 字符大段正文仍走剪贴板粘贴快通道；受控/富文本编辑器或显式 XBROWSER_STEALTH=on|human|strict
+    // 继续保留逐字拟人节奏（与 ≥40 字符粘贴阈值）。
+    const pasteThreshold = explicitHumanTyping() ? 40 : 200;
     const canFastPath =
       process.env.XBROWSER_STEALTH !== 'off' &&
-      value.length >= 40 &&
+      value.length >= pasteThreshold &&
       process.env.XBROWSER_FILL_TYPE !== 'type' &&
       !profile.controlled; // 已知受控家族直接跳过粘贴（省一轮假成功+验证）
 
-    // 长文本粘贴路径（d56）：人类长文本（≥40 字符）80%+ 用粘贴 ——
-    // trusted paste 事件 + 整段瞬达。逐字打 40+ 字符的每字符 ~300ms
-    // 节奏本身是指纹。OS 剪贴板 + 平台粘贴组合键（原生粘贴管线）。
+    // 长文本粘贴路径（d56）：大段正文走 OS 剪贴板 + 平台粘贴组合键（原生粘贴管线）。
     if (canFastPath) {
       // 三级路径（d58）：原生粘贴 → 合成 paste + execCommand → 键盘打字。
       // 快通道"即时回读通过"不再直接 return——必须过延时存活验证，
@@ -162,7 +175,8 @@ export class XBLocatorImpl implements XBLocator {
         if (syn && (await survived(value))) return;
       } catch { /* fall through to typing */ }
     }
-    await this.page.keyboard.type(value, { stealth: humanized() });
+    const useHumanTyping = humanized() && (profile.controlled || explicitHumanTyping());
+    await this.page.keyboard.type(value, { stealth: useHumanTyping });
     // 键盘流是完整真实事件流，常规站点无需终验；仅在受控家族上做最终
     // 裁决（含升级重打一轮），防 Draft 式"连键盘流也被拒"的极端站点。
     if (profile.controlled && verifyMs > 0 && !(await survived(value))) {
@@ -175,7 +189,7 @@ export class XBLocatorImpl implements XBLocator {
           document.execCommand('selectAll');
         })()
       `);
-      await this.page.keyboard.type(value, { stealth: humanized() });
+      await this.page.keyboard.type(value, { stealth: useHumanTyping });
       if (!(await survived(value))) {
         throw new Error(
           `input not retained: 受控编辑器在键盘流后仍清空注入值（升级人工或检查站点裁决逻辑；可调 XBROWSER_FILL_VERIFY_MS）`,
