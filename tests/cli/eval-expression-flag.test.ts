@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 
 // 回归（#559）：`eval --expression <js>` 把旗标本身当成了脚本的一行。
 // handleEvalScript 把 eval 之后的每个 token 当脚本的一行，靠一张手写的跳过清单
@@ -69,5 +69,60 @@ describe('eval --expression（#559）', () => {
     const parts = ['let a = 1', '--unknown-flag', 'a'];
     await handleEvalScript(parts, ['eval', ...parts]);
     expect(forwardedScript()).toBe('let a = 1\n--unknown-flag\na');
+  });
+});
+
+// --bridge 的去向（2026-12-08 真桥实测）：handleEvalScript 转发 daemon 时没带 bridge，
+// 没有粘性桥会话时 eval 落进本地浏览器并报成功——用户写的是「在我的 Chrome 里」。
+// forwardExec 的位置参数：(command, params, session, cdpEndpoint, timeout, bridge, headed, cloud)
+describe('eval 的 --bridge 路由', () => {
+  beforeEach(() => {
+    forwardExecMock.mockReset();
+    forwardExecMock.mockResolvedValue({ success: true, data: { result: null }, duration: 0 });
+    for (const key of ['XBROWSER_BRIDGE', 'XBROWSER_CLOUD', 'XBROWSER_HEADED']) vi.stubEnv(key, '');
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  const routingArgs = (): Record<string, unknown> => {
+    expect(forwardExecMock).toHaveBeenCalled();
+    const args = forwardExecMock.mock.calls[0] as unknown[];
+    return { session: args[2], bridge: args[5], headed: args[6], cloud: args[7] };
+  };
+
+  it('--bridge：转发 daemon 时带上桥路由（第 6 个参数）', async () => {
+    const { handleEvalScript } = await import('../../src/router/input-modes.js');
+    const parts = ['document.title', '--session', 's1', '--bridge'];
+    await handleEvalScript(parts, ['eval', ...parts]);
+    expect(routingArgs()).toEqual({ session: 's1', bridge: true, headed: undefined, cloud: undefined });
+  });
+
+  it('没带 --bridge：第 6 个参数是 undefined，调用形状不变', async () => {
+    const { handleEvalScript } = await import('../../src/router/input-modes.js');
+    const parts = ['document.title', '--session', 's1'];
+    await handleEvalScript(parts, ['eval', ...parts]);
+    expect(routingArgs()).toEqual({ session: 's1', bridge: undefined, headed: undefined, cloud: undefined });
+  });
+
+  it('XBROWSER_BRIDGE=1 同样生效', async () => {
+    vi.stubEnv('XBROWSER_BRIDGE', '1');
+    const { handleEvalScript } = await import('../../src/router/input-modes.js');
+    const parts = ['document.title'];
+    await handleEvalScript(parts, ['eval', ...parts]);
+    expect(routingArgs().bridge).toBe(true);
+  });
+
+  it('和 --headed 同给时各占各的位置', async () => {
+    const { handleEvalScript } = await import('../../src/router/input-modes.js');
+    const parts = ['document.title', '--bridge', '--headed'];
+    await handleEvalScript(parts, ['eval', ...parts]);
+    expect(routingArgs()).toMatchObject({ bridge: true, headed: true });
+  });
+
+  it('和 --cloud（优先于 --headed）同给时各占各的位置', async () => {
+    const { handleEvalScript } = await import('../../src/router/input-modes.js');
+    const parts = ['document.title', '--bridge', '--cloud', '--headed'];
+    await handleEvalScript(parts, ['eval', ...parts]);
+    expect(routingArgs()).toMatchObject({ bridge: true, cloud: true });
+    expect(routingArgs().headed).toBeUndefined();
   });
 });

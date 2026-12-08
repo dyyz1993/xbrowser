@@ -15,6 +15,7 @@ import {
   type ManagedSession,
 } from '../browser.js';
 import { parseCommandChain, splitCommand, parseCommandArgs } from '../chain-parser.js';
+import { findOrCreateBridgeSession } from '../browser/bridge-session.js';
 import { getPluginLoader } from '../utils/plugin-singleton.js';
 import { checkPluginLoginRequired } from '../plugin/login-guard.js';
 import { loadHooks } from '../hooks/loader.js';
@@ -27,7 +28,7 @@ import type { ChainExecutionResult, ChainStepResult, HookOutput } from './types.
 export async function executeChain(
   input: string,
   options?: ChainOptions,
-  executeCommand?: (name: string, params: Record<string, unknown>, session: string, opts?: { cdpEndpoint?: string; skipCleanup?: boolean; headed?: boolean; cloud?: boolean }) => Promise<{ success: boolean; data: unknown; message?: string; tips?: ChainStepResult['tips']; hookOutputs?: HookOutput[] }>
+  executeCommand?: (name: string, params: Record<string, unknown>, session: string, opts?: { cdpEndpoint?: string; skipCleanup?: boolean; headed?: boolean; cloud?: boolean; bridge?: boolean }) => Promise<{ success: boolean; data: unknown; message?: string; tips?: ChainStepResult['tips']; hookOutputs?: HookOutput[] }>
 ): Promise<ChainExecutionResult> {
   const pipelines = parseCommandChain(input, { fileMode: options?.fileMode });
 
@@ -77,7 +78,13 @@ export async function executeChain(
    * never used, and neither --headed nor --cloud reached it.)
    */
   const sessionForInProcess = async (): Promise<ManagedSession> => {
-    session ??= await findOrRestoreSession(sessionName, options?.cdpEndpoint);
+    // --bridge（链级）：本进程执行的步也要在用户浏览器里，不启动本地浏览器——桥会话
+    // 优先于上面按磁盘记录恢复的本地会话。解析不到桥会话（没带 --bridge、也没有
+    // 粘性记录）时照旧恢复磁盘上的会话
+    if (!session || options?.bridge === true) {
+      session = await findOrCreateBridgeSession(sessionName, { preferBridge: options?.bridge === true })
+        ?? await findOrRestoreSession(sessionName, options?.cdpEndpoint);
+    }
     if (!session) {
       const launchOpts: BrowserLaunchOptions = { cdpEndpoint: options?.cdpEndpoint };
       // --cloud 优先于 --headed：两个都给时只有 cloud 生效
@@ -132,6 +139,8 @@ export async function executeChain(
             sessionName,
             // --cloud（链级）：插件步转发 daemon 时也带上云路由（仅设置时多传第 8 个参数）
             cloud: options?.cloud === true,
+            // --bridge（链级）：插件步同样在用户浏览器里（第 6 个参数）
+            bridge: options?.bridge === true,
           });
           if (pluginHandled) return pluginHandled;
           continue;
@@ -157,6 +166,8 @@ export async function executeChain(
           cdpEndpoint: options?.cdpEndpoint,
           skipCleanup: true,
           ...(options?.cloud ? { cloud: true } : options?.headed ? { headed: true } : {}),
+          // --bridge（链级）：每一步都在用户浏览器里执行；以前这里不带它，链首步会落进本地浏览器
+          ...(options?.bridge ? { bridge: true } : {}),
         });
         results.push({
           command: cmdName,
@@ -215,10 +226,12 @@ interface PluginChainContext {
   sessionName: string;
   /** --cloud（链级）：转发 daemon 的插件步带上云路由（仅设置时多传，不改变既有调用形状） */
   cloud?: boolean;
+  /** --bridge（链级）：转发 daemon 的插件步带上桥路由（第 6 个参数，仅设置时多传） */
+  bridge?: boolean;
 }
 
 async function executePluginChainStep(context: PluginChainContext): Promise<ChainExecutionResult | undefined> {
-  const { site, cmdName, cmdArgs, cmdStr, type, results, totalStart, sessionName, cloud } = context;
+  const { site, cmdName, cmdArgs, cmdStr, type, results, totalStart, sessionName, cloud, bridge } = context;
   const subCommand = cmdArgs[0];
   if (!subCommand) {
     results.push({ command: cmdName, raw: cmdStr, ...fail(`Plugin "${cmdName}" requires a sub-command`), duration: 0 });
@@ -257,10 +270,14 @@ async function executePluginChainStep(context: PluginChainContext): Promise<Chai
       ? pluginParams.timeout * 1000 + 30000
       : undefined;
     const startFwd = Date.now();
-    // --cloud 是第 8 个参数：只在链级设置了它时多传，其余调用的参数形状不变
-    const fwd = (cloud === true
-      ? await forwardPluginExec(`${cmdName}.${subCommand}`, pluginParams, sessionName, undefined, userTimeout, undefined, undefined, true)
-      : await forwardPluginExec(`${cmdName}.${subCommand}`, pluginParams, sessionName, undefined, userTimeout)
+    // --bridge 是第 6 个参数、--cloud 是第 8 个：只在链级设置了它们时才多传，其余调用的参数形状不变
+    const fwd = (bridge === true && cloud === true
+      ? await forwardPluginExec(`${cmdName}.${subCommand}`, pluginParams, sessionName, undefined, userTimeout, true, undefined, true)
+      : bridge === true
+        ? await forwardPluginExec(`${cmdName}.${subCommand}`, pluginParams, sessionName, undefined, userTimeout, true)
+        : cloud === true
+          ? await forwardPluginExec(`${cmdName}.${subCommand}`, pluginParams, sessionName, undefined, userTimeout, undefined, undefined, true)
+          : await forwardPluginExec(`${cmdName}.${subCommand}`, pluginParams, sessionName, undefined, userTimeout)
     ) as unknown as { success?: boolean; data?: unknown; message?: string; tips?: unknown } | null | undefined;
     if (fwd != null) {
       const fwdOk = fwd.success !== false;

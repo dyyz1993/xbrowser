@@ -26,6 +26,8 @@ export interface ChainOptions {
   headed?: boolean;
   /** --cloud: the chain's session gets a remote cloud browser (wins over --headed) */
   cloud?: boolean;
+  /** --bridge: the chain's steps run in the user's own Chrome (chrome-bridge), never a local browser */
+  bridge?: boolean;
 }
 
 export interface ChainStepResult {
