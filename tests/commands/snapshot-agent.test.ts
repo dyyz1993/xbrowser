@@ -209,6 +209,15 @@ describe('snapshot --limit and --selector in the default mode (#580)', () => {
     expect(result.tips.filter((t) => t.level !== 'info')).toEqual([]);
   });
 
+  it('--verbose marks the data, so text mode keeps the verbose fields (#581)', async () => {
+    const { snapshotCommand } = await import('../../src/commands/snapshot.js');
+    type Verbose = Result & { data: { verbose?: boolean } };
+    const marked = await snapshotCommand.handler({ ...params, verbose: true }, createContext()) as Verbose;
+    expect(marked.data.verbose).toBe(true);
+    const plain = await snapshotCommand.handler(params, createContext()) as Verbose;
+    expect(plain.data.verbose).toBeUndefined();
+  });
+
   it('a --selector that is not on the page fails the command instead of falling back to the whole page', async () => {
     const ctx = createContext();
     evaluateOf(ctx).mockResolvedValue({ screenHash: 'abc123', targets: [], more: 0, rootMissing: true });

@@ -32,6 +32,7 @@ import { buildViewerUrl } from '../utils/viewer-url.js';
 import { attachDetectAntiBot } from '../context.js';
 import { loadHooks } from '../hooks/loader.js';
 import { outputEnvelope, outputError, outputResult } from '../cli/output.js';
+import { wantsColor } from '../cli/color.js';
 import { capOutput, formatCapNotice, resolveOutputCap, type OutputMode } from '../cli/output-cap.js';
 import { tip as makeTipInfo } from '@dyyz1993/xcli-core';
 import { outputLoginRequired, showCommandHelp } from './help.js';
@@ -372,7 +373,7 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
                   mode,
                 );
               } else {
-                console.log(outputFormatter.format(fwdCap.data, { mode: 'text', color: true, emoji: true }));
+                console.log(outputFormatter.format(fwdCap.data, { mode: 'text', color: wantsColor(process.stdout), emoji: true }));
                 if (fwdTips?.length) {
                   for (const tip of fwdTips) {
                     const text = typeof tip === 'string' ? tip : (tip as { message?: string }).message;
@@ -564,7 +565,7 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
                 mode,
               );
             } else {
-              console.log(outputFormatter.format(outputDataCapped, { mode: 'text', color: true, emoji: true }));
+              console.log(outputFormatter.format(outputDataCapped, { mode: 'text', color: wantsColor(process.stdout), emoji: true }));
               if (tipsWithCap?.length) {
                 for (const tip of tipsWithCap) console.log(`  \u{1F4A1} ${typeof tip === 'string' ? tip : tip.message}`);
               }

@@ -2,6 +2,7 @@ import { executeCommand } from '../executor.js';
 import { outputEnvelope, outputResult, outputError, outputWarnings } from './output.js';
 import { printTextModeTips } from './tips-output.js';
 import { capOutput, formatCapNotice, resolveOutputCap } from './output-cap.js';
+import { wantsColor } from './color.js';
 import { tip } from '@dyyz1993/xcli-core';
 import { normalizeSelector } from '../utils/selector.js';
 import { asZodSchema } from '../utils/zod-internal.js';
@@ -201,7 +202,7 @@ export async function handleBrowserCommand(
         }
         outputResult({ command: cmdDef.name, description: cmdDef.description, scope: cmdDef.scope, parameters: paramsList }, mode);
       } else {
-        process.stdout.write(helpGenerator.generate(cmdDef as Parameters<typeof helpGenerator.generate>[0], { color: true, emoji: false }));
+        process.stdout.write(helpGenerator.generate(cmdDef as Parameters<typeof helpGenerator.generate>[0], { color: wantsColor(process.stdout), emoji: false }));
       }
     } else {
       outputError(`Unknown command: ${command}`);

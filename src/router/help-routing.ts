@@ -1,6 +1,7 @@
 import { helpGenerator } from '@dyyz1993/xcli-core';
 import { asZodSchema } from '../utils/zod-internal.js';
 import { outputResult } from '../cli/output.js';
+import { wantsColor } from '../cli/color.js';
 import { getCommand } from '../commands/command-registry.js';
 import { showMainHelp } from '../cli/help.js';
 import { getPluginLoader } from '../utils/plugin-singleton.js';
@@ -108,7 +109,7 @@ function showBuiltinHelp(builtinCmd: HelpCommand, mode: string): void {
     return;
   }
 
-  console.log(helpGenerator.generate(builtinCmd as unknown as Parameters<typeof helpGenerator.generate>[0], { color: true, emoji: false }));
+  console.log(helpGenerator.generate(builtinCmd as unknown as Parameters<typeof helpGenerator.generate>[0], { color: wantsColor(process.stdout), emoji: false }));
 }
 
 /**

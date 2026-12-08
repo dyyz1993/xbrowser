@@ -115,3 +115,88 @@ describe('output cap (#571)', () => {
     expect(renderedSize(capped.data, 'json')).toBeLessThanOrEqual(1000);
   });
 });
+
+describe('text mode prints the compact text, not the verbose list beside it (#581)', () => {
+  let outDir: string;
+
+  beforeEach(() => {
+    outDir = join(tmpdir(), `xbrowser-cap-text-${process.pid}-${Date.now()}`);
+    process.env.XBROWSER_OUTPUT_DIR = outDir;
+    // 真实的默认上限：80 个目标的紧凑列表约 3000 字符，在它之内
+    process.env.XBROWSER_OUTPUT_MAX_CHARS = String(DEFAULT_OUTPUT_CAP);
+    setFullOutput(false);
+  });
+
+  afterEach(() => {
+    delete process.env.XBROWSER_OUTPUT_DIR;
+    delete process.env.XBROWSER_OUTPUT_MAX_CHARS;
+    rmSync(outDir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  const target = (n: number) => ({
+    ref: `e${n}`, selector: `#t${n}`, role: 'button', name: `Button ${n}`, tag: 'button', enabled: true, editable: false,
+  });
+  const observation = (count: number) => ({
+    url: 'https://example.com/',
+    title: 'Big',
+    screenHash: 'abc',
+    total: count,
+    targets: Array.from({ length: count }, (_, i) => target(i + 1)),
+    compact: [
+      'Page: Big', 'URL: https://example.com/', 'Screen: abc', '',
+      ...Array.from({ length: count }, (_, i) => `@e${i + 1} [button] "Button ${i + 1}"`),
+    ].join('\n'),
+  });
+
+  // 修复前：详尽字段先把渲染体积顶过上限，被截的是排在后面的紧凑列表——agent 照着操作的那一份
+  it('a default-sized snapshot prints its compact list and is no longer cut', () => {
+    const data = observation(80);
+    // 带详尽字段的整个返回值超过上限；只算紧凑列表则不到上限的三分之一
+    expect(renderedSize(data)).toBeGreaterThan(DEFAULT_OUTPUT_CAP);
+    expect(renderedSize(data.compact)).toBeLessThan(DEFAULT_OUTPUT_CAP / 2);
+    const capped = capOutput('snapshot', data, { mode: 'text' });
+    expect(capped.truncated).toBe(false);
+    expect(capped.data).toBe(data.compact);
+    expect(capped.file).toBeUndefined();
+    expect(existsSync(outDir)).toBe(false);
+  });
+
+  it('the selector map is part of the compact text, so it does not count as more', () => {
+    const data = { ...observation(3), selectors: { e1: '#t1', e2: '#t2', e3: '#t3' } };
+    expect(capOutput('snapshot', data, { mode: 'text' }).data).toBe(data.compact);
+  });
+
+  it('--type all keeps the compact list, the outline, the text and the DOM; the header and targets go', () => {
+    const data = { ...observation(3), aria: 'banner:\n  link "Home"', text: 'hello', dom: { tag: 'html' } };
+    // compact 留着：引用在它里面；url / title / screenHash / total 它已经有了
+    expect(capOutput('snapshot', data, { mode: 'text' }).data).toEqual({
+      compact: data.compact, aria: data.aria, text: data.text, dom: data.dom,
+    });
+  });
+
+  it('verbose: true opts back into the full dump', () => {
+    const data = { ...observation(3), verbose: true };
+    expect(capOutput('snapshot', data, { mode: 'text' }).data).toBe(data);
+  });
+
+  it('JSON and YAML are untouched', () => {
+    const data = observation(3);
+    expect(capOutput('snapshot', data, { mode: 'json' }).data).toBe(data);
+    expect(capOutput('snapshot', data, { mode: 'yaml' }).data).toBe(data);
+  });
+
+  it('a compact list that is itself too long is still cut and written to the file', () => {
+    const data = observation(400);
+    expect(renderedSize(data.compact)).toBeGreaterThan(DEFAULT_OUTPUT_CAP);
+    const capped = capOutput('snapshot', data, { mode: 'text' });
+    expect(capped.truncated).toBe(true);
+    expect(capped.file).toBeDefined();
+    expect(readFileSync(capped.file!, 'utf-8')).toBe(data.compact);
+  });
+
+  it('data without a compact string is left alone', () => {
+    const data = { result: 'x'.repeat(50) };
+    expect(capOutput('eval', data, { mode: 'text' }).data).toBe(data);
+  });
+});

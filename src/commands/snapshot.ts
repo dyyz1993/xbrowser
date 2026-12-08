@@ -70,6 +70,8 @@ export const snapshotCommand = registerCommand({
     c: z.boolean().optional().default(false).describe('compact 的短别名'),
     selectors: z.boolean().optional().describe('附带 ref → CSS 选择器映射（需要稳定选择器时开）'),
     all: z.boolean().optional().default(false).describe('interactive 模式下连隐藏元素一起采集（注意：这是采集范围，不是 --type all 的合并快照）'),
+    // 文本模式默认只输出紧凑列表（#581）；--verbose 才把每个目标的详尽字段也打出来。--json 始终两者都有
+    verbose: z.boolean().optional().default(false).describe('文本模式下连每个目标的详尽字段一起输出（默认只有紧凑列表；--json 不受影响）'),
   }),
   result: z.object({
     url: z.string(),
@@ -98,6 +100,7 @@ export const snapshotCommand = registerCommand({
         root: p.selector,
       });
       if (p.selectors) observation.selectors = buildSelectorMap(observation);
+      if (p.verbose) observation.verbose = true;
       // compact is always generated for interactive mode (it's the primary human/AI-readable output)
       observation.compact = formatObservationCompact(
         observation,
@@ -138,6 +141,7 @@ export const snapshotCommand = registerCommand({
         { selectors: p.selectors, moreHint: howToGetTheRest(observation) },
       );
       if (p.selectors) observation.selectors = buildSelectorMap(observation);
+      if (p.verbose) observation.verbose = true;
       const tips = await buildRefTips(page, aria);
       persistSemantics(url, aria);
       // all = interactive targets + aria outline + text content + dom tree
