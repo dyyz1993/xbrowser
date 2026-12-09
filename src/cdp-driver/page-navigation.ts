@@ -1,6 +1,7 @@
 import type { CDPConnection } from './connection.js';
 import { buildStealthInitScript, DEFAULT_STEALTH_CONFIG } from './stealth.js';
 import type { WaitUntilState, XBNavigationResponse } from './types.js';
+import { pref } from '../utils/prefs.js';
 
 export interface NavigationState {
   loadFired: boolean;
@@ -36,7 +37,7 @@ export class NavigationService {
     this.options.state.networkIdle = false;
 
     // Inject stealth hooks BEFORE navigation
-    if (process.env.XBROWSER_STEALTH !== 'off') {
+    if (pref('XBROWSER_STEALTH') !== 'off') {
       try {
         await this.options.conn.send('Page.addScriptToEvaluateOnNewDocument',
           { source: buildStealthInitScript({ ...DEFAULT_STEALTH_CONFIG, ...(this.options.stealthConfig ?? {}) }) }, this.options.sessionId);

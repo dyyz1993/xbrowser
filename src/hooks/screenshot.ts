@@ -7,6 +7,7 @@
  */
 
 import type { Page } from '../browser-shim.js';
+import { pref } from '../utils/prefs.js';
 
 interface HookContext {
   page: Page;
@@ -23,7 +24,7 @@ export const screenshotHook = {
   name: 'screenshot' as const,
   onAfterCommand: async (ctx: AfterHookContext): Promise<Record<string, unknown> | undefined> => {
     try {
-      const quality = parseInt(process.env.XBROWSER_SCREENSHOT_QUALITY || '40', 10);
+      const quality = parseInt(pref('XBROWSER_SCREENSHOT_QUALITY') || '40', 10);
       const buf = await ctx.page.screenshot({ type: 'jpeg', quality }).catch(() => null);
       if (!buf) return;
 

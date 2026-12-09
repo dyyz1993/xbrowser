@@ -62,6 +62,7 @@ import { checkPluginLoginRequired } from '../plugin/login-guard.js';
 import { TipCollector, normalizeTips, tip, type Tip } from '@dyyz1993/xcli-core';
 import { getPluginLoader as getPluginLoaderSingleton } from '../utils/plugin-singleton.js';
 import { buildViewerUrl } from '../utils/viewer-url.js';
+import { runWithPrefs } from '../utils/prefs.js';
 
 const activeRecorders = new Map<string, SessionRecorder>();
 
@@ -252,7 +253,13 @@ export function createRPCHandler(): RPCHandler & {
     },
   );
 
-  return handler;
+  // 命令带来的行为开关（XBROWSER_STEALTH=off …，rpc 的 env 字段）只在处理这一次调用期间有效；
+  // daemon 里并发着的别的会话、别的命令各看各的（AsyncLocalStorage）
+  return Object.assign(
+    (method: string, params: Record<string, unknown>): Promise<unknown> =>
+      runWithPrefs(params.env, () => handler(method, params)),
+    handler,
+  );
 
   async function handlePluginExec(params: Record<string, unknown>) {
     // params.command = "devto.draft" (site.command format)
