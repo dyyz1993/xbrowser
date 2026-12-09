@@ -1676,7 +1676,9 @@ tab 在后台、窗口最小化或被完全遮挡时页面不可见（页面里 
 ### 选择器稳定性
 
 - ✅ 用 class / placeholder / id / data-testid
-- ❌ 避免 `:has-text("xxx")`（SPA 文本可能延迟加载）
+- Playwright 的一小截认（2026-12-10 起，`src/cdp-driver/selector-utils.ts`）：`A:has-text("…")`、`A:text-is("…")`、`A >> nth=N`、`css=A`、
+  不带名字的 `role=button`。来历：模型顺手就这么写，以前一律「找不到元素」（归档里 30 天 6 次、失败 6 次）。文本可能延迟加载，
+  所以它仍然不是首选——首选 class / id / data-testid 或快照给的 `@eN`。别的 Playwright 写法（`A >> B`、getBy*）不认。
 - ❌ 避免通用 `[class*="message"]`（会匹配到 UI 组件）
 
 ### 知识库检索
@@ -1802,6 +1804,7 @@ XBROWSER_CLOUD_MANAGER=<manager 地址> \
 - **收尾**：文件自己的会话由 `closeSessionByName` 当场释放；脚本结束时停掉自己的 daemon（daemon 退出时会释放自己建的会话），并跑**一次** `xbrowser cloud gc`。每个会话每分钟 1 额度。脚本中途被杀（job 超时）时 daemon 会留着继续计费：用它开头打印的端口停掉——`HOME=$PWD/output/e2e-cloud/home XBROWSER_DAEMON_PORT=<端口> node dist/cli.js session kill`。
 - **哪些文件能上云**：browser / real-world / selector-resolution / chain-plugin-session / ladder/m5-human-gate（2026-12-05 实测全绿）。`frame-oopif-cli-smoke`（要给 Chromium 传 session API 给不了的启动参数）、`viewer-workspace` / `viewer-image-regions`（loopback viewer、`file://` 夹具）只能用本机 Chrome——helper 的 `localChromeOnlyDescribe()` 在 `XBROWSER_CLOUD=1` 时一律跳过，哪怕本机装着 Chrome。`agent-loop`、`site-memory` 是 `XBROWSER_RUN_REAL_E2E=1` / `XBROWSER_SITE_MEMORY_E2E=1` 才跑的 opt-in 文件（前者最后一步压在一个已知缺陷上：`getByRole` 的 `name` 只过滤显式 `role` 分支，会点中页面上第一个同类元素）。
 - **CI**：`.github/workflows/e2e.yml` 的 `e2e-cloud` job 只在手动 `workflow_dispatch` 且勾选 `e2e_cloud` 时跑，需要 `[self-hosted, nas]` runner 和 `XBROWSER_CLOUD_*` 变量 / 密钥；地址与密钥不进仓库。
+- **每个 e2e 文件都有 60 秒等浏览器开调试端口（2026-12-10 起）**：`helpers/cloud-or-chrome.ts` 的两个门（`canRunRealBrowser` / `canRunLocalOrContainer`）把 `XBROWSER_LAUNCH_TIMEOUT` 缺省成 60000（自己设了的以自己为准），`vitest.e2e.config.ts` 的 `hookTimeout` 是它的两倍。产品的默认值 30 秒在 jkj runner 上扛不住（负载 25、几十个别的 Chrome 进程时第一条 `goto` 30 秒后失败，整个文件被跳过：#633 两次、#640 一次）。新写的 e2e 文件不用再自己设这个；文件里自己设过 60 秒的（real-world、m5-human-gate）是这条之前留下的，效果一样。e2e 红在某个文件的 `beforeAll`、日志里只有退出码时，先看 runner 负载和 chrome 进程数，再决定是重跑还是补启动时间。
 
 #### 第三个目标：自建 Chrome 容器（`XBROWSER_TEST_CHROME_CDP`，2026-12-05）
 

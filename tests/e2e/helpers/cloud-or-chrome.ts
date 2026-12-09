@@ -103,6 +103,17 @@ export function localChromePath(): string | undefined {
   return findChrome() ?? undefined;
 }
 
+/**
+ * How long a browser that an e2e run launches gets to open its DevTools port: 60 s, unless the run
+ * says otherwise. The product default is 30 s, and a loaded self-hosted runner does not keep it:
+ * 2026-12-09 and 12-10, load 25 with dozens of other Chrome processes, the first `goto` of a file
+ * failed after 30 s and the whole file was skipped (#633 twice, #640 once). Every file that needs
+ * a browser passes through one of the two gates below, so this is the one place to give them room.
+ */
+function launchCushion(): void {
+  process.env.XBROWSER_LAUNCH_TIMEOUT ??= '60000';
+}
+
 function gate(allowed: boolean, reason: string): SuiteFactory {
   if (allowed) return (name, fn) => describe(name, fn);
   return (name, fn) => describe.skip(`${name} — skipped: ${reason}`, fn);
@@ -110,11 +121,13 @@ function gate(allowed: boolean, reason: string): SuiteFactory {
 
 /** Any of the three targets. For files that gate individual tests. */
 export function canRunRealBrowser(): boolean {
+  launchCushion();
   return realBrowserTarget() !== undefined;
 }
 
 /** The container or local Chrome, and not during a cloud-only run. For files that gate individual tests. */
 export function canRunLocalOrContainer(): boolean {
+  launchCushion();
   return hasContainerTarget() || (!isCloudRun() && localChromePath() !== undefined);
 }
 

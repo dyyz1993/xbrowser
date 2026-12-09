@@ -162,6 +162,8 @@ Selector Syntax:
   xbrowser click [data-id=x]         Attribute selector
   xbrowser click -s "[data-id=x]"    Attribute selector in flag form: quote it
   xbrowser fill -s #input -v hello   Fill with flags (-v = --value)
+  xbrowser click 'button:has-text("Sign in")'  By text (also :text-is("…") and text=Sign in)
+  xbrowser click '.item >> nth=2'     The Nth match (-1 is the last); css=… and role=button[name="…"] work too
 
 Global Flags:
   --json                            Output as JSON
