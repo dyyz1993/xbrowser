@@ -284,7 +284,18 @@ const FAST_COMMANDS = new Set([
   'goto', 'open', 'click', 'dblclick', 'hover', 'check', 'uncheck',
   'fill', 'select', 'type', 'press', 'text', 'html', 'snapshot', 'scroll', 'wait',
   'screenshot', 'eval',
+  // 近 30 天调用最多的两条慢路径内置命令（归档里 2,011 + 690 次，占慢路径内置调用的七成）
+  'mouse', 'set-viewport',
 ]);
+
+const MOUSE_ACTIONS = new Set(['move', 'down', 'up', 'click', 'dblclick', 'drag', 'wheel']);
+
+/** `--x 5` / `--x=5` 的值转成数字；没给或不是数字就是 undefined */
+function toNumber(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
 
 const GLOBAL_VALUE_FLAGS = new Set(['--session', '--cdp', '--frame', '--tab', '--target', '--timeout']);
 const GLOBAL_BOOL_FLAGS = new Set(['--json', '-j', '--full', '--bridge', '--cloud', '--headed']);
@@ -296,6 +307,8 @@ const GLOBAL_BOOL_FLAGS = new Set(['--json', '-j', '--full', '--bridge', '--clou
 export function parseFastBrowserCommand(argv: string[]): ParsedFastCommand | null {
   if (argv.length === 0) return null;
   if (process.env.XBROWSER_DAEMON_WORKER) return null;
+  // 总开关：出问题时用它退回完整路由（单命令和命令链都退）
+  if (process.env.XBROWSER_FAST_PATH === 'off') return null;
 
   for (const token of argv) {
     if (CHAIN_OPERATORS.has(token)) return null;
@@ -699,6 +712,89 @@ export function parseFastBrowserCommand(argv: string[]): ParsedFastCommand | nul
       if (globalTimeout !== undefined) params.timeout = globalTimeout;
       break;
     }
+    // `set-viewport <width> <height>` 或 `--width W --height H`，外加三个可选项。
+    // 缺了或不是数字就不接：完整路由会先打印用法再报参数错，这里不复制那段。
+    case 'set-viewport': {
+      if (globalFrame || target || tabIndex !== undefined) return null;
+      let width: number | undefined;
+      let height: number | undefined;
+      let scale: number | undefined;
+      const positional: string[] = [];
+      for (let i = 0; i < cmdTokens.length; i++) {
+        const t = cmdTokens[i];
+        if (!t.startsWith('-')) {
+          positional.push(t);
+          continue;
+        }
+        const eq = t.indexOf('=');
+        const name = eq === -1 ? t : t.slice(0, eq);
+        // 开关型旗标（--is-mobile）后面不跟值，不能把下一个词吃掉
+        const takesValue = name === '--width' || name === '--height' || name === '--device-scale-factor';
+        const value = eq !== -1 ? t.slice(eq + 1) : takesValue ? cmdTokens[++i] : undefined;
+        if (name === '--width') width = toNumber(value);
+        else if (name === '--height') height = toNumber(value);
+        else if (name === '--device-scale-factor') scale = toNumber(value);
+        // `--is-mobile=false` 这种写法完整路由是报错的，这里不替它决定
+        else if (name === '--is-mobile' || name === '--has-touch') {
+          if (eq !== -1 && value !== 'true') return null;
+          params[name === '--is-mobile' ? 'isMobile' : 'hasTouch'] = true;
+        } else {
+          return null;
+        }
+      }
+      if (positional.length === 2 && width === undefined && height === undefined) {
+        width = toNumber(positional[0]);
+        height = toNumber(positional[1]);
+      } else if (positional.length > 0) {
+        return null;
+      }
+      if (width === undefined || height === undefined) return null;
+      params.width = width;
+      params.height = height;
+      if (scale !== undefined) params.deviceScaleFactor = scale;
+      break;
+    }
+    // `mouse <action> --x N --y N [--delta-x N --delta-y N] [--button B] [--steps N]`；`--action` 的写法也一样
+    case 'mouse': {
+      if (globalFrame || target || tabIndex !== undefined) return null;
+      let action: string | undefined;
+      let x: number | undefined;
+      let y: number | undefined;
+      let deltaX: number | undefined;
+      let deltaY: number | undefined;
+      for (let i = 0; i < cmdTokens.length; i++) {
+        const t = cmdTokens[i];
+        if (!t.startsWith('-')) {
+          // 负坐标写成位置参数会被当成旗标，这里只认 `--x -5` 的写法；其余位置参数只能是最前面的动作名
+          if (action !== undefined) return null;
+          action = t;
+          continue;
+        }
+        const eq = t.indexOf('=');
+        const name = eq === -1 ? t : t.slice(0, eq);
+        const value = eq === -1 ? cmdTokens[++i] : t.slice(eq + 1);
+        if (name === '--action') action = value;
+        else if (name === '--x') x = toNumber(value);
+        else if (name === '--y') y = toNumber(value);
+        else if (name === '--delta-x') deltaX = toNumber(value);
+        else if (name === '--delta-y') deltaY = toNumber(value);
+        else if (name === '--button') params.button = value;
+        else if (name === '--steps') {
+          const steps = toNumber(value);
+          if (steps === undefined) return null;
+          params.steps = steps;
+        } else {
+          return null;
+        }
+      }
+      if (!action || !MOUSE_ACTIONS.has(action) || x === undefined || y === undefined) return null;
+      params.action = action;
+      params.x = x;
+      params.y = y;
+      if (deltaX !== undefined) params['delta-x'] = deltaX;
+      if (deltaY !== undefined) params['delta-y'] = deltaY;
+      break;
+    }
     default:
       if (rejectFlags()) return null;
       return null;
@@ -777,7 +873,7 @@ export interface FastChain {
  * `--cdp`、`--bridge`…，或 shell 把操作符拆成了独立的词）返回 null，退回完整路由。
  */
 export function parseFastChain(argv: string[]): FastChain | null {
-  if (process.env.XBROWSER_FAST_CHAIN === 'off') return null;
+  if (process.env.XBROWSER_FAST_CHAIN === 'off' || process.env.XBROWSER_FAST_PATH === 'off') return null;
   // 这几个会改路由（连别的浏览器、极云、隐藏有头），只有完整路由懂
   if (process.env.XBROWSER_CDP || process.env.XBROWSER_BRIDGE === '1' || process.env.XBROWSER_CLOUD === '1' || process.env.XBROWSER_HEADED === '1') return null;
   let sessionName = process.env.XBROWSER_SESSION || 'default';

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createServer, type Server } from 'node:http';
-import { parseFastBrowserCommand, tryFastPath } from '../../src/cli/fast-path.js';
+import { parseFastBrowserCommand, parseFastChain, tryFastPath } from '../../src/cli/fast-path.js';
 import { version as cliVersion, buildId as cliBuildId } from '../../src/version.js';
 
 describe('parseFastBrowserCommand (#582)', () => {
@@ -68,6 +68,68 @@ describe('parseFastBrowserCommand (#582)', () => {
       command: 'eval',
       params: { 'script-b64': Buffer.from('1+1', 'utf8').toString('base64url'), frame: 'sub' },
     });
+  });
+
+  it('parses set-viewport in both shapes with its optional properties', () => {
+    expect(parseFastBrowserCommand(['set-viewport', '--width', '375', '--height', '667'])).toMatchObject({
+      command: 'set-viewport',
+      params: { width: 375, height: 667 },
+    });
+    expect(parseFastBrowserCommand(['set-viewport', '375', '667'])).toMatchObject({ params: { width: 375, height: 667 } });
+    expect(parseFastBrowserCommand(['set-viewport', '--width=800', '--height=600', '--device-scale-factor', '2', '--is-mobile', '--has-touch'])).toMatchObject({
+      params: { width: 800, height: 600, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
+    });
+    // 两个开关型旗标挨着写，后一个不能被当成前一个的值
+    expect(parseFastBrowserCommand(['set-viewport', '--width', '1', '--height', '2', '--is-mobile', '--has-touch', '--json'])).toMatchObject({
+      params: { width: 1, height: 2, isMobile: true, hasTouch: true },
+      mode: 'json',
+    });
+  });
+
+  it('parses mouse with its optional deltas, button and steps', () => {
+    expect(parseFastBrowserCommand(['mouse', 'move', '--x', '10', '--y', '20'])).toMatchObject({
+      command: 'mouse',
+      params: { action: 'move', x: 10, y: 20 },
+    });
+    expect(parseFastBrowserCommand(['mouse', 'wheel', '--x', '100', '--y', '100', '--delta-y', '300'])).toMatchObject({
+      params: { action: 'wheel', x: 100, y: 100, 'delta-y': 300 },
+    });
+    expect(parseFastBrowserCommand(['mouse', 'click', '--x', '5', '--y', '-5', '--button', 'right', '--steps', '3'])).toMatchObject({
+      params: { action: 'click', x: 5, y: -5, button: 'right', steps: 3 },
+    });
+    expect(parseFastBrowserCommand(['mouse', '--action', 'drag', '--x=1', '--y=2', '--delta-x', '3', '--delta-y', '4'])).toMatchObject({
+      params: { action: 'drag', x: 1, y: 2, 'delta-x': 3, 'delta-y': 4 },
+    });
+  });
+
+  // 缺参数、不是数字、不认识的旗标：完整路由会先打印用法再报错，这里不接
+  it('leaves malformed set-viewport and mouse to the full router', () => {
+    expect(parseFastBrowserCommand(['set-viewport', '--width', 'abc', '--height', '600'])).toBeNull();
+    expect(parseFastBrowserCommand(['set-viewport', '--width', '375'])).toBeNull();
+    expect(parseFastBrowserCommand(['set-viewport', '375'])).toBeNull();
+    expect(parseFastBrowserCommand(['set-viewport', '375', '667', '2'])).toBeNull();
+    expect(parseFastBrowserCommand(['set-viewport', '--width', '375', '--height', '667', '--is-mobile=false'])).toBeNull();
+    expect(parseFastBrowserCommand(['set-viewport', '--width', '375', '--height', '667', '--bogus'])).toBeNull();
+    expect(parseFastBrowserCommand(['set-viewport', '--width', '375', '--height', '667', '--frame', 'sub'])).toBeNull();
+    expect(parseFastBrowserCommand(['mouse', 'move', '--x', '10'])).toBeNull();
+    expect(parseFastBrowserCommand(['mouse', 'move', '--x', 'abc', '--y', '20'])).toBeNull();
+    expect(parseFastBrowserCommand(['mouse', 'fly', '--x', '10', '--y', '20'])).toBeNull();
+    expect(parseFastBrowserCommand(['mouse', 'move', '10', '20'])).toBeNull();
+    expect(parseFastBrowserCommand(['mouse', 'move', '--x', '10', '--y', '20', '--bogus', '1'])).toBeNull();
+    expect(parseFastBrowserCommand(['mouse', 'move', '--x', '10', '--y', '20', '--tab', '1'])).toBeNull();
+  });
+
+  it('XBROWSER_FAST_PATH=off sends single commands and chains back to the full router', () => {
+    const previous = process.env.XBROWSER_FAST_PATH;
+    process.env.XBROWSER_FAST_PATH = 'off';
+    try {
+      expect(parseFastBrowserCommand(['title'])).toBeNull();
+      expect(parseFastBrowserCommand(['mouse', 'move', '--x', '10', '--y', '20'])).toBeNull();
+      expect(parseFastChain(['title && url'])).toBeNull();
+    } finally {
+      if (previous === undefined) delete process.env.XBROWSER_FAST_PATH;
+      else process.env.XBROWSER_FAST_PATH = previous;
+    }
   });
 
   it('returns null (falls back to full router) for unknown flags, --help, --yaml, --output, chains, and --', () => {
