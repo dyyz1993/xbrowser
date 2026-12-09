@@ -23,7 +23,7 @@ import { describePlugin, discoverPlugins, listInstalledPlugins, DISCOVERY_SOURCE
 import { analyzePlugin } from '../plugin/access-report.js';
 import { validatePluginDir } from '../plugin/validate.js';
 import { PluginInstaller } from '../plugin/installer.js';
-import { capOutput, formatCapNotice, resolveOutputCap } from '../cli/output-cap.js';
+import { capOutput, formatCapNotice, resolveOutputCap, textProjection } from '../cli/output-cap.js';
 import { getMcpDefaultChannel } from '../config.js';
 import { existsSync } from 'fs';
 import { resolve } from 'path';
@@ -124,12 +124,18 @@ export const TOOLS: McpTool[] = [
   {
     name: 'browser_snapshot',
     description:
-      'Accessibility-tree snapshot of interactive elements — the token-efficient way for an agent to see the page. ' +
-      'Returns refs usable with browser_act selectors.',
+      'Snapshot of the page\'s interactive elements — the token-efficient way for an agent to see the page. ' +
+      'Returns one line per element: @ref [role] "name". Take a ref from here and pass it to the click / type / ' +
+      'hover tools. format "targets" returns JSON with each element\'s CSS selector instead.',
     inputSchema: {
       type: 'object',
       properties: {
         interactiveOnly: { type: 'boolean', description: 'Only interactive elements (default true)' },
+        format: {
+          type: 'string',
+          enum: ['compact', 'targets'],
+          description: 'compact (default): one line per element. targets: JSON array with ref, selector, role, name, enabled, editable',
+        },
         session: { type: 'string', description: 'Session name (default: mcp)' },
         bridge: BRIDGE_PARAM_SCHEMA,
         full: { type: 'boolean', description: 'Return the uncapped output' },
@@ -511,6 +517,35 @@ export const TOOLS: McpTool[] = [
       },
     },
   },
+  {
+    name: 'browser_batch',
+    description:
+      'Run several browser steps in one call, in order. Use it whenever the next steps do not depend on reading ' +
+      'the page in between (fill, click, check, select, type, press, scroll, wait…): a round trip to the model ' +
+      'costs seconds, a batched step costs milliseconds. Stops at the first failed step. Every step reports ' +
+      'whether it succeeded; only the last step\'s result carries data.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        steps: {
+          type: 'array',
+          description: 'Steps to run in order, at most 50',
+          items: {
+            type: 'object',
+            properties: {
+              command: { type: 'string', description: 'An xbrowser command: goto, click, fill, type, press, check, uncheck, select, hover, scroll, wait, waitForTimeout, eval, text…' },
+              args: { type: 'object', description: 'Its parameters, named like the CLI flags (fill → selector, value; waitForTimeout → timeout in ms)' },
+            },
+            required: ['command'],
+          },
+        },
+        session: { type: 'string', description: 'Session name (default: mcp)' },
+        bridge: BRIDGE_PARAM_SCHEMA,
+        full: { type: 'boolean', description: 'Return the last step\'s result uncapped' },
+      },
+      required: ['steps'],
+    },
+  },
 ];
 
 // ── 工具实现（复用 executor，薄壳） ─────────────────────────
@@ -568,6 +603,95 @@ function cappedText(command: string, v: unknown, full?: boolean): { content: Arr
   return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
 }
 
+type ToolContent = { content: Array<{ type: string; text: string }> };
+
+/** 结果里的警告和错误提示（tips 是 Tip 对象；归档过的可能是字符串） */
+function warningLines(result: unknown): string[] {
+  const tips = (result as { tips?: unknown } | null)?.tips;
+  if (!Array.isArray(tips)) return [];
+  return tips.flatMap((tip): string[] => {
+    if (typeof tip === 'string') return [];
+    const { level, message } = tip as { level?: string; message?: unknown };
+    return (level === 'warn' || level === 'error') && typeof message === 'string' ? [message] : [];
+  });
+}
+
+/**
+ * browser_snapshot 的返回。默认给模型读的那一份：每个元素一行（`@e1 [link] "Home"`），和 CLI 文本输出
+ * 是同一段。以前整个命令结果原样返回，结构化的 targets（每个元素带选择器、nodeToken、docToken）和
+ * compact 文本各带一遍——实测一个 16 个控件的页面 7125 字符里 targets 占 5167，compact 只占 629。
+ * `format: "targets"` 留给要选择器的程序化调用方。
+ */
+function snapshotText(result: unknown, format: 'compact' | 'targets', full: boolean): ToolContent {
+  const record = result as { success?: boolean; data?: Record<string, unknown> } | null;
+  const data = record?.success ? record.data : undefined;
+  if (format === 'compact' && data && typeof data.compact === 'string' && data.verbose !== true) {
+    const capped = capOutput('snapshot', textProjection(data), { mode: 'text', full });
+    const parts = [
+      typeof capped.data === 'string' ? capped.data : JSON.stringify(capped.data),
+      ...warningLines(result),
+      capped.truncated ? formatCapNotice('snapshot', capped, resolveOutputCap().maxChars) : undefined,
+    ].filter((part): part is string => typeof part === 'string' && part.length > 0);
+    return { content: [{ type: 'text', text: parts.join('\n\n') }] };
+  }
+  if (format === 'targets' && data) {
+    const { observationId, url, title, total, targets } = data;
+    return cappedText('snapshot', { observationId, url, title, total, targets }, full);
+  }
+  return cappedText('snapshot', result, full);
+}
+
+const BATCH_LIMIT = 50;
+
+/**
+ * browser_batch：一次调用按顺序跑多步。模型每来一回要十几秒（实测 Codex 会话里「工具返回 → 下一次
+ * 模型调用」中位 11.7 秒），而一步在 daemon 里只要几十到几百毫秒——中间不用读页面的步骤连着做，
+ * 一个任务的时间差一个数量级。browser_fill_form 和带 submit 的 browser_type 是两个特例，这里是通用的。
+ * 第一步失败就停；每一步报成没成，只有最后一步带 data（前面的步骤要的只是「成了没有」）。
+ */
+async function runBatch(
+  rawSteps: unknown,
+  session: string,
+  extra: { bridge?: boolean } | undefined,
+  full: boolean,
+): Promise<ToolContent> {
+  if (!Array.isArray(rawSteps) || rawSteps.length === 0) {
+    return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: 'steps must be a non-empty array of { command, args }' }) }] };
+  }
+  if (rawSteps.length > BATCH_LIMIT) {
+    return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: `at most ${BATCH_LIMIT} steps in one batch` }) }] };
+  }
+  const report: Array<Record<string, unknown>> = [];
+  for (const [index, raw] of rawSteps.entries()) {
+    const step = (raw && typeof raw === 'object' ? raw : {}) as { command?: unknown; args?: unknown };
+    const command = typeof step.command === 'string' ? step.command.trim() : '';
+    if (!command) {
+      report.push({ step: index + 1, ok: false, error: 'command is required' });
+      break;
+    }
+    const args = step.args && typeof step.args === 'object' && !Array.isArray(step.args) ? step.args as Record<string, unknown> : {};
+    const label = `${command}${typeof args.selector === 'string' && args.selector ? ` ${args.selector}` : ''}`.slice(0, 80);
+    const result = await executeCommand(command, args, session, extra);
+    if (result.success === false) {
+      report.push({ step: label, ok: false, error: result.message ?? 'command failed' });
+      break;
+    }
+    if (index === rawSteps.length - 1) {
+      const capped = capOutput(command, result.data ?? null, { mode: 'json', full });
+      report.push({
+        step: label,
+        ok: true,
+        data: capped.data,
+        ...(capped.truncated ? { notice: formatCapNotice(command, capped, resolveOutputCap().maxChars) } : {}),
+      });
+    } else {
+      report.push({ step: label, ok: true });
+    }
+  }
+  const failed = report.some((entry) => entry.ok === false);
+  return { content: [{ type: 'text', text: JSON.stringify({ ok: !failed, ran: report.length, total: rawSteps.length, steps: report }) }] };
+}
+
 /** 工具实现入口（导出供测试直接调用；stdio 循环也走这里） */
 export async function runTool(name: string, args: Record<string, unknown>): Promise<{ content: Array<{ type: string; text: string }> }> {
   const session = (args.session as string) || DEFAULT_SESSION;
@@ -599,7 +723,10 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
     case 'browser_snapshot': {
       const params: Record<string, unknown> = { interactiveOnly: args.interactiveOnly !== false };
       const result = await executeCommand('snapshot', params, session, extra);
-      return cappedText('snapshot', result, full);
+      return snapshotText(result, args.format === 'targets' ? 'targets' : 'compact', full);
+    }
+    case 'browser_batch': {
+      return runBatch(args.steps, session, extra, full);
     }
     case 'browser_screenshot': {
       const params: Record<string, unknown> = {
