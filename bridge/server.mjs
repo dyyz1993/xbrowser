@@ -17,7 +17,7 @@
  *  - 客户端断连时立即 reject 该客户端的挂起请求（原来要干等 60s 超时）
  */
 import { WebSocketServer } from 'ws';
-import { appendFileSync, mkdirSync, statSync, writeFileSync, existsSync } from 'node:fs';
+import { appendFileSync, mkdirSync, statSync, writeFileSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { checkBridgeCommand, setGuardAuditSink } from './guard.mjs';
@@ -26,6 +26,24 @@ const PORT = parseInt(process.argv[2] || '9346', 10);
 const LOG_DIR = join(homedir(), '.xbrowser', 'logs');
 const LOG_FILE = join(LOG_DIR, 'chrome-bridge.log');
 const EXT_META_FILE = join(homedir(), '.xbrowser', 'chrome-bridge-ext.json');
+
+// ── 身份登记（#623）：外部清理工具据此识别现役桥，不再按进程名猜 ──
+// 同构约定见 .xcli/plugins/chrome-bridge/janitor-core.ts（janitor 命令读同一份 JSON）
+const IDENTITY_FILE = join(homedir(), '.xbrowser', 'chrome-bridge-server.json');
+function writeIdentity() {
+  try {
+    writeFileSync(IDENTITY_FILE, JSON.stringify({
+      pid: process.pid, port: PORT, httpPort: PORT + 1,
+      startedAt: new Date().toISOString(), cmdline: process.argv.join(' '),
+    }));
+  } catch {}
+}
+function clearIdentity() {
+  try {
+    const cur = JSON.parse(readFileSync(IDENTITY_FILE, 'utf8'));
+    if (cur && cur.pid === process.pid) unlinkSync(IDENTITY_FILE);
+  } catch { /* 文件不存在或已是别人的 */ }
+}
 
 // ── 文件日志（永不抛错——日志故障不能杀服务；>5MB 轮转一次） ──
 try {
@@ -527,4 +545,23 @@ async function handleSetFiles(res, args, clientId, client) {
   }
 }
 httpSrv.listen(PORT + 1);
+
+// ── 监听失败 = 干净退出：WS 起了 HTTP 没起来会留下半死实例（占着 9346 谁都起不来）──
+wss.on('error', (e) => { log('boot-fail', `WS ${String(e && e.message || e)}`); process.exit(1); });
+httpSrv.on('error', (e) => {
+  log('boot-fail', `HTTP ${String(e && e.message || e)}`);
+  try { wss.close(); } catch {}
+  process.exit(1);
+});
+let boundCount = 0;
+const markBound = () => {
+  if (++boundCount === 2) { writeIdentity(); log('identity', `pid=${process.pid} 写入 ${IDENTITY_FILE}`); }
+};
+wss.on('listening', markBound);
+httpSrv.on('listening', markBound);
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, () => { clearIdentity(); process.exit(0); });
+}
+process.on('exit', clearIdentity);
+
 log('boot', `WS on :${PORT}, HTTP status/exec on :${PORT + 1}, log=${LOG_FILE}`);
