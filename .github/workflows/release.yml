@@ -439,7 +439,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: [verify, test, publish-npm, publish-marketplace, release-summary]
-    if: needs.release-summary.outputs.all_green == 'true' && inputs.gate_only != true
+    # A skipped job skips every job after it in the dependency chain unless that job opts out.
+    # approval-gate is skipped whenever the production gate was approved on the deployment itself,
+    # and that skip travelled through release-summary to here: no GitHub Release was created for
+    # any release from v1.35.0 to v1.48.0 (reproduced with a probe workflow, 2026-12-09). With
+    # !cancelled() this job is evaluated instead of skipped, so the stages it needs are named.
+    if: ${{ !cancelled() && needs.release-summary.outputs.all_green == 'true' && needs.publish-npm.result == 'success' && needs.publish-marketplace.result == 'success' && inputs.gate_only != true }}
     permissions:
       contents: write
     steps:
