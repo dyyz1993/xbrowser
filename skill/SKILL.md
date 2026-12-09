@@ -409,7 +409,7 @@ See [references/command-reference.md](references/command-reference.md) for full 
 | contenteditable input | `page.fill()` | `page.keyboard.type({ delay: 30 })` |
 | Clicking elements | `locator().click()` | `evaluateHandle` + `mouse.click(x,y)` |
 | Closing browser | `browser.close()` | Handler auto-disconnects |
-| Selectors | `:has-text("xxx")` | class / id / data-testid |
+| Selectors | a selector guessed from the page source | a ref from the last snapshot (`@e5`); class / id / data-testid. The Playwright forms resolve too (`button:has-text("Sign in")`, `.item >> nth=1`, `role=button[name="Go"]`, `css=#id`), but text can load late, so they are not the first choice |
 | File upload (CDP mode) | `el.click()` / click file input | `page.mouse.click(trigger)` + `page.setInputFiles`；bridge 通道用 `setFiles`（`DOM.setFileInputFiles`） |
 | Synthetic events (CDP Firewall) | several clicks / other code around a click / `dispatchEvent(new InputEvent(...))` in `page.evaluate` | rejected with the alternative (`page.mouse.click(x, y)`, `smart-click` / `smart-type`). A **lone** `el.click()` / `el?.click()` / `dispatchEvent(new MouseEvent('click'))` — the whole code, nothing else — is auto-converted into a real mouse click and reported as an info tip (`trusted click on button#ok at (431, 218)`); `XBROWSER_TRUSTED_CLICK_CONVERSION=off` restores the block |
 | Framework page click/type 无反应 | 手搓 fiber 上溯 / `__reactProps$` / 合成事件 | `smart-click` / `smart-type`（先探测框架再走策略阶梯，每次降级带原因） |

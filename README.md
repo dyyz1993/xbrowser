@@ -280,7 +280,8 @@ xbrowser --cdp auto "goto https://example.com , title"
 | `hover <selector>` | 鼠标悬停 | `xbrowser hover "#menu"` |
 | `dblclick <selector>` | 双击元素 | `xbrowser dblclick "#item"` |
 
-**选择器语法**：支持 CSS 选择器（`#id`、`.class`、`div > p`）和文本选择器（`text=登录`）。
+**选择器语法**：支持 CSS 选择器（`#id`、`.class`、`div > p`）、文本选择器（`text=登录`），以及 Playwright 的一小截——
+`button:has-text("登录")`、`button:text-is("保存")`、`.item >> nth=2`、`css=#id`、`role=button[name="登录"]`。
 
 ### 鼠标控制
 

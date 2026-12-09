@@ -1676,7 +1676,9 @@ tab 在后台、窗口最小化或被完全遮挡时页面不可见（页面里 
 ### 选择器稳定性
 
 - ✅ 用 class / placeholder / id / data-testid
-- ❌ 避免 `:has-text("xxx")`（SPA 文本可能延迟加载）
+- Playwright 的一小截认（2026-12-10 起，`src/cdp-driver/selector-utils.ts`）：`A:has-text("…")`、`A:text-is("…")`、`A >> nth=N`、`css=A`、
+  不带名字的 `role=button`。来历：模型顺手就这么写，以前一律「找不到元素」（归档里 30 天 6 次、失败 6 次）。文本可能延迟加载，
+  所以它仍然不是首选——首选 class / id / data-testid 或快照给的 `@eN`。别的 Playwright 写法（`A >> B`、getBy*）不认。
 - ❌ 避免通用 `[class*="message"]`（会匹配到 UI 组件）
 
 ### 知识库检索
