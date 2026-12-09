@@ -65,6 +65,23 @@ describe('XBMouseImpl button state', () => {
     expect(move).toHaveBeenCalledWith(100, 100, { stealth: false });
   });
 
+  // fast：留反检测垫片、不要人的节奏——鼠标和 off 一样走直线，只发一个 mouseMoved
+  it('with XBROWSER_STEALTH=fast the click is plain too', async () => {
+    vi.stubEnv('XBROWSER_STEALTH', 'fast');
+    const { mouse, sends } = harness();
+    const move = vi.spyOn(mouse, 'move');
+    await mouse.click(100, 100);
+    expect(move).toHaveBeenCalledWith(100, 100, { stealth: false });
+    expect(sends.filter(([m, p]) => m === 'Input.dispatchMouseEvent' && p.type === 'mouseMoved')).toHaveLength(1);
+  });
+
+  it('with the switch unset the click follows a trajectory of many moves', async () => {
+    vi.stubEnv('XBROWSER_STEALTH', '');
+    const { mouse, sends } = harness();
+    await mouse.click(100, 100);
+    expect(sends.filter(([m, p]) => m === 'Input.dispatchMouseEvent' && p.type === 'mouseMoved').length).toBeGreaterThan(5);
+  });
+
   it('keeps the masks of two different buttons apart', async () => {
     const { mouse, sends } = harness();
     await mouse.click(100, 100, { button: 'right' });

@@ -7,7 +7,7 @@
 import type { XBMouse } from './types.js';
 import type { CDPConnection } from './connection.js';
 import { bezierTrajectory, landingOffset, rand as sRand, DEFAULT_STEALTH_CONFIG as CFG } from './stealth.js';
-import { pref } from '../utils/prefs.js';
+import { humanizedInput } from '../utils/prefs.js';
 
 /** Web 标准按钮位掩码（e.buttons）：left=1, right=2, middle=4 */
 function buttonBit(button: 'left' | 'right' | 'middle'): number {
@@ -39,7 +39,7 @@ export class XBMouseImpl implements XBMouse {
 
   async click(x: number, y: number, opts: { button?: 'left' | 'right' | 'middle'; clickCount?: number; delay?: number; stealth?: boolean; elementWidth?: number; elementHeight?: number } = {}): Promise<void> {
     const button = opts.button ?? 'left';
-    const stealth = opts.stealth ?? pref('XBROWSER_STEALTH') !== 'off';
+    const stealth = opts.stealth ?? humanizedInput();
     let tx = x, ty = y;
     if (stealth && opts.elementWidth !== undefined && opts.elementHeight !== undefined) {
       const off = landingOffset(opts.elementWidth, opts.elementHeight);
@@ -135,7 +135,7 @@ export class XBMouseImpl implements XBMouse {
     // stealth 模式下每个 move 点带帧级延迟（d47）：浏览器按帧（60fps≈16.7ms）
     // 向页面派发 pointermove——间隔低于帧长的连发会被帧对齐丢弃（实测 180
     // 步派发仅 ~26 个存活），且"超帧率 move 流"本身是指纹。帧级间隔 16-28ms。
-    const stealth = opts.stealth ?? pref('XBROWSER_STEALTH') !== 'off';
+    const stealth = opts.stealth ?? humanizedInput();
     const steps = Math.max(1, opts.steps ?? 1);
     const fromX = this._x;
     const fromY = this._y;
@@ -168,7 +168,7 @@ export class XBMouseImpl implements XBMouse {
    * Input.dispatchDragEvent needed.
    */
   async drag(x: number, y: number, opts: { steps?: number } = {}): Promise<void> {
-    const stealth = pref('XBROWSER_STEALTH') !== 'off';
+    const stealth = humanizedInput();
     await this.down({ button: 'left' });
     // 按住移动：HTML5 拖拽启动需要移动超过阈值（约 4-8px）且逐帧移动
     const steps = opts.steps ?? Math.max(10, Math.min(24, Math.round(Math.hypot(x - this._x, y - this._y) / 20)));

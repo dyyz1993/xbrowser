@@ -3,7 +3,7 @@ import { ok, normalizeTips, tip, type Tip } from '@dyyz1993/xcli-core';
 import type { BrowserCommandContext } from '../context.js';
 import { registerCommand } from './command-registry.js';
 import { inertialWheelSteps, rand as sRand, sleep } from '../cdp-driver/stealth.js';
-import { pref } from '../utils/prefs.js';
+import { humanizedInput } from '../utils/prefs.js';
 
 /** 滚动方向上的位置，以及这个方向上最多能滚到哪 */
 interface ScrollOffset {
@@ -63,7 +63,7 @@ export const scrollCommand = registerCommand({
         const [dxx, dyy] = args as [number, number];
         el.scrollBy(dxx, dyy);
       }, [vertical ? 0 : distance * s, vertical ? distance * s : 0] as [number, number]);
-    } else if (pref('XBROWSER_STEALTH') !== 'off') {
+    } else if (humanizedInput()) {
       // 惯性序列（d51）：人类滚动 = 峰值起步指数衰减的一串 wheel 事件
       // （每帧一个）。旧实现单事件携带整个 distance —— 一步到位暴露。
       // 序列的拆分在 inertialWheelSteps 里：加起来正好是 distance，

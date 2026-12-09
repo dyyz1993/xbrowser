@@ -21,23 +21,24 @@ import type { ParsedRoleSelector } from './selector-utils.js';
 import { waitForActionable, scrollIntoView } from './actionability.js';
 import { queryJS, queryAllJS, parseRoleSelector } from './selector-utils.js';
 import { probeEditor } from './editor-profile.js';
-import { pref } from '../utils/prefs.js';
+import { humanizedInput, pref } from '../utils/prefs.js';
 
 /**
- * `XBROWSER_STEALTH=off` 关掉拟人化。mouse / keyboard 只在调用方没传 `stealth` 时才看这个环境变量，
- * 所以这里要跟着它传。文档承诺 `XBROWSER_STEALTH=off xbrowser click "#btn"` 是普通点击
- * （docs/stealth.md），以前这里写死了 `stealth: true`，开关够不到 click / fill（#583）。
+ * 输入的节奏跟 `XBROWSER_STEALTH` 走（`off` / `fast` 不要，其余要；可以是环境变量，也可以是配置里的
+ * `stealth.mode`）。mouse / keyboard 只在调用方没传 `stealth` 时才看这个开关，所以这里要跟着它传。
+ * 文档承诺 `XBROWSER_STEALTH=off xbrowser click "#btn"` 是普通点击（docs/stealth.md），
+ * 以前这里写死了 `stealth: true`，开关够不到 click / fill（#583）。
  */
-const humanized = (): boolean => pref('XBROWSER_STEALTH') !== 'off';
+const humanized = humanizedInput;
 
 /**
  * 显式要求对普通 `<input>`/`<textarea>` 也启用逐字拟人节奏（如强风控站检测击键节奏 CV / 退格率）。
- * 默认模式下只有富文本家族 / contenteditable 保留逐字拟人节奏，
+ * 默认模式（不设，或设成 `on`）下只有富文本家族 / contenteditable 保留逐字拟人节奏，
  * 普通输入框的短/中文本走真实 CDP 键盘流（isTrusted: true）不额外睡 25–1200ms/字（#583）。
+ * `on` 就是默认——配置里写 `on` 得到的必须和不写一样，不能比默认还慢。
  */
 const explicitHumanTyping = (): boolean =>
-  pref('XBROWSER_STEALTH') === 'on'
-  || pref('XBROWSER_STEALTH') === 'human'
+  pref('XBROWSER_STEALTH') === 'human'
   || pref('XBROWSER_STEALTH') === 'strict';
 
 export class XBLocatorImpl implements XBLocator {
@@ -156,7 +157,7 @@ export class XBLocatorImpl implements XBLocator {
     // #583：普通 <input>/<textarea>（!profile.controlled）在默认模式下不再为短/中文本每字睡
     // 25–1200ms 或改写系统剪贴板：直接走真实 CDP keyboard.type({ stealth: false })（仍是
     // isTrusted: true 完整键盘事件流，通过字符级 beforeinput 校验），把 15 字符从 8–9 秒压到 ~0.4 秒；
-    // ≥200 字符大段正文仍走剪贴板粘贴快通道；富文本家族 / contenteditable 或显式 XBROWSER_STEALTH=on|human|strict
+    // ≥200 字符大段正文仍走剪贴板粘贴快通道；富文本家族 / contenteditable 或显式 XBROWSER_STEALTH=human|strict
     // 继续保留逐字拟人节奏（与 ≥40 字符粘贴阈值）。
     const pasteThreshold = explicitHumanTyping() ? 40 : 200;
     const canFastPath =

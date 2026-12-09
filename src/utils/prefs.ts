@@ -1,4 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 
 /**
  * 命令执行期间才读的环境变量开关。
@@ -42,9 +45,44 @@ function prefsFrom(values: unknown): Map<ForwardedPref, string> {
   return map;
 }
 
-/** `process.env[name]`，这条命令带了值就用带的 */
+/**
+ * 配置文件里给命令级开关的默认值（`xbrowser config set` 写的那份）。目前只有一个：
+ * `stealth.mode` → `XBROWSER_STEALTH`。优先级：这条命令带来的值 > 环境变量 > 配置。
+ * 配置是给「整个机器 / 这个 agent 都不要拟人」准备的——以前只有环境变量，想关就得每条命令带前缀。
+ */
+const CONFIG_KEYS: Partial<Record<ForwardedPref, string>> = { XBROWSER_STEALTH: 'stealth.mode' };
+
+/** `~/.xbrowser/config.json` 里这一项的值；文件没有、坏了、没写这一项，都算没设 */
+function configDefault(name: ForwardedPref): string | undefined {
+  const key = CONFIG_KEYS[name];
+  if (!key) return undefined;
+  try {
+    const file = join(homedir(), '.xbrowser', 'config.json');
+    // 只认常规文件（配错成目录就当没有）；每次都读：文件很小，换个值要立刻生效
+    if (!statSync(file).isFile()) return undefined;
+    let value: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    for (const part of key.split('.')) {
+      value = value && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined;
+    }
+    return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 这个开关现在的值：这条命令带了值就用带的，其次环境变量，最后配置 */
 export function pref(name: ForwardedPref): string | undefined {
-  return overrides.getStore()?.get(name) ?? process.env[name];
+  return overrides.getStore()?.get(name) ?? process.env[name] ?? configDefault(name);
+}
+
+/**
+ * 输入要不要带人的节奏：鼠标走的弧线、落点偏移、击键间隔、滚动节奏。
+ * `XBROWSER_STEALTH=off` 和 `fast` 都不要。`fast` 只是快——反检测垫片（navigator 补丁、UA 清洗）照旧，
+ * 所以真站点上想省时间不必连垫片一起丢；`off` 是连垫片也不要，给内部页面和测试用。
+ */
+export function humanizedInput(): boolean {
+  const mode = pref('XBROWSER_STEALTH');
+  return mode !== 'off' && mode !== 'fast';
 }
 
 /**
@@ -56,11 +94,12 @@ export function runWithPrefs<T>(values: unknown, fn: () => T): T {
   return map.size === 0 ? fn() : overrides.run(map, fn);
 }
 
-/** What a CLI sends along with a command: the switches it has set, nothing else. */
+/** What a CLI sends along with a command: the switches it has set (env, else config), nothing else. */
 export function forwardedEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const out: Record<string, string> = {};
   for (const name of FORWARDED_PREFS) {
-    if (env[name] !== undefined) out[name] = env[name] as string;
+    const value = env[name] ?? configDefault(name);
+    if (value !== undefined) out[name] = value;
   }
   return out;
 }

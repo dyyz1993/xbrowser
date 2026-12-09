@@ -142,13 +142,14 @@ function runFastConfig(args: string[]): boolean {
       'preview.port', 'preview.quality', 'preview.fps',
       'cloud.manager', 'cloud.keyFile',
       'mcp.defaultChannel',
+      'stealth.mode',
     ]);
     const isKnownNamespace =
-      key.startsWith('browser.') || key.startsWith('captcha.') || key.startsWith('preview.') || key.startsWith('cloud.') || key.startsWith('mcp.');
+      key.startsWith('browser.') || key.startsWith('captcha.') || key.startsWith('preview.') || key.startsWith('cloud.') || key.startsWith('mcp.') || key.startsWith('stealth.');
     if (!knownKeys.has(key) && !isKnownNamespace) {
       console.error(
         `Unknown config key: "${key}".\n` +
-        'Known namespaces: browser.*, captcha.*, preview.*, cloud.*, mcp.*\n' +
+        'Known namespaces: browser.*, captcha.*, preview.*, cloud.*, mcp.*, stealth.*\n' +
         'Run "xbrowser config list" to see current keys.',
       );
       process.exitCode = 1;
@@ -156,6 +157,11 @@ function runFastConfig(args: string[]): boolean {
     }
     if (key === 'mcp.defaultChannel' && value !== 'managed' && value !== 'bridge') {
       console.error(`Invalid value for mcp.defaultChannel: "${value}". Expected "managed" or "bridge".`);
+      process.exitCode = 1;
+      return true;
+    }
+    if (key === 'stealth.mode' && value !== 'on' && value !== 'fast' && value !== 'off') {
+      console.error(`Invalid value for stealth.mode: "${value}". Expected "on", "fast" or "off".`);
       process.exitCode = 1;
       return true;
     }

@@ -10,7 +10,7 @@ import {
   trustedClickSkippedNote,
   type LoneClick,
 } from '../cdp-interceptor/trusted-click.js';
-import { pref } from '../utils/prefs.js';
+import { humanizedInput } from '../utils/prefs.js';
 
 /** Page.getFrameTree 节点（递归） */
 export interface FrameNode {
@@ -180,7 +180,7 @@ export class RuntimeEvaluationService {
 
     // ③ the real click, exactly like XBLocatorImpl.click — and plain when XBROWSER_STEALTH=off, like it (#583)
     await mouse.click(prepared.x, prepared.y, {
-      stealth: pref('XBROWSER_STEALTH') !== 'off',
+      stealth: humanizedInput(),
       elementWidth: prepared.width,
       elementHeight: prepared.height,
       button: 'left',
