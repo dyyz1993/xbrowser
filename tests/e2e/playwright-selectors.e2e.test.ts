@@ -75,7 +75,7 @@ async function state(): Promise<{ log: string[]; inputs: string[] }> {
 
 async function fresh(): Promise<void> {
   const r = await runCli(['goto', pageUrl]);
-  expect(r.code, r.out + r.err).toBe(0);
+  expect(r.code, `goto failed:\n${r.out}\n${r.err}`).toBe(0);
 }
 
 beforeAll(async () => {

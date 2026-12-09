@@ -128,8 +128,9 @@ beforeAll(async () => {
   await new Promise<void>((resolve) => server!.listen(0, '0.0.0.0', resolve));
   pageUrl = `http://${testHost()}:${(server!.address() as { port: number }).port}/`;
   tmp = mkdtempSync(join(tmpdir(), 'xb-code-e2e-'));
-  // 第一条命令把 daemon 和页面拉热
-  expect((await runCli([...sess, 'goto', pageUrl])).code).toBe(0);
+  // 第一条命令把 daemon 和页面拉热；失败时把 CLI 的输出带进断言，CI 日志里才看得到原因
+  const warm = await runCli([...sess, 'goto', pageUrl]);
+  expect(warm.code, `warming up with goto failed:\n${warm.out}\n${warm.err}`).toBe(0);
 });
 
 afterAll(async () => {

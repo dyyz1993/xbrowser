@@ -44,6 +44,7 @@ const ENV_KEYS = [
   'XBROWSER_CHROMIUM_PATH',
   'XBROWSER_RUN_REAL_E2E',
   'XBROWSER_TEST_CHROME_CDP',
+  'XBROWSER_LAUNCH_TIMEOUT',
 ] as const;
 /** A path that exists (this file) and one that does not */
 const EXISTS = fileURLToPath(import.meta.url);
@@ -325,4 +326,14 @@ it('sessionLaunchOptions: attach to the container, otherwise pass the options th
   expect(sessionLaunchOptions({ headless: true })).toEqual({ headless: true });   // the product reads XBROWSER_CLOUD itself
   process.env.XBROWSER_TEST_CHROME_CDP = '192.168.0.29:9222';
   expect(sessionLaunchOptions({ headless: true })).toEqual({ cdpEndpoint: 'http://192.168.0.29:9222' });
+});
+
+it('the gates give a launched browser 60 s, unless the run says otherwise', () => {
+  // The product default is 30 s; a loaded self-hosted runner did not keep it (#633 twice, #640 once)
+  expect(canRunRealBrowser()).toBe(false);
+  expect(process.env.XBROWSER_LAUNCH_TIMEOUT).toBe('60000');
+  spies.findChrome.mockReturnValue(FOUND);
+  process.env.XBROWSER_LAUNCH_TIMEOUT = '45000';
+  expect(canRunLocalOrContainer()).toBe(true);
+  expect(process.env.XBROWSER_LAUNCH_TIMEOUT).toBe('45000');
 });
