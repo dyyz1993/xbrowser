@@ -19,19 +19,31 @@ export async function flushStdio(
   for (const stream of streams) {
     await new Promise<void>((resolve) => {
       let done = false;
-      const finish = () => {
+      const onWritten = (): void => {
         if (done) return;
         done = true;
         clearTimeout(timer);
-        stream.off('error', finish);
+        stream.off('error', onError);
         resolve();
       };
-      const timer = setTimeout(finish, timeoutMs);
-      stream.once('error', finish);
+      const onError = (): void => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        // 下游把管道关了（`xbrowser --help | head -3`）：这次写入的回调带着错被调，流的 'error' 事件排在回调
+        // 后面才发。监听器等这一轮事件循环的末尾再摘——在回调里就摘，那个事件没人接，进程会带着一段堆栈退出。
+        setImmediate(() => stream.off('error', onError));
+        resolve();
+      };
+      const timer = setTimeout(onWritten, timeoutMs);
+      stream.once('error', onError);
       try {
-        stream.write('', finish);
+        stream.write('', (error?: Error | null) => {
+          if (error) onError();
+          else onWritten();
+        });
       } catch {
-        finish();
+        onError();
       }
     });
   }

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { PassThrough, Writable } from 'node:stream';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import * as ts from 'typescript';
 import { flushStdio } from '../../src/cli/flush-stdio.js';
@@ -71,6 +71,22 @@ describe('flushStdio', () => {
     const flushed = flushStdio([stream]);
     stream.emit('error', new Error('EPIPE'));
     await flushed;
+    // 监听器留到这一轮事件循环的末尾才摘（原因见下一条）
+    await new Promise<void>((r) => setImmediate(r));
+    expect(stream.listenerCount('error')).toBe(0);
+  });
+
+  // 2026-12-10 实测：`xbrowser --help | head -3` 在输出后面带着一段 EPIPE 堆栈退出。下游把管道关了以后，
+  // 空写入的回调是带着错被调的，流的 'error' 事件排在回调后面才发；旧实现在回调里就把监听器摘了，那个事件没人接。
+  it('写入带着错结束、随后才发 error 事件：那个事件有人接', async () => {
+    // 只让写入带着错结束：Node 自己的顺序就是先调写入回调，再发这一个流的 'error' 事件
+    const stream = new Writable({
+      write(_chunk, _enc, callback) {
+        callback(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+      },
+    });
+    await flushStdio([stream]);
+    await new Promise<void>((r) => setImmediate(r));
     expect(stream.listenerCount('error')).toBe(0);
   });
 
@@ -139,4 +155,19 @@ describe('flushStdio in a real child process (stdout is a pipe)', () => {
     expect(r.status).toBe(3);
     expect(r.stdout.length).toBe(SIZE);
   });
+
+  // 相当于 `xbrowser … | head -3`：下游读到第一块就把管道关了。刷不出去就算了，但退出码还是命令自己的，
+  // stderr 上不能冒出一段 EPIPE 堆栈（2026-12-10 实测旧实现会：回调里先摘了 error 监听器，随后的事件没人接）
+  it('下游提前关掉管道：不崩，退出码不变', async () => {
+    const script = `const flushStdio = ${source};\nprocess.stdout.write('x'.repeat(${SIZE}));\nprocess.exitCode = 5;\nawait flushStdio();\nprocess.exit(process.exitCode);`;
+    for (let round = 0; round < 3; round++) {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+      const stderr: Buffer[] = [];
+      child.stderr?.on('data', (c: Buffer) => stderr.push(c));
+      child.stdout?.once('data', () => child.stdout?.destroy());
+      const code = await new Promise<number | null>((resolve) => child.on('close', resolve));
+      expect(code, `round ${round}:\n${Buffer.concat(stderr).toString().slice(0, 600)}`).toBe(5);
+      expect(Buffer.concat(stderr).toString()).not.toContain('EPIPE');
+    }
+  }, 30_000);
 });
