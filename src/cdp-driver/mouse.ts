@@ -64,7 +64,8 @@ export class XBMouseImpl implements XBMouse {
       }
       await sleep(sRand(...CFG.aimPause));
     } else {
-      await this.move(tx, ty);
+      // 把 stealth 传下去：move 不带这个参数时会自己读环境变量，关掉拟人后这里仍睡 16–28ms 的帧间隔
+      await this.move(tx, ty, { stealth });
     }
     // 浏览器按「按下/抬起」的 clickCount 序列合成事件：两段 1 → 2 才得到
     // click、click、dblclick。所以多击就是若干段按压，段号依次递增——以前

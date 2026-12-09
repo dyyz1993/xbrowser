@@ -454,16 +454,26 @@ describe('hidden sessions tell their pages they are focused', () => {
     expect(sent.some((s) => s.method === 'Emulation.setFocusEmulationEnabled')).toBe(false);
   });
 
-  it('contexts of a hidden browser ask their pages for focus emulation', async () => {
-    const emulateFocusOfNewContext = async (launchOpts: { hidden?: boolean }) => {
-      const { conn } = fakeConnection();
-      const browser = new XBBrowserImpl(conn, undefined, undefined, undefined, launchOpts);
-      const context = await browser.newContext();
-      return (context as unknown as XBContextImpl).emulateFocus;
-    };
+  it('contexts of a browser xbrowser launched ask their pages for focus emulation', async () => {
+    const emulateFocusOfNewContext = async (browser: XBBrowserImpl): Promise<boolean | undefined> =>
+      (await browser.newContext() as unknown as XBContextImpl).emulateFocus;
 
-    expect(await emulateFocusOfNewContext({ hidden: true })).toBe(true);
-    expect(await emulateFocusOfNewContext({})).toBeUndefined();
+    // headless or hidden: yes. A page that falls to the background (a _blank click opened a tab)
+    // otherwise waits 5 s per mouse move until something brings it back to the front.
+    expect(await emulateFocusOfNewContext(new XBBrowserImpl(fakeConnection().conn, undefined, undefined, undefined, {}))).toBe(true);
+    expect(await emulateFocusOfNewContext(new XBBrowserImpl(fakeConnection().conn, undefined, undefined, undefined, { hidden: true }))).toBe(true);
+    // attached to someone else's browser: its tabs are not ours to change
+    expect(await emulateFocusOfNewContext(new XBBrowserImpl(fakeConnection().conn, undefined, undefined, 'http://localhost:9222', {}))).toBeUndefined();
+    expect(await emulateFocusOfNewContext(new XBBrowserImpl(fakeConnection().conn, undefined, undefined, undefined, {}, undefined, {} as never))).toBeUndefined();
+
+    // escape hatch
+    const previous = process.env.XBROWSER_EMULATE_FOCUS;
+    process.env.XBROWSER_EMULATE_FOCUS = '0';
+    try {
+      expect(await emulateFocusOfNewContext(new XBBrowserImpl(fakeConnection().conn, undefined, undefined, undefined, {}))).toBeUndefined();
+    } finally {
+      if (previous === undefined) delete process.env.XBROWSER_EMULATE_FOCUS; else process.env.XBROWSER_EMULATE_FOCUS = previous;
+    }
   });
 });
 

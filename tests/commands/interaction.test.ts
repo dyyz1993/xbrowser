@@ -99,11 +99,8 @@ describe('Interaction Commands', () => {
   });
 
   describe('--frame OOPIF routing (click/fill handlers)', () => {
-    function createFrameCtx(): { ctx: BrowserCommandContext; page: Page } {
-      const page = createMockPage();
-      (page as unknown as Record<string, unknown>).clickInFrame = vi.fn().mockResolvedValue({ x: 54, y: 247 });
-      (page as unknown as Record<string, unknown>).fillInFrame = vi.fn().mockResolvedValue({ value: '403357' });
-      const ctx = {
+    function createCtx(page: Page): BrowserCommandContext {
+      return {
         page,
         browser: {},
         browserContext: {},
@@ -118,8 +115,38 @@ describe('Interaction Commands', () => {
         site: {} as never,
         cliName: 'xbrowser',
       } as unknown as BrowserCommandContext;
-      return { ctx, page };
     }
+
+    function createFrameCtx(): { ctx: BrowserCommandContext; page: Page } {
+      const page = createMockPage();
+      (page as unknown as Record<string, unknown>).clickInFrame = vi.fn().mockResolvedValue({ x: 54, y: 247 });
+      (page as unknown as Record<string, unknown>).fillInFrame = vi.fn().mockResolvedValue({ value: '403357' });
+      return { ctx: createCtx(page), page };
+    }
+
+    // 以前：先 page.fill(sel, '') 清一遍，再 evaluate 扫全页猜是不是 React，然后第二次 page.fill
+    it('fill replaces the value with a single page.fill call — no pre-clear and no page-wide scan', async () => {
+      const page = createMockPage();
+      const { fillCommand } = await import('../../src/commands/interaction.js');
+      const result = await fillCommand.handler({ selector: '#input', value: 'hello' }, createCtx(page));
+
+      expect(page.fill).toHaveBeenCalledTimes(1);
+      expect(page.fill).toHaveBeenCalledWith('#input', 'hello', { force: true, timeout: 10000 });
+      expect(page.evaluate).not.toHaveBeenCalled();
+      expect(page.click).not.toHaveBeenCalled();
+      expect(page.type).not.toHaveBeenCalled();
+      expect(result).toEqual({ success: true, data: { selector: '#input', value: 'hello', cleared: true }, tips: [] });
+    });
+
+    it('fill --clear false is reported as cleared: false and is still one call', async () => {
+      const page = createMockPage();
+      const { fillCommand } = await import('../../src/commands/interaction.js');
+      const result = await fillCommand.handler({ selector: '#input', value: 'hello', clear: false }, createCtx(page));
+
+      expect(page.fill).toHaveBeenCalledTimes(1);
+      expect(page.fill).toHaveBeenCalledWith('#input', 'hello', { force: true, timeout: 10000 });
+      expect(result).toEqual({ success: true, data: { selector: '#input', value: 'hello', cleared: false }, tips: [] });
+    });
 
     it('click --frame resolves selector inside the OOPIF and returns frame-local coords', async () => {
       const { ctx, page } = createFrameCtx();

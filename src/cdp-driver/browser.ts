@@ -94,9 +94,31 @@ export class XBBrowserImpl implements XBBrowser {
     return this.childProcess?.pid;
   }
 
+  /** Started by this process and not the cloud browser. Attached to someone else's browser it is false. */
+  get selfLaunched(): boolean {
+    return !this.cdpEndpoint && !this.cloud;
+  }
+
   /** The underlying CDP connection (for advanced use) */
   get connection(): CDPConnection {
     return this.conn;
+  }
+
+  /**
+   * 这个浏览器的页面要不要把自己当作「在前台、有焦点」。本进程启动的浏览器默认要
+   * （`XBROWSER_EMULATE_FOCUS=0` 关掉），隐藏有头窗口尤其需要——它永远不是最前面的应用。
+   *
+   * 不开的代价实测过（Chrome 158，headless）：点开一个 target=_blank 链接后原页面成了后台
+   * 标签页，Chrome 不再给它出帧，按帧对齐的 Input.dispatchMouseEvent（mouseMoved）每个固定
+   * 等满 5 秒才回——一次拟人点击的轨迹 10 秒、hover 5 秒、fill 20 秒，直到有人把它切回前台。
+   * 同一页面上的 Runtime.evaluate 照常秒回，所以看起来像「点击卡住了、读页面却好好的」。
+   * 开了以后同一个页面 mouseMoved 回到 1–20 ms，rAF 照常出帧。
+   *
+   * 附加到用户浏览器（--cdp、CDP tunnel）和极云浏览器不动：那是别人的标签页。
+   */
+  private get emulateFocusByDefault(): true | undefined {
+    if (process.env.XBROWSER_EMULATE_FOCUS === '0') return undefined;
+    return this.selfLaunched ? true : undefined;
   }
 
   async close(): Promise<void> {
@@ -158,7 +180,7 @@ export class XBBrowserImpl implements XBBrowser {
     if (this.launchOpts?.stealthConfig && !opts.stealthConfig) {
       opts = { ...opts, stealthConfig: this.launchOpts.stealthConfig };
     }
-    if (this.launchOpts?.hidden && opts.emulateFocus === undefined) {
+    if (opts.emulateFocus === undefined && this.emulateFocusByDefault !== undefined) {
       opts = { ...opts, emulateFocus: true };
     }
     if (this.launchOpts?.pageReady && opts.pageReady === undefined) {
@@ -413,7 +435,7 @@ export class XBBrowserImpl implements XBBrowser {
       let entry = this._contexts.get(ctxId);
       if (!entry) {
         const context = new XBContextImpl(this.conn, ctxId, this, {
-          ...(this.launchOpts?.hidden ? { emulateFocus: true } : {}),
+          ...(this.emulateFocusByDefault !== undefined ? { emulateFocus: true } : {}),
           ...(this.launchOpts?.pageReady ? { pageReady: this.launchOpts.pageReady } : {}),
         });
         entry = { contextId: ctxId, context };

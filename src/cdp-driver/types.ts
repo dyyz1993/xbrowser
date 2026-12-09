@@ -15,6 +15,8 @@ export interface XBBrowser {
   readonly appBundle?: string;
   /** PID of the browser process when xbrowser owns it (launched, not attached) */
   readonly processId?: number;
+  /** Started by this process, not the cloud browser: its tabs are xbrowser's to manage */
+  readonly selfLaunched: boolean;
   /** 极云浏览器 session this browser is (see cloud/types.ts); absent for local and attached browsers */
   readonly cloud?: import('../cloud/types.js').CloudSessionInfo;
   /** Resolved browser-level CDP WebSocket URL (carries Chrome's per-process /devtools/browser/<id> instance UUID) */
@@ -78,6 +80,12 @@ export interface XBContext {
 
   on(event: string, handler: Function): void;
   off(event: string, handler: Function): void;
+
+  /**
+   * A tab this process just opened (target=_blank, window.open) is still being registered;
+   * the 'page' event for it follows. Optional: contexts that cannot tell leave it out.
+   */
+  isRegisteringPage?(): boolean;
 }
 
 export interface XBCookie {

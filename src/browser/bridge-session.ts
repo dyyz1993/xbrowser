@@ -920,6 +920,8 @@ class BridgeFrame implements XBFrame {
 
 class BridgeBrowserStub implements XBBrowser {
   disconnected = false;
+  /** 用户的浏览器：不是本进程启动的，它的标签页不由 xbrowser 挪到前台 */
+  readonly selfLaunched = false;
   private readonly ctx: BridgeContextStub;
   constructor(ctx: BridgeContextStub) { this.ctx = ctx; }
   async close(): Promise<void> { /* 会话生命周期由 BridgePage.close 管理 */ }

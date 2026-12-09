@@ -170,6 +170,14 @@ xbrowser click "#button" --button right
 xbrowser click "#button" --clickCount 2
 ```
 
+**Opens a new tab:** when the click opens one (a `target="_blank"` link, `window.open`), the result says so and the current page stays where it is:
+
+```json
+{ "selector": "a.report", "newTab": { "url": "https://example.com/report", "title": "Report", "index": 1 } }
+```
+
+`index` is the tab's position in `tab list`; `xbrowser tab switch --index 1` moves to it. A click that opens nothing returns without waiting.
+
 ### fill
 
 Fill an input field (clears first).

@@ -278,6 +278,8 @@ xbrowser chrome-bridge exec --cmd setFiles --args '{"tabId":123,"selector":"inpu
 | `XBROWSER_CDP` | Default CDP endpoint (overridden by `--cdp`) | `export XBROWSER_CDP=http://localhost:9221` |
 | `XBROWSER_MCP_CHANNEL` | Default channel for `xbrowser mcp` tools (`managed` or `bridge`; overridden by per-call `bridge: true/false` and wins over `mcp.defaultChannel`) | `export XBROWSER_MCP_CHANNEL=bridge` |
 | `XBROWSER_TRUSTED_CLICK_CONVERSION` | `off` stops turning a lone `el.click()` in `page.evaluate` / `eval` into a real mouse click (the guard then simply rejects it again). Default on | `export XBROWSER_TRUSTED_CLICK_CONVERSION=off` |
+| `XBROWSER_NEW_TAB_WAIT` | How long `click` waits, in ms, for a tab it opened to register and get its address (default 1000). A click that opens nothing does not wait. `0` reports only what has already arrived. Read by the daemon: a running daemon keeps the value it started with | `XBROWSER_NEW_TAB_WAIT=0 xbrowser click "#go"` |
+| `XBROWSER_EMULATE_FOCUS` | `0` stops pages of a self-launched browser from treating themselves as focused and in front. Default on: a page that fell to the background (a `_blank` click opened a new tab) otherwise waits 5 s per mouse move | `export XBROWSER_EMULATE_FOCUS=0` |
 
 ### Command Chains
 
