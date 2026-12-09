@@ -164,6 +164,30 @@ describe('config builtin', () => {
     expect(getConfigValue('cloud.manager')).toBe('http://192.0.2.10:3011');
   });
 
+  it('config set accepts stealth.mode on / fast / off and refuses other values', async () => {
+    const { configBuiltin } = await import('../../src/builtins/config.js');
+    const { getConfigValue } = await import('../../src/config.js');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => { throw new Error('exit'); }) as never);
+    try {
+      for (const value of ['fast', 'off']) {
+        await configBuiltin.execute(['set', 'stealth.mode', value], {}, { cwd: process.cwd() });
+        expect(getConfigValue('stealth.mode')).toBe(value);
+      }
+      await expect(
+        configBuiltin.execute(['set', 'stealth.mode', 'turbo'], {}, { cwd: process.cwd() })
+      ).rejects.toThrow('exit');
+      expect(error).toHaveBeenCalledWith('Invalid value for stealth.mode: "turbo". Expected "on", "fast" or "off".');
+      // 没被写进去
+      expect(getConfigValue('stealth.mode')).toBe('off');
+    } finally {
+      log.mockRestore();
+      error.mockRestore();
+      exit.mockRestore();
+    }
+  });
+
   it('config get shows (not set) for missing key', async () => {
     const { configBuiltin } = await import('../../src/builtins/config.js');
     const logs: string[] = [];

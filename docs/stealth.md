@@ -87,21 +87,43 @@ xbrowser click "#submit-btn"
 
 ## 配置
 
-### 关闭隐身模式（性能优先）
+拟人化不是必走的流程：默认开着，有三档；可以写在配置里一直用，也可以只给一条命令加前缀。
+
+| 档位 | 反检测垫片（navigator 补丁、UA 清洗） | 人的节奏（鼠标弧线、落点偏移、击键间隔、滚动节奏） | 给谁用 |
+|------|------|------|------|
+| `on`（默认） | 有 | 有 | 有行为检测的站点 |
+| `fast` | 有 | 没有 | 真站点上想省时间：一步 click 约 0.5 秒变约 0.02 秒，UA 照旧不是 HeadlessChrome |
+| `off` | 没有 | 没有 | 内部页面、测试、采数据 |
 
 ```bash
-# 环境变量方式
-XBROWSER_STEALTH=off xbrowser click "#btn"
+# 写进配置，之后每条命令都用这一档
+xbrowser config set stealth.mode fast
+xbrowser config get stealth.mode
 
-# 或在命令链中
-XBROWSER_STEALTH=off xbrowser "goto https://example.com && click #btn"
+# 只给一条命令（daemon 已经在跑也生效）；前缀盖过配置
+XBROWSER_STEALTH=off xbrowser click "#btn"
+XBROWSER_STEALTH=on xbrowser click "#like-btn"     # 配置是 fast 时，这一条照旧拟人
 ```
 
-关闭后：不注入 init script、点击为直线轨迹、输入为固定间隔。**仅推荐在无反检测的内部页面使用。**
+垫片挂在一个页面第一次导航的时候（init script 和 UA 覆盖都属于那个页面）：已有页面上改成 `off` 不会把已经注入的垫片撤掉，
+输入会立刻变成普通的；要连垫片一起去掉，开一个新会话。
 
-前缀只作用于跟在它后面的那一条命令（命令链算一条），daemon 已经在跑的时候也一样；下一条不带前缀的命令回到默认。
-`XBROWSER_NEW_TAB_WAIT`、`XBROWSER_FILL_VERIFY_MS`、`XBROWSER_FILL_TYPE`、`XBROWSER_CHAIN_PACE`、`XBROWSER_HUMANIZE_CDP`、
-`XBROWSER_SCREENSHOT_QUALITY`、`XBROWSER_RECOVERY`、`XBROWSER_RECOVERY_TIMEOUT` 是同样的规矩：CLI 把它们随命令发给 daemon
+优先级：这条命令带来的值 > 环境变量 > 配置；配置里写 `on` 和不写是一样的。还有两档更严的，只能用环境变量给：
+`XBROWSER_STEALTH=human`（或 `strict`）让普通输入框也逐字拟人（粘贴阈值降到 40 字符），给检测击键节奏的站点用。
+
+实测开销（基准机，4 线程，负载 4–9，暖 daemon，5 次中位）：
+
+| 命令 | `on` | `fast` | `off` |
+|------|------|------|------|
+| click | 490 毫秒 | 17 毫秒 | 13 毫秒 |
+| fill 15 字符（普通输入框） | 562 毫秒 | 60 毫秒 | 59 毫秒 |
+| select | 506 毫秒 | 34 毫秒 | 24 毫秒 |
+| scroll 560 | 599 毫秒 | 44 毫秒 | 47 毫秒 |
+| type 12 字符（逐字敲，默认带节奏） | 4.8 秒 | 74 毫秒 | 60 毫秒 |
+
+别的命令级开关是同样的规矩——前缀只作用于跟在它后面的那一条命令（命令链算一条），daemon 已经在跑的时候也一样；
+下一条不带前缀的命令回到默认。它们没有配置项：`XBROWSER_NEW_TAB_WAIT`、`XBROWSER_FILL_VERIFY_MS`、`XBROWSER_FILL_TYPE`、
+`XBROWSER_CHAIN_PACE`、`XBROWSER_HUMANIZE_CDP`、`XBROWSER_SCREENSHOT_QUALITY`、`XBROWSER_RECOVERY`、`XBROWSER_RECOVERY_TIMEOUT`
 （名单在 `src/utils/prefs.ts`）。别的 `XBROWSER_*` 是进程级的——端口、极云浏览器的密钥、通道地址——只在 daemon 启动时读。
 
 ### 最佳实践
@@ -161,7 +183,7 @@ Chrome Browser (CDP WebSocket)
 | 跨会话检测 | IP 信誉 / 设备指纹历史 / 账号基线 | 需代理 IP 池 + 账号轮换 |
 | 服务端 ML | 机器学习行为模型（非规则引擎） | 需多样化操作模式 |
 | CAPTCHA | 遇到验证码需人工接管 | `--waitCaptcha` 标志 |
-| 性能开销 | 隐身模式 ~45s/次 vs 普通模式 ~0.6s | `XBROWSER_STEALTH=off` 可关闭 |
+| 性能开销 | 隐身模式 ~45s/次 vs 普通模式 ~0.6s | `xbrowser config set stealth.mode fast`（留垫片、去掉人的节奏）或 `off` |
 
 
 ---

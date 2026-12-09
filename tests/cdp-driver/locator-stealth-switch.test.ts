@@ -114,8 +114,18 @@ describe('XBROWSER_STEALTH and ordinary-input fast fill (#583)', () => {
     expect(page.waitForTimeout).toHaveBeenCalled();
   });
 
-  it('explicit XBROWSER_STEALTH=on restores humanized typing and >=40-char paste on ordinary inputs', async () => {
+  // `on` 就是默认：配置里写 on 不能比不写还慢（以前 on 会强迫普通输入框逐字拟人）
+  it('XBROWSER_STEALTH=on is the default: ordinary inputs still type plainly', async () => {
     process.env.XBROWSER_STEALTH = 'on';
+    const { page } = createPage('plain');
+    const locator = new XBLocatorImpl(page, '#name');
+    await locator.fill('hi');
+    expect(typedWith(page)).toEqual([{ stealth: false }]);
+    expect(clickStealth(page)).toBe(true);
+  });
+
+  it('explicit XBROWSER_STEALTH=human restores humanized typing and >=40-char paste on ordinary inputs', async () => {
+    process.env.XBROWSER_STEALTH = 'human';
     const { page } = createPage('plain');
     await new XBLocatorImpl(page, '#name').fill('hi');
     expect(typedWith(page)).toEqual([{ stealth: true }]);
@@ -146,5 +156,21 @@ describe('XBROWSER_STEALTH and ordinary-input fast fill (#583)', () => {
     await new XBLocatorImpl(page2, '#bio').fill(value);
     expect(pasteViaClipboard).not.toHaveBeenCalled();
     expect(typedWith(page2)).toEqual([{ stealth: false }]);
+  });
+
+  // fast 只是不带人的节奏：点击和击键都和 off 一样是普通的；长文本照旧可以走粘贴快通道（那一档本来就只认 off）
+  it('XBROWSER_STEALTH=fast clicks and types plainly, even on rich editors', async () => {
+    process.env.XBROWSER_STEALTH = 'fast';
+    const { page } = createPage('rich');
+    const locator = new XBLocatorImpl(page, '#name');
+
+    await locator.click();
+    expect(clickStealth(page)).toBe(false);
+
+    vi.mocked(page.mouse.click).mockClear();
+    await locator.fill('hi');
+    expect(clickStealth(page)).toBe(false);
+    expect(pasteViaClipboard).not.toHaveBeenCalled();
+    expect(typedWith(page)).toEqual([{ stealth: false }]);
   });
 });
