@@ -34,6 +34,15 @@ export function normalizeUrl(url: string): string {
   }
 }
 
+/**
+ * `goto` 的目标放宽到什么程度：带协议的原样用，像域名或是 localhost 的补上 https://
+ * （`goto example.com`）。命令行（快路径）和 `xbrowser code` 里的 `xb.goto` 共用这一条规则。
+ */
+export function normalizeGotoUrl(url: string): string {
+  if (/^(https?|wss?|file|about|data|chrome|blob):/i.test(url)) return url;
+  return /^[\w-]+(\.[\w-]+)+/.test(url) || url.startsWith('localhost') ? `https://${url}` : url;
+}
+
 export function shouldSkipUrl(url: string): boolean {
   try {
     const parsed = new URL(url);

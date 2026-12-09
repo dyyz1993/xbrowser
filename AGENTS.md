@@ -142,6 +142,41 @@ screenshot --full-page
 EOF
 ```
 
+### 4.1 循环和判断：`xbrowser code`
+
+命令链没有循环，也没有「看一眼页面再决定」的分支。下一步取决于页面上有什么时（滚到底为止、逐个点开、找到第一个就停），
+写成一段脚本，只占模型一次来回：近 30 天的归档里 22.8% 的任务把同一段操作连续重复了 3 次以上。
+
+```bash
+xbrowser code --session work <<'EOF'
+let seen = 0;
+for (let i = 0; i < 20; i++) {
+  await xb.scroll(800);
+  const n = await xb.eval('document.querySelectorAll("li").length');
+  if (n === seen) break;
+  seen = n;
+}
+return seen;
+EOF
+```
+
+- 脚本里每调一次 `xb` 就是一条命令，交给 daemon 执行，和命令行里敲同一条命令是同一条路（同一个会话、同一套规则、同一份归档）；
+  哪一步没成功就抛，脚本可以自己接住。**别的命令一律 `xb.cli('<命令行>')`**，写法和命令行里一样。
+- **stdout 只有返回值**；脚本里的 `console.log` 和一行概要走 stderr；`--json` 是信封。
+- 它只有这一条实现，没有慢路径可退，所以不看 `XBROWSER_FAST_PATH=off`；全局旗标写在 `code` 前后都行。
+- 薄 CLI 不加载它（`fast-path.ts` 按需 `import('./code.js')`）；脚本在独立进程 `dist/code-child.js` 里跑，
+  到了 `--timeout`（默认 5 分钟）或 `--max-steps`（默认 1000）整个进程杀掉。改 `code` 的结构（入口、子进程、桥接层的分工）先读 `src/cli/code.ts` 的头注释。
+- **不是沙箱**，也不假装是：脚本跑在调用方的机器上，权限等于它自己跑一个 `node`。
+- **MCP 里没有对应的 `browser_code`，这是有意的**（2026-12-10 评估）。在 MCP 服务端执行模型写的代码，等于让任何能对模型说话的人
+  （页面里一段提示注入就够了）在跑 MCP 的机器上执行代码；这一类工具出过事：Playwright MCP 的 `browser_run_code` 因为 RCE
+  改名成 `browser_run_code_unsafe`，microsoft/playwright-mcp#1495 的结论是 `node:vm` 不是安全边界。
+  要做得有 WASM 沙箱、命令白名单、步数与时长预算、带副作用的步骤逐个审批，外加一次安全评审。
+  **什么时候回头再做**，三个条件都满足：① `browser_batch` 和 MCP 会话的使用数据显示有一批循环型的 MCP 调用
+  （批量工具发版后至少攒 30 天）；② 有一个仍在维护的 WASM 沙箱依赖可以进（2026-12-10 看的是 `quickjs-emscripten`
+  0.32.0，最近一次发布在 2026-02）；③ 有人做完那次安全评审。在那之前 MCP 侧的多步一律 `browser_batch`。
+
+详细用法：[`docs/code.md`](docs/code.md)。
+
 ---
 
 ## 5. 录制与回放（快速产 YAML）

@@ -37,6 +37,16 @@ export default defineConfig([
     define: buildDefine,
   },
   {
+    // `xbrowser code` 的脚本进程：薄 CLI 用 `node dist/code-child.js <配置>` 起它（src/cli/code.ts 按
+    // `./code-child.js` 相对 dist/cli.js 找），脚本里的循环、判断都在这个进程里跑，到点能整个杀掉
+    entry: ['src/cli/code-child.ts'],
+    format: ['esm'],
+    dts: false,
+    clean: false,
+    external: ['undici'],
+    define: buildDefine,
+  },
+  {
     // chrome-bridge server.mjs 加载的交互适配层（smartClick/smartType/Profiler 的桥接入口）——
     // 与主通道同一份策略代码（src/interaction/ladder.ts），三通道同源
     entry: ['src/interaction/bridge-entry.ts'],

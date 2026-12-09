@@ -12,17 +12,19 @@
  * （未知旗标、链式命令、`--help`、`--yaml`、`--output`、daemon 未启动或版本不一致等），
  * 一律返回 `null` 退回完整 `router.ts`，保证语义 100% 一致。
  */
-import { request as httpRequest } from 'node:http';
 import { forwardedEnv } from '../utils/prefs.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { version as cliVersion, buildId as cliBuildId } from '../version.js';
+import { version as cliVersion } from '../version.js';
 import { wantsColor } from './color.js';
 import { markStartupPhase } from './startup-timing.js';
 import { launchTimeoutFromEnv } from '../utils/launch-timeout.js';
 import type { ChainExecutionResult } from '../executor.js';
 import { normalizeSelector } from '../utils/selector.js';
+import { CHAIN_INPUT_RE } from '../utils/chain-syntax.js';
+import { normalizeGotoUrl } from '../utils/url.js';
+import { daemonPort, httpPostRpc, isWarmDaemonReady } from './daemon-rpc.js';
 
 interface TipLike {
   level?: string;
@@ -76,7 +78,7 @@ function writeConfigJson(config: Record<string, unknown>): void {
   writeFileSync(configPath(), JSON.stringify(config, null, 2), 'utf8');
 }
 
-function resolveMaxChars(): number {
+export function resolveMaxChars(): number {
   const raw = process.env.XBROWSER_OUTPUT_MAX_CHARS;
   const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
   if (Number.isFinite(parsed) && parsed > 0) return parsed;
@@ -188,84 +190,6 @@ function runFastConfig(args: string[]): boolean {
   return true;
 }
 
-function httpGetJson<T>(port: number, path: string, timeoutMs: number): Promise<T | null> {
-  return new Promise((resolve) => {
-    const req = httpRequest({ hostname: '127.0.0.1', port, path, method: 'GET' }, (res) => {
-      if ((res.statusCode ?? 500) >= 400) {
-        res.resume();
-        resolve(null);
-        return;
-      }
-      const chunks: Buffer[] = [];
-      res.on('data', (c: Buffer) => chunks.push(c));
-      res.on('end', () => {
-        try {
-          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as T);
-        } catch {
-          resolve(null);
-        }
-      });
-    });
-    req.setTimeout(timeoutMs, () => {
-      req.destroy();
-      resolve(null);
-    });
-    req.on('error', () => resolve(null));
-    req.end();
-  });
-}
-
-function httpPostRpc<T>(port: number, body: string, timeoutMs: number): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
-  return new Promise((resolve) => {
-    const req = httpRequest(
-      {
-        hostname: '127.0.0.1',
-        port,
-        path: '/rpc',
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on('data', (c: Buffer) => chunks.push(c));
-        res.on('end', () => {
-          const text = Buffer.concat(chunks).toString('utf8');
-          const status = res.statusCode ?? 200;
-          try {
-            const parsed = JSON.parse(text) as T & { error?: string };
-            if (status >= 400) {
-              resolve({ ok: false, error: `Daemon error: ${parsed?.error || `HTTP ${status}`}` });
-              return;
-            }
-            if (parsed && typeof parsed.error === 'string' && Object.keys(parsed).length === 1) {
-              resolve({ ok: false, error: `Daemon error: ${parsed.error}` });
-              return;
-            }
-            resolve({ ok: true, data: parsed });
-          } catch {
-            resolve({ ok: false, error: `Daemon error: HTTP ${status}` });
-          }
-        });
-      },
-    );
-    req.setTimeout(timeoutMs, () => {
-      req.destroy();
-      resolve({ ok: false, error: `RPC exec timeout after ${timeoutMs}ms` });
-    });
-    req.on('error', (err) => resolve({ ok: false, error: err.message }));
-    req.end(body);
-  });
-}
-
-function isWarmDaemonReady(port: number): Promise<boolean> {
-  return httpGetJson<{ status?: string; version?: string; buildId?: string }>(port, '/health', 300).then((health) => {
-    if (!health || health.status !== 'ok') return false;
-    if (health.version && health.version !== cliVersion) return false;
-    if (cliBuildId !== 'dev' && health.buildId && health.buildId !== cliBuildId) return false;
-    return true;
-  });
-}
-
 interface ParsedFastCommand {
   command: string;
   params: Record<string, unknown>;
@@ -300,25 +224,29 @@ function toNumber(raw: string | undefined): number | undefined {
 const GLOBAL_VALUE_FLAGS = new Set(['--session', '--cdp', '--frame', '--tab', '--target', '--timeout']);
 const GLOBAL_BOOL_FLAGS = new Set(['--json', '-j', '--full', '--bridge', '--cloud', '--headed']);
 
+/** 全局旗标解析的结果：会话、路由、输出模式，以及留给具体命令的其余 token */
+export interface GlobalFlags {
+  sessionName: string;
+  cdpEndpoint?: string;
+  mode: 'text' | 'json';
+  full: boolean;
+  bridge: boolean;
+  cloud: boolean;
+  headed: boolean;
+  globalFrame?: string;
+  tabIndex?: number;
+  target?: string;
+  globalTimeout?: number;
+  rest: string[];
+  /** rest 里第一个词在 argv 里的位置；一个都没有时是 -1 */
+  restStart: number;
+}
+
 /**
- * 解析快路径能 100% 无歧义处理的内置单命令。
- * 遇到任何未知旗标、链式操作符、`--yaml`、非 screenshot 的 `--output`、`--help`、`--` 时直接返回 `null` 退回完整 router。
+ * 全局旗标（会话、路由、输出模式、`--frame` / `--tab` / `--target` / `--timeout`）：环境变量给初值，命令行上的覆盖它。
+ * 任何命令都走这一份，`code` 也拿它解析自己那几个。全局旗标后面缺了值返回 null。
  */
-export function parseFastBrowserCommand(argv: string[]): ParsedFastCommand | null {
-  if (argv.length === 0) return null;
-  if (process.env.XBROWSER_DAEMON_WORKER) return null;
-  // 总开关：出问题时用它退回完整路由（单命令和命令链都退）
-  if (process.env.XBROWSER_FAST_PATH === 'off') return null;
-
-  for (const token of argv) {
-    if (CHAIN_OPERATORS.has(token)) return null;
-    if (token === '--' || token === '--help' || token === '-h' || token === '--yaml' || token.startsWith('--yaml=')) {
-      return null;
-    }
-  }
-  // 单参数里含空格可能是引号包住的链字符串（如 `xbrowser "goto x && title"`）
-  if (argv.length === 1 && /\s/.test(argv[0])) return null;
-
+export function parseGlobalFlags(argv: string[]): GlobalFlags | null {
   let sessionName = process.env.XBROWSER_SESSION || 'default';
   let cdpEndpoint = process.env.XBROWSER_CDP || undefined;
   let mode: 'text' | 'json' = 'text';
@@ -332,6 +260,7 @@ export function parseFastBrowserCommand(argv: string[]): ParsedFastCommand | nul
   let globalTimeout: number | undefined;
 
   const rest: string[] = [];
+  let restStart = -1;
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     const eq = token.startsWith('--') ? token.indexOf('=') : -1;
@@ -366,8 +295,56 @@ export function parseFastBrowserCommand(argv: string[]): ParsedFastCommand | nul
       continue;
     }
 
+    if (restStart === -1) restStart = i;
     rest.push(token);
   }
+
+  return { sessionName, cdpEndpoint, mode, full, bridge, cloud, headed, globalFrame, tabIndex, target, globalTimeout, rest, restStart };
+}
+
+/**
+ * 这次调用是不是 `xbrowser code …`：是的话返回去掉 `code` 这个词之后的参数。
+ * `code` 可以写在全局旗标后面（`xbrowser --session work code …`），所以看的是第一个不是旗标的词；
+ * `--session code` 里的 code 是会话名，不算。
+ */
+export function codeArgv(argv: string[]): string[] | null {
+  const flags = parseGlobalFlags(argv);
+  if (!flags || flags.rest[0] !== 'code') return null;
+  return [...argv.slice(0, flags.restStart), ...argv.slice(flags.restStart + 1)];
+}
+
+/** cdp 和 bridge 优先；`--cloud`、`--headed` 只在没有它们时才起作用 */
+export function effectiveRouting(
+  flags: Pick<GlobalFlags, 'cdpEndpoint' | 'bridge' | 'cloud' | 'headed'>,
+): { cdpEndpoint?: string; bridge: boolean; cloud: boolean; headed: boolean } {
+  const cloud = !flags.cdpEndpoint && !flags.bridge && flags.cloud;
+  const headed = !flags.cdpEndpoint && !flags.bridge && !cloud && flags.headed;
+  return { cdpEndpoint: flags.cdpEndpoint, bridge: flags.bridge, cloud, headed };
+}
+
+/**
+ * 解析快路径能 100% 无歧义处理的内置单命令。
+ * 遇到任何未知旗标、链式操作符、`--yaml`、非 screenshot 的 `--output`、`--help`、`--` 时直接返回 `null` 退回完整 router。
+ */
+export function parseFastBrowserCommand(argv: string[]): ParsedFastCommand | null {
+  if (argv.length === 0) return null;
+  if (process.env.XBROWSER_DAEMON_WORKER) return null;
+  // 总开关：出问题时用它退回完整路由（单命令和命令链都退）
+  if (process.env.XBROWSER_FAST_PATH === 'off') return null;
+
+  for (const token of argv) {
+    if (CHAIN_OPERATORS.has(token)) return null;
+    if (token === '--' || token === '--help' || token === '-h' || token === '--yaml' || token.startsWith('--yaml=')) {
+      return null;
+    }
+  }
+  // 单参数里含空格可能是引号包住的链字符串（如 `xbrowser "goto x && title"`）
+  if (argv.length === 1 && /\s/.test(argv[0])) return null;
+
+  const flags = parseGlobalFlags(argv);
+  if (!flags) return null;
+  const { sessionName, mode, full, globalFrame, tabIndex, target, globalTimeout } = flags;
+  const rest = flags.rest;
 
   if (rest.length === 0) return null;
   const rawCmd = rest[0];
@@ -405,9 +382,7 @@ export function parseFastBrowserCommand(argv: string[]): ParsedFastCommand | nul
         }
       }
       if (!url) return null;
-      params.url = /^(https?|wss?|file|about|data|chrome|blob):/i.test(url)
-        ? url
-        : (/^[\w-]+(\.[\w-]+)+/.test(url) || url.startsWith('localhost') ? `https://${url}` : url);
+      params.url = normalizeGotoUrl(url);
       if (waitUntil) params.waitUntil = waitUntil;
       if (globalTimeout !== undefined) params.timeout = globalTimeout;
       break;
@@ -804,19 +779,13 @@ export function parseFastBrowserCommand(argv: string[]): ParsedFastCommand | nul
   if (tabIndex !== undefined) params._tabIndex = tabIndex;
   if (globalFrame && cmdName !== 'eval') params._frame = globalFrame;
 
-  const effectiveCloud = !cdpEndpoint && !bridge && cloud;
-  const effectiveHeaded = !cdpEndpoint && !bridge && !effectiveCloud && headed;
-
   return {
     command: cmdName,
     params,
     sessionName,
     mode,
     full,
-    cdpEndpoint,
-    bridge,
-    headed: effectiveHeaded,
-    cloud: effectiveCloud,
+    ...effectiveRouting(flags),
     timeoutMs: globalTimeout,
   };
 }
@@ -845,7 +814,7 @@ function formatSimpleText(data: unknown, useColor: boolean): string | null {
   return lines.join('\n');
 }
 
-function tipInfo(t: string | TipLike): { level: string; message: string } {
+export function tipInfo(t: string | TipLike): { level: string; message: string } {
   if (typeof t === 'string') return { level: 'info', message: t };
   return { level: t.level ?? 'info', message: t.message ?? '' };
 }
@@ -858,9 +827,6 @@ function printTextModeWarnTips(tips: Array<string | TipLike> | undefined): void 
     console.error(`  ⚠️ ${message}`);
   }
 }
-
-/** `src/executor.ts` 里 isChainInput 的同构副本（那边在执行器里，薄入口导不进来）；tests 里有逐例对照 */
-const CHAIN_INPUT_RE = /\s&&\s|\|\|\s|\s;\s|;\s|\s,\s|\s\+\s|\s->\s/;
 
 export interface FastChain {
   chain: string;
@@ -957,8 +923,8 @@ function dataSize(data: unknown): number {
  */
 async function runFastChain(parsed: FastChain): Promise<string | null> {
   markStartupPhase('parse');
-  const daemonPort = parseInt(process.env.XBROWSER_DAEMON_PORT || '9224', 10);
-  const ready = await isWarmDaemonReady(daemonPort);
+  const port = daemonPort();
+  const ready = await isWarmDaemonReady(port);
   markStartupPhase('daemon-health');
   if (!ready) return null;
 
@@ -967,7 +933,7 @@ async function runFastChain(parsed: FastChain): Promise<string | null> {
   const env = forwardedEnv();
   if (Object.keys(env).length > 0) rpcParams.env = env;
   // 链的第一步可能带着浏览器冷启动，链本身也可能很长：和慢路径 forwardChain 用同一个下限
-  const reply = await httpPostRpc<ChainExecutionResult>(daemonPort, JSON.stringify({ method: 'chain', params: rpcParams }), Math.max(120_000, launchTimeoutFromEnv()));
+  const reply = await httpPostRpc<ChainExecutionResult>(port, JSON.stringify({ method: 'chain', params: rpcParams }), Math.max(120_000, launchTimeoutFromEnv()));
   markStartupPhase('daemon-rpc');
 
   // daemon 没答上：和慢路径 forwardChain 失败时同一个形状（一条没跑的链 + 停下的原因）
@@ -1009,6 +975,14 @@ export async function tryFastPath(argv: string[]): Promise<string | null> {
     return null;
   }
 
+  // `code`：一段脚本里写循环和判断，只占模型一次往返。它只有这一条实现（没有慢路径可退），
+  // 所以不看 XBROWSER_FAST_PATH=off；模块按需加载，不跑脚本的命令不为它付导入的钱
+  const codeArgs = codeArgv(argv);
+  if (codeArgs) {
+    const { runFastCode } = await import('./code.js');
+    return runFastCode(codeArgs);
+  }
+
   // 带引号的命令链：整条转给暖着的 daemon
   const fastChain = parseFastChain(argv);
   if (fastChain) return runFastChain(fastChain);
@@ -1017,8 +991,8 @@ export async function tryFastPath(argv: string[]): Promise<string | null> {
   if (!parsed) return null;
   markStartupPhase('parse');
 
-  const daemonPort = parseInt(process.env.XBROWSER_DAEMON_PORT || '9224', 10);
-  const ready = await isWarmDaemonReady(daemonPort);
+  const port = daemonPort();
+  const ready = await isWarmDaemonReady(port);
   markStartupPhase('daemon-health');
   if (!ready) return null;
 
@@ -1038,7 +1012,7 @@ export async function tryFastPath(argv: string[]): Promise<string | null> {
 
   const rpcTimeout = Math.max(parsed.timeoutMs ?? 120_000, 120_000);
   const reply = await httpPostRpc<DaemonExecResult>(
-    daemonPort,
+    port,
     JSON.stringify({ method: 'exec', params: rpcParams }),
     rpcTimeout,
   );

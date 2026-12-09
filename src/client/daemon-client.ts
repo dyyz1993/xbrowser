@@ -114,7 +114,11 @@ async function countDaemonSessions(): Promise<number | null> {
   }
 }
 
-async function ensureDaemonRunning(): Promise<void> {
+/**
+ * daemon 没在跑、版本或构建号对不上时，按完整路由的规矩把它拉起来或换掉（有活跃会话时不乱重启）。
+ * 导出给薄 CLI 的 `code` 用：它只在这一个地方需要完整路由的那套判断，为它加载 router 不值当。
+ */
+export async function ensureDaemonRunning(): Promise<void> {
   if (_ensurePromise) {
     try { await _ensurePromise; } catch { /* will retry */ }
     _ensurePromise = null;
