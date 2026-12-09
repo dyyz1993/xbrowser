@@ -150,7 +150,6 @@ export const fillCommand = registerCommand({
     selector: z.string(),
     value: z.string(),
     cleared: z.boolean(),
-    reactMode: z.boolean().optional(),
     frame: z.string().optional(),
   }),
   handler: async (p, ctx: BrowserCommandContext) => {
@@ -161,40 +160,14 @@ export const fillCommand = registerCommand({
       return ok({ selector: p.selector, value, cleared: true, frame: frameTarget });
     }
 
-    const page = ctx.page;
+    // 一次 page.fill 就是完整的替换：locator.fill 自己聚焦、全选已有内容再写（写不上旧的），
+    // 并且按「这个元素」探测是不是富文本 / contenteditable（probeEditor），是的话走完整键盘流
+    // 和存活验证。以前这里先 page.fill(sel, '') 清一遍、再扫全页前 50 个节点猜是不是 React、
+    // React 站点再走第三套（click + fill('') + Ctrl+A + Backspace + type）——同一次 fill 里
+    // 聚焦点击做了两三次，默认配置实测 1143 ms 里约 600 ms 是重复的那一遍。
+    await ctx.page.fill(p.selector, p.value, { force: true, timeout: 10000 });
 
-    // Default: clear the field before filling (unless explicitly disabled with --clear false)
-    const shouldClear = p.clear !== false;
-    if (shouldClear) {
-      await page.fill(p.selector, '', { force: true, timeout: 10000 });
-    }
-
-    const isReact = await page.evaluate(() => {
-      if (document.querySelector('[data-reactroot]') || document.querySelector('[data-reactid]')) return true;
-      if (window.__REACT_DEVTOOLS_GLOBAL_HOOK__) return true;
-      const scripts = document.querySelectorAll('script[src]');
-      for (const s of scripts) {
-        const src = s.getAttribute('src') || '';
-        if (src.includes('react') || src.includes('react-dom')) return true;
-      }
-      const sample = Array.from(document.querySelectorAll('*')).slice(0, 50);
-      return sample.some(el => {
-        const keys = Object.keys(el);
-        return keys.some(k => k.startsWith('__reactFiber') || k.startsWith('__reactInternalInstance'));
-      });
-    }).catch(() => false);
-
-    if (isReact) {
-      await page.click(p.selector, { force: true, timeout: 10000 });
-      await page.fill(p.selector, '', { force: true, timeout: 10000 });
-      await page.keyboard.press('Control+a');
-      await page.keyboard.press('Backspace');
-      await page.type(p.selector, p.value, { delay: 10 });
-    } else {
-      await page.fill(p.selector, p.value, { force: true, timeout: 10000 });
-    }
-
-    return ok({ selector: p.selector, value: p.value, cleared: shouldClear, reactMode: !!isReact });
+    return ok({ selector: p.selector, value: p.value, cleared: p.clear !== false });
   },
 });
 

@@ -57,6 +57,14 @@ describe('XBMouseImpl button state', () => {
     expect(moves(sends).at(-1)).toBe(0);
   });
 
+  // 修复前：click 的非拟人分支调 move 时没带 stealth，move 自己读环境变量又睡一拍帧间隔
+  it('a plain click tells its move that stealth is off, so no frame-paced sleep is added', async () => {
+    const { mouse } = harness();
+    const move = vi.spyOn(mouse, 'move');
+    await mouse.click(100, 100);
+    expect(move).toHaveBeenCalledWith(100, 100, { stealth: false });
+  });
+
   it('keeps the masks of two different buttons apart', async () => {
     const { mouse, sends } = harness();
     await mouse.click(100, 100, { button: 'right' });

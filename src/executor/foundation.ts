@@ -9,10 +9,11 @@ import {
   fail,
   type Tip,
   checkGuard,
+  type Core,
 } from '@dyyz1993/xcli-core';
 import type { ManagedSession } from '../browser.js';
 import type { WSServer, CommandMessage } from '../websocket-server.js';
-import { getPluginLoader } from '../utils/plugin-singleton.js';
+import { XBrowserPluginLoader } from '../plugin/loader.js';
 import type { ExecutionResult } from './types.js';
 import { registerTmpStorageCleanup } from '../plugin/tmp-storage-cleanup.js';
 
@@ -58,12 +59,18 @@ export function recordArchive(
   }
 }
 
+/** 守卫规则只借 Core 定位设置目录，不加载任何插件——建一次一直用 */
+let guardCore: Core | undefined;
+
 export async function guardCheck(
   commandName: string
 ): Promise<{ blocked: boolean; message: string } | null> {
   try {
-    const loader = await getPluginLoader();
-    return checkGuard(loader.getCore(), commandName, process.env);
+    // 守卫规则读的是设置文件里的 agentGuard 和当前进程的环境变量，只借 Core 定位配置目录。
+    // 以前这里经 getPluginLoader() 拿 Core——顺带把全部插件扫一遍（jiti 现转译：带 122 个插件的
+    // 检出里约 2.5 秒 CPU），而内置命令一步插件都用不上；每条命令、Heredoc 里的每一行都要付这一笔。
+    guardCore ??= new XBrowserPluginLoader().getCore();
+    return checkGuard(guardCore, commandName, process.env);
   } catch {
     return null;
   }
