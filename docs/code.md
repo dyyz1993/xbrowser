@@ -57,6 +57,8 @@ EOF
 | `xb.screenshot([output \| { path, fullPage, base64 }])` | `screenshot` | `{ output, format, size }` |
 | `xb.setViewport(width, height \| { width, height, isMobile, hasTouch })` | `set-viewport` | `{ width, height }` |
 | `xb.fetch(url[, { method, headers, body \| json, timeout }])` | 在页面里发请求 | `{ ok, status, statusText, url, headers, body }` |
+| `xb.pages()` | `tab list` | `[{ index, url, title, active }]` |
+| `xb.page(index)` / `xb.newPage([url])` | — | 那个标签页的句柄（见下「多个标签页」） |
 | `xb.help([方法名])` | — | 把用法打到 stderr，自己不返回东西 |
 | `xb.cli('<命令行>')` | 任何命令 | 见下 |
 
@@ -66,6 +68,26 @@ EOF
 - `xb.wait` 等的是选择器；要等一段时间用 `xb.sleep(ms)`。
 - **`xb.fetch`** 在页面里发请求：带着页面的 cookie 和 Service Worker，相对地址按页面解析。要带登录态调站点接口时用它，比开页面点来点去快（弱风控站点优先走接口）。`json: { … }` 会替你序列化；正文超过 20 万字符截断并标 `truncated`。
 - 一份快照里的引用连着用：`xb.click('@e5')` 之后 `@e6` 还在，中间不用重新快照。
+
+## 多个标签页：一次调用里读几个站
+
+`xb.page(index)` 是会话里第 index 个标签页的句柄，`xb.newPage(url)` 开一个新标签页并返回它的句柄。句柄上有同样的简写方法、`fetch` 和 `close()`，都打在它自己那个标签页上；几个句柄放进 `Promise.all` 就是并行的。
+
+```js
+// 五个站各读各的：一次调用
+const pages = await Promise.all(urls.map((url) => xb.newPage(url)));
+try {
+  return await Promise.all(pages.map(async (p) => ({ url: await p.url(), title: await p.title() })));
+} finally {
+  for (const p of pages) await p.close();
+}
+```
+
+- 基准机实测：两个慢页面（各 1.2 秒）并行打开是 1.35 秒，一个接一个是 2.6 秒。
+- **每个页面用不同的地址。** 同一个地址的第二个请求会被浏览器排到第一个后面（HTTP 缓存按地址加锁），量不出并行。
+- 关掉一个标签页，它后面的标签页各往前挪一位，这一段脚本里拿到的其它句柄跟着挪；已经关掉的那个句柄再用会报错。
+- 句柄上没有 `xb.cli`（命令行链没法指定标签页）；下标越界会当场报错，不会落到当前页上。
+- 每条带标签页的命令都会把那个标签页带到前台并设为会话的当前页：脚本跑完后，会话的当前页是最后用过的那个；在 `--bridge` 会话里看得到标签页被切换。
 
 ## 哪一步没成功
 

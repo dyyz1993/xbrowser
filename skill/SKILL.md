@@ -34,7 +34,7 @@ description: >
 
 A round trip to the model costs seconds; a command costs milliseconds. **Per call, do what you can already plan, and read the page once, at the end.**
 
-1. **Several steps, one call.** Steps that do not depend on reading the page in between go in one call: a chain (`xbrowser "goto https://x.test && click '#go' && text"`) when they are fixed; a script (`xbrowser code <<'EOF' … EOF`, see [Script](#script-loops-and-conditions-in-one-call)) when there is a loop, a condition or data to collect.
+1. **Several steps, one call.** Steps that do not depend on reading the page in between go in one call: a chain (`xbrowser "goto https://x.test && click '#go' && text"`) when they are fixed; a script (`xbrowser code <<'EOF' … EOF`, see [Script](#script-loops-and-conditions-in-one-call)) when there is a loop, a condition or data to collect. The same site several times, or several sites: open a page per URL and `Promise.all` them.
 2. **Act, wait for the result, then look — in the same call.** After a click or a `goto`, wait for the thing you expect (`wait <selector>`, `waitFor --text …`), then read (`snapshot`, `text`, `eval`) in that same call: `xbrowser "click '#next' && wait '.results.loaded' && snapshot"`.
 3. **No fixed sleeps.** `waitForTimeout` is a guess: it costs a round trip and tells you nothing. `goto` already waits for the page to load, and `click` / `fill` / `wait` already wait for their element. Wait for a condition instead.
 4. **Do not scroll before a click or a fill**: they scroll the target into view themselves.
@@ -338,6 +338,7 @@ EOF
 - `xb.goto(url)`, `xb.click(selector)`, `xb.fill(selector, value)`, `xb.eval(script | fn, ...args)`, `xb.text(selector)`, `xb.snapshot()`, `xb.wait(selector, { timeout })`, `xb.sleep(ms)`, `xb.scroll(distance)`. `title` / `url` / `text` / `html` give a string, `eval` gives the page value.
 - `xb.snapshot()` gives the compact text the CLI prints, refs written `@eN`, ready for `xb.click('@e5')`; `xb.snapshot({ structured: true })` gives the data object.
 - `xb.fetch(url, { method, headers, json, timeout })` makes a request **from the page**: its cookies, relative URLs resolved against it. To call a site's API under the user's login, prefer it over clicking through the UI.
+- **Several tabs in one script**: `const p = await xb.newPage(url)` (or `xb.page(index)`) gives a page whose methods act on that tab; put pages in `Promise.all` to open and read several sites in one call. Use a different URL per page (the second request for the same URL waits for the first). `await p.close()` when done.
 - `xb.help('click')` prints the usage of one method to stderr; `xb.help()` prints them all.
 - **Anything else goes through `xb.cli('<command line>')`**, typed as on the command line (`tab switch --index 2`, plugin commands too).
 - stdout is the value the script returns (JSON unless it is a string); `console.log` in the script and a one-line summary go to stderr. `--json` prints the envelope.

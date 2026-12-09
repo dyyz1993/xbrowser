@@ -182,6 +182,11 @@ export const CODE_METHODS = `Methods. Strings and numbers fill the named slots i
   xb.cli('<command line>')
     Any other command, typed as on the command line. One command returns its data and throws when it fails;
     a chain (&& , ->) returns its steps as they are.
+  xb.pages()  xb.page(index)  xb.newPage([url])
+    Tabs of the session. A page has the methods above plus close(), and they act on that tab:
+      const a = await xb.newPage('https://a.test'), b = await xb.newPage('https://b.test');
+      return await Promise.all([a.title(), b.title()]);   // parallel tabs, one call
+    A page has no xb.cli(). Closing a tab moves the tabs after it down by one; existing pages follow.
   xb.help([method])     Print this list, or the lines for one method. It prints; do not wrap it in console.log.
 Playwright's names work too where they mean the same: reload, goBack, goForward, textContent, innerHTML,
 evaluate, waitForSelector, selectOption, setViewportSize.
@@ -214,7 +219,42 @@ export interface Xb {
   fetch(...args: unknown[]): Promise<unknown>;
   /** 把方法的用法打到 stderr：`xb.help()` 全部，`xb.help('click')` 只看这一个 */
   help(...args: unknown[]): undefined;
-  [method: string]: (...args: unknown[]) => unknown;
+  /** 会话里的标签页，和 `tab list` 一样 */
+  pages(): Promise<TabInfo[]>;
+  /** 第 index 个标签页的句柄：它的方法都打在那个标签页上 */
+  page(index: number): Promise<Page>;
+  /** 开一个新标签页（可以带地址），返回它的句柄。它会成为会话的当前页 */
+  newPage(url?: string): Promise<Page>;
+  // 索引签名只为了让类型检查放过 xb.title() 这样的调用；参数写成 never，带具体参数的方法才能同时满足它
+  [method: string]: (...args: never[]) => unknown;
+}
+
+export interface TabInfo {
+  index: number;
+  url: string;
+  title: string;
+  active: boolean;
+}
+
+/**
+ * 会话里一个标签页的句柄：上面有简写方法、`fetch`、`help` 和 `close`，都打在这个标签页上。
+ * 几个页面放进 `Promise.all` 就是并行——同一条脚本里开五个站各读各的，只占模型一次往返。
+ * 没有 `xb.cli`：命令行链没法指定标签页。
+ */
+export interface Page {
+  /** 现在是第几个标签页。前面的标签页被关掉时它会跟着减一 */
+  readonly index: number;
+  /** 关掉这个标签页；这个句柄之后不能再用 */
+  close(): Promise<void>;
+  fetch(...args: unknown[]): Promise<unknown>;
+  help(...args: unknown[]): undefined;
+  [method: string]: unknown;
+}
+
+/** 一个句柄在桥接层里的账：下标会随关掉的标签页变，关掉之后标死 */
+interface PageHandle {
+  index: number;
+  closed: boolean;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -376,8 +416,18 @@ interface DaemonReply {
  * `drain`：脚本跑完时还在路上的调用都等完，把其中第一个没成功的交回来——脚本忘了 await 的那种
  * （`xb.click('#a'); return await xb.title();`）不该变成一段没人接的拒绝，也不该悄悄丢掉。
  */
+/** 会话级的 `xb`；页面句柄是绑在某个标签页上的同一个东西（见下面的 bindPage） */
 export function createXbWithDrain(config: CodeConfig, budget: Budget): { xb: Xb; drain: () => Promise<unknown> } {
-  const inFlight = new Set<Promise<unknown>>();
+  return bindPage(config, budget, {}) as { xb: Xb; drain: () => Promise<unknown> };
+}
+
+function bindPage(
+  config: CodeConfig,
+  budget: Budget,
+  binding: { page?: PageHandle; inFlight?: Set<Promise<unknown>>; close?: () => Promise<void> },
+): { xb: Xb | Page; drain: () => Promise<unknown> } {
+  const inFlight = binding.inFlight ?? new Set<Promise<unknown>>();
+  const page = binding.page;
   const call = async (method: 'exec' | 'chain', params: Record<string, unknown>, waitMs = 0): Promise<DaemonReply> => {
     const limit = hitLimit(budget);
     if (limit) throw new CodeLimitError(limit);
@@ -437,6 +487,13 @@ export function createXbWithDrain(config: CodeConfig, budget: Budget): { xb: Xb;
 
   const step = async (command: string, args: unknown[], waitMs = 0): Promise<unknown> => {
     const cmdParams = commandParams(command, args);
+    if (page) {
+      if (page.closed) {
+        throw new TypeError('code: this page was closed earlier in this script. Call await xb.pages() for the tabs that exist now');
+      }
+      // 执行器按这个下标挑标签页。越界的下标它会悄悄落到当前页，所以句柄只在核实过的范围内产生（见 xb.page）
+      cmdParams._tabIndex = page.index;
+    }
     // 桥接层自己的开关（structured）在发出去之前摘掉，这里先读出来
     const structured = command === 'snapshot' && args.some((arg) => isPlainObject(arg) && arg.structured === true);
     const result = await tracked(call('exec', rpcParams({ command, params: cmdParams }), waitMs));
@@ -530,10 +587,104 @@ ${CODE_METHODS}`);
   };
 
   const known = [...METHODS.keys()].sort().join(', ');
+  if (page) {
+    const bound: Page = new Proxy({
+      get index(): number {
+        return page.index;
+      },
+      close: (): Promise<void> => {
+        if (!binding.close) throw new TypeError('code: this page cannot be closed here');
+        return handled(binding.close);
+      },
+      cli: (): never => {
+        throw new TypeError("code: a page has no xb.cli(): use the page's methods, or xb.cli('tab switch --index <n>') on the session");
+      },
+      fetch: (...args: unknown[]) => handled(() => fetchInPage(...args)),
+      help,
+    } as unknown as Page, {
+      get(target, name) {
+        if (typeof name !== 'string') return undefined;
+        const own = (target as Record<string, unknown>)[name];
+        if (own !== undefined) return own;
+        if (name.startsWith('_') || name === 'then' || name === 'catch' || name === 'finally' || name === 'toJSON') return undefined;
+        const command = METHODS.get(name);
+        if (!command) {
+          return (): never => {
+            throw new TypeError(`code: there is no xb.${name} on a page. Shorthands: ${known}`);
+          };
+        }
+        return (...args: unknown[]): Promise<unknown> => handled(() => step(command, args));
+      },
+    });
+    return { xb: bound, drain };
+  }
+
+  // —— 会话级：标签页的账。这一轮里谁知道有几个标签页、发出去过哪些句柄 ——
+  const handles = new Set<PageHandle>();
+  let tabTotal: number | undefined;
+  // 关标签页排成一队：两个页面并行 close 时，前一个关完后面的下标会挪，后一个必须用挪过之后的下标
+  let closing: Promise<unknown> = Promise.resolve();
+  const knowTabs = async (): Promise<number> => {
+    if (tabTotal === undefined) tabTotal = ((await step('tab', [{ subcommand: 'list' }])) as { total: number }).total;
+    return tabTotal;
+  };
+  const makePage = (index: number): Page => {
+    const handle: PageHandle = { index, closed: false };
+    handles.add(handle);
+    return bindPage(config, budget, {
+      page: handle,
+      inFlight,
+      close: () => {
+        const turn = closing.then(async () => {
+          const closed = (await step('tab', [{ subcommand: 'close', index: handle.index }])) as { closedIndex: number; total: number };
+          handle.closed = true;
+          // 关掉一个，它后面的标签页各往前挪一位：别的句柄跟着挪，免得打到别的页上去
+          for (const other of handles) {
+            if (!other.closed && other.index > closed.closedIndex) other.index -= 1;
+          }
+          tabTotal = closed.total;
+        });
+        closing = turn.catch(() => undefined);
+        return turn;
+      },
+    }).xb as Page;
+  };
+  const pages = async (): Promise<TabInfo[]> => {
+    const list = (await step('tab', [{ subcommand: 'list' }])) as { tabs: TabInfo[]; total: number };
+    tabTotal = list.total;
+    return Array.isArray(list.tabs) ? list.tabs : [];
+  };
+  const pageAt = async (index: number): Promise<Page> => {
+    if (!Number.isInteger(index) || index < 0) {
+      throw new TypeError(`code: xb.page takes the index of a tab, 0 or more. Call await xb.pages() for the list`);
+    }
+    const total = await knowTabs();
+    if (index >= total) {
+      throw new TypeError(`code: there is no tab ${index}: the session has ${total} (0 to ${total - 1}). Call await xb.pages() for the list`);
+    }
+    return makePage(index);
+  };
+  const newPage = async (...args: unknown[]): Promise<Page> => {
+    const url = args[0];
+    if (url !== undefined && (typeof url !== 'string' || !url.trim())) {
+      throw new TypeError('code: xb.newPage takes a URL, or nothing for a blank tab');
+    }
+    const opened = (await step('tab', [{ subcommand: 'new', ...(url === undefined ? {} : { url: normalizeGotoUrl(url) }) }])) as {
+      index: number; url: string; title: string; total: number; warning?: string;
+    };
+    tabTotal = opened.total;
+    // 地址打不开时命令本身是成功的，只带一句提醒：别让它被吞掉
+    if (opened.warning) console.error(`  ⚠️ ${opened.warning}`);
+    return makePage(opened.index);
+  };
+
   const xb: Xb = new Proxy({
     cli: (...args: unknown[]) => handled(() => cli(...args)),
     fetch: (...args: unknown[]) => handled(() => fetchInPage(...args)),
     help,
+    pages: (): Promise<TabInfo[]> => handled(pages),
+    page: (index: number): Promise<Page> => handled(() => pageAt(index)),
+    newPage: (...args: unknown[]): Promise<Page> => handled(() => newPage(...args)),
   } as Xb, {
     get(target, name) {
       if (typeof name !== 'string') return undefined;
@@ -554,7 +705,7 @@ ${CODE_METHODS}`);
 }
 
 export function createXb(config: CodeConfig, budget: Budget): Xb {
-  return createXbWithDrain(config, budget).xb;
+  return createXbWithDrain(config, budget).xb as Xb;
 }
 
 interface ScriptConsole {

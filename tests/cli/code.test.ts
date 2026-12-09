@@ -569,6 +569,121 @@ describe('the xb object', () => {
     expect(daemon.calls).toEqual([]);
   });
 
+  /** 有状态的假 tab 命令：list / new / close 照着参数改自己的账，和真的 tab 命令一样 */
+  function tabDaemon(): Promise<void> {
+    const tabs = [
+      { index: 0, url: 'https://example.com/', title: 'Example', active: true },
+      { index: 1, url: 'about:blank', title: 'Blank', active: false },
+    ];
+    return startFakeDaemon({
+      replyFor: (call) => {
+        if (call.params.command !== 'tab') return defaultReply(call);
+        const params = (call.params.params ?? {}) as Record<string, unknown>;
+        const sub = params.subcommand;
+        if (sub === 'list') return { success: true, data: { tabs, total: tabs.length, activeIndex: 0 }, tips: [], duration: 1 };
+        if (sub === 'new') {
+          const index = tabs.length;
+          const url = String(params.url ?? 'about:blank');
+          tabs.push({ index, url, title: `Tab ${index}`, active: true });
+          return { success: true, data: { index, url, title: `Tab ${index}`, total: tabs.length, ...(url.includes('bad') ? { warning: 'Navigation to "bad" failed: timeout' } : {}) }, tips: [], duration: 1 };
+        }
+        if (sub === 'close') {
+          const closedIndex = Number(params.index);
+          tabs.splice(closedIndex, 1);
+          tabs.forEach((tab, i) => { tab.index = i; });
+          return { success: true, data: { closedIndex, total: tabs.length, activeIndex: 0 }, tips: [], duration: 1 };
+        }
+        return notFound;
+      },
+    }).then((started) => {
+      daemon = started;
+    });
+  }
+
+  it('gives each tab a page whose methods act on that tab, in parallel if asked', async () => {
+    await tabDaemon();
+    const report = await runCodeScript(configFor(daemon.port), `
+      const list = await xb.pages();
+      const a = await xb.page(0);
+      const b = await xb.page(1);
+      const [ta, tb] = await Promise.all([a.title(), b.eval('1 + 1')]);
+      const c = await xb.newPage('new.test/page');
+      await c.fill('#q', 'x');
+      const api = await c.fetch('/api/items');
+      return { list, ta, tb, index: c.index, api };
+    `);
+    expect(report.value).toEqual({
+      list: [
+        { index: 0, url: 'https://example.com/', title: 'Example', active: true },
+        { index: 1, url: 'about:blank', title: 'Blank', active: false },
+      ],
+      ta: 'Example',
+      tb: 42,
+      index: 2,
+      api: 42,
+    });
+    // 页面上的命令带 _tabIndex；list 只查了一次，之后用的是这一轮记下的数
+    expect(execParams()).toEqual([
+      { command: 'tab', params: { subcommand: 'list' }, session: 'default' },
+      { command: 'title', params: { _tabIndex: 0 }, session: 'default' },
+      { command: 'eval', params: { 'script-b64': b64('1 + 1'), _tabIndex: 1 }, session: 'default' },
+      { command: 'tab', params: { subcommand: 'new', url: 'https://new.test/page' }, session: 'default' },
+      { command: 'fill', params: { selector: '#q', value: 'x', _tabIndex: 2 }, session: 'default' },
+      { command: 'eval', params: { 'script-b64': expect.stringMatching(/./), _tabIndex: 2 }, session: 'default' },
+    ]);
+    // 最后那个 eval 是 c.fetch 发的
+    const last = execParams().at(-1)?.params as Record<string, unknown>;
+    expect(Buffer.from(last['script-b64'] as string, 'base64url').toString('utf8')).toContain('await fetch("/api/items", {');
+  });
+
+  it('refuses a tab that is not there: an out-of-range index would otherwise land on the current tab', async () => {
+    await tabDaemon();
+    const bad = await runCodeScript(configFor(daemon.port), 'await xb.page(5);');
+    expect(bad.error?.message).toBe('code: there is no tab 5: the session has 2 (0 to 1). Call await xb.pages() for the list');
+    for (const call of ['xb.page(-1)', "xb.page('0')", "xb.newPage('')", 'xb.newPage(7)']) {
+      const r = await runCodeScript(configFor(daemon.port), `await ${call};`);
+      expect(r.error?.message, call).toMatch(/^code: (there is no tab|xb\.newPage takes|xb\.page takes)/);
+    }
+    expect(daemon!.calls.filter((c) => c.params.command === 'tab')).toHaveLength(1);
+  });
+
+  it('closing a tab moves the pages after it, and a closed page cannot be used', async () => {
+    await tabDaemon();
+    const report = await runCodeScript(configFor(daemon.port), `
+      const b = await xb.page(1);
+      const c = await xb.newPage('c.test');
+      await b.close();
+      const after = { index: c.index, list: (await xb.pages()).map((t) => t.index) };
+      let closedError = '';
+      try { await b.title(); } catch (err) { closedError = err.message; }
+      await c.title();
+      return { after, closedError };
+    `);
+    expect(report.value).toEqual({
+      after: { index: 1, list: [0, 1] },
+      closedError: 'code: this page was closed earlier in this script. Call await xb.pages() for the tabs that exist now',
+    });
+    // c 原来是第 2 个，关掉第 1 个之后它打的也是第 1 个
+    expect(execParams().at(-1)).toEqual({ command: 'title', params: { _tabIndex: 1 }, session: 'default' });
+    expect(execParams().filter((p) => p.command === 'tab').map((p) => p.params)).toEqual([
+      { subcommand: 'list' }, { subcommand: 'new', url: 'https://c.test' }, { subcommand: 'close', index: 1 }, { subcommand: 'list' },
+    ]);
+  });
+
+  it('a page has no xb.cli, and says so', async () => {
+    await tabDaemon();
+    const r = await runCodeScript(configFor(daemon.port), "const p = await xb.page(0); p.cli('title');");
+    expect(r.error?.message).toContain("a page has no xb.cli(): use the page's methods");
+    const missing = await runCodeScript(configFor(daemon.port), 'const p = await xb.page(0); await p.pages();');
+    expect(missing.error?.message).toContain('there is no xb.pages on a page');
+  });
+
+  it('passes on the warning when a new page could not load its address', async () => {
+    await tabDaemon();
+    const { err } = await capture(async () => runCodeScript(configFor(daemon.port), "const p = await xb.newPage('https://bad.test/'); return p.index;"));
+    expect(err).toEqual(['  ⚠️ Navigation to "bad" failed: timeout']);
+  });
+
   it('keeps the warnings the daemon gave along the way, each once', async () => {
     daemon = await startFakeDaemon();
     const report = await runCodeScript(configFor(daemon.port), 'await xb.click("#a"); await xb.click("#b"); await xb.title(); return 1;');
