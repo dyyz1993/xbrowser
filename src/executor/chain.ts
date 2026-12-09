@@ -26,6 +26,7 @@ import { errMsg } from '../utils/error.js';
 import { getPluginStorage, recordArchive, tipsToMessages } from './foundation.js';
 import type { ChainOptions } from './types.js';
 import type { ChainExecutionResult, ChainStepResult, HookOutput } from './types.js';
+import { pref } from '../utils/prefs.js';
 
 export async function executeChain(
   input: string,
@@ -124,7 +125,7 @@ export async function executeChain(
     for (const pipeline of pipelines) {
       const { type, pipeline: commands } = pipeline;
       for (const cmdStr of commands) {
-        if (process.env.XBROWSER_CHAIN_PACE === 'human' && results.length > 0) {
+        if (pref('XBROWSER_CHAIN_PACE') === 'human' && results.length > 0) {
           await new Promise((resolve) => setTimeout(resolve, 800 + Math.random() * 1700));
         }
         const parts = splitCommand(cmdStr);

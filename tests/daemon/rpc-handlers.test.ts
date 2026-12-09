@@ -94,6 +94,8 @@ vi.mock('../../src/utils/cdp.js', () => ({
 }));
 
 import { createRPCHandler } from '../../src/daemon/rpc-handlers.js';
+import { executeCommand } from '../../src/executor.js';
+import { pref } from '../../src/utils/prefs.js';
 import { networkStore } from '../../src/daemon/network-store.js';
 import { commandLogStore } from '../../src/daemon/network-store.js';
 import { feedbackStore } from '../../src/daemon/feedback-store.js';
@@ -127,6 +129,62 @@ describe('createRPCHandler', () => {
   describe('unknown method', () => {
     it('should throw for unknown method', async () => {
       await expect(handler('nonexistent:method', {})).rejects.toThrow('Unknown method');
+    });
+  });
+
+  // ── Switches sent with the command (rpc `env`) ──
+  describe('exec with env', () => {
+    /** 下一次 executeCommand 把它看到的 XBROWSER_STEALTH 原样放进结果 */
+    const echoSwitch = (): void => {
+      vi.mocked(executeCommand).mockImplementationOnce(async () => ({
+        success: true,
+        data: { stealth: pref('XBROWSER_STEALTH') ?? null },
+        tips: [],
+        duration: 0,
+      }));
+    };
+
+    it('the command sees the switches it brought, and only while it runs', async () => {
+      echoSwitch();
+      expect(await handler('exec', { command: 'title', params: {}, session: 'work', env: { XBROWSER_STEALTH: 'off' } }))
+        .toMatchObject({ success: true, data: { stealth: 'off' } });
+      expect(pref('XBROWSER_STEALTH')).toBe(process.env.XBROWSER_STEALTH);
+    });
+
+    it('a command that brought none sees the daemon environment', async () => {
+      echoSwitch();
+      expect(await handler('exec', { command: 'title', params: {}, session: 'work' }))
+        .toMatchObject({ success: true, data: { stealth: null } });
+    });
+
+    it('two commands in flight with different switches do not leak into each other', async () => {
+      let releaseA!: () => void;
+      let releaseB!: () => void;
+      const gateA = new Promise<void>((resolve) => { releaseA = resolve; });
+      const gateB = new Promise<void>((resolve) => { releaseB = resolve; });
+      let seenA: string | undefined;
+      let seenB: string | undefined;
+      const settle = async (gate: Promise<void>, seen: (value: string | undefined) => void): Promise<void> => {
+        await gate;
+        seen(pref('XBROWSER_STEALTH'));
+      };
+      vi.mocked(executeCommand).mockImplementationOnce(async () => {
+        await settle(gateA, (value) => { seenA = value; });
+        return { success: true, data: null, tips: [], duration: 0 };
+      });
+      vi.mocked(executeCommand).mockImplementationOnce(async () => {
+        await settle(gateB, (value) => { seenB = value; });
+        return { success: true, data: null, tips: [], duration: 0 };
+      });
+
+      const a = handler('exec', { command: 'title', params: {}, session: 'a', env: { XBROWSER_STEALTH: 'off' } });
+      const b = handler('exec', { command: 'title', params: {}, session: 'b', env: { XBROWSER_STEALTH: 'human' } });
+      releaseB();
+      await b;
+      releaseA();
+      await a;
+
+      expect([seenA, seenB]).toEqual(['off', 'human']);
     });
   });
 

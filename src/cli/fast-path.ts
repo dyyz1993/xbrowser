@@ -13,6 +13,7 @@
  * 一律返回 `null` 退回完整 `router.ts`，保证语义 100% 一致。
  */
 import { request as httpRequest } from 'node:http';
+import { forwardedEnv } from '../utils/prefs.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -798,6 +799,10 @@ export async function tryFastPath(argv: string[]): Promise<string | null> {
   if (parsed.bridge) rpcParams.bridge = true;
   if (parsed.headed) rpcParams.headed = true;
   if (parsed.cloud) rpcParams.cloud = true;
+
+  // 单条命令前缀里的行为开关（XBROWSER_STEALTH=off …）随命令走，和慢路径的转发一致
+  const env = forwardedEnv();
+  if (Object.keys(env).length > 0) rpcParams.env = env;
 
   const rpcTimeout = Math.max(parsed.timeoutMs ?? 120_000, 120_000);
   const reply = await httpPostRpc<DaemonExecResult>(

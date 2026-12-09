@@ -21,6 +21,7 @@ import { emulationOverrideRule } from './rules/emulation-override.js';
 import { networkAnomalyRule } from './rules/network-anomaly.js';
 import { pageLifecycleRule } from './rules/page-lifecycle.js';
 import { frameworkDirectRule } from './rules/framework-direct.js';
+import { pref } from '../utils/prefs.js';
 
 /** Default built-in rules (always loaded unless overridden)
  *
@@ -105,7 +106,7 @@ export function createRuleEngine(customRules?: CDPInterceptorRule[]): RuleEngine
       // callers that explicitly request naturalized input set
       // XBROWSER_HUMANIZE_CDP=on; tests and existing Playwright traffic stay
       // byte-compatible until then.
-      const humanizeEnabled = process.env.XBROWSER_HUMANIZE_CDP === 'on';
+      const humanizeEnabled = pref('XBROWSER_HUMANIZE_CDP') === 'on';
 
       for (const rule of rules) {
         if (rule.canHandle && !rule.canHandle(fullCtx)) continue;

@@ -70,6 +70,24 @@ export default [
     },
   },
   {
+    // 这些目录里的代码在 daemon 里执行。daemon 常驻、只在启动时继承一次环境，命令前缀里的
+    // `XBROWSER_STEALTH=off xbrowser …` 读不到——2026-12-09 实测静默失效（fill 1389 → 1308 ms）。
+    // 命令级的行为开关一律经 pref()（src/utils/prefs.ts）读：CLI 把它们随命令发过来。
+    // 例外是进程级的变量（守护进程标识、通道、模型配置、启动时读的路径），它们本来就不随命令走；
+    // 新加的开关先问「这条命令单独设它有没有意义」，有就进 FORWARDED_PREFS、用 pref() 读。
+    files: [
+      'src/cdp-driver/**/*.ts', 'src/cdp-interceptor/**/*.ts', 'src/commands/**/*.ts', 'src/executor/**/*.ts',
+      'src/executor.ts', 'src/recorder/**/*.ts', 'src/recovery.ts', 'src/hooks/**/*.ts', 'src/lib/**/*.ts',
+    ],
+    rules: {
+      'no-restricted-syntax': ['error', {
+        selector: "MemberExpression[object.object.name='process'][object.property.name='env'][property.name=/^XBROWSER_/]"
+          + "[property.name!=/^XBROWSER_(CDP_GUARD|CHROMIUM_PATH|CLOUD|DAEMON_WORKER|EMULATE_FOCUS|HEAL_DEBUG|HOOKS|MISTAKES_MD|NO_HEADLESS_PUBLISH|TASK_MODEL|VLM_CONFIG|VLM_MODEL|VLM_SHOT_QUALITY)$/]",
+        message: '读 XBROWSER_* 开关请用 pref()（src/utils/prefs.ts）：这里的代码在 daemon 里跑，直接读 process.env 拿不到单条命令前缀里的值。它确实是进程级的变量，就把名字加进 eslint.config.js 这条规则的例外里。',
+      }],
+    },
+  },
+  {
     ignores: ['dist/**', 'node_modules/**', '.xcli/plugins/node_modules/**'],
   },
 ];

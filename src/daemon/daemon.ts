@@ -5,6 +5,7 @@ import { writeFileSync, unlinkSync, mkdirSync } from 'fs';
 import { stopDaemon as xcliStopDaemon, isDaemonRunning, getDaemonStatus, killAllDaemon } from '@dyyz1993/xcli-core';
 import type { DaemonConfig } from '@dyyz1993/xcli-core';
 import { currentDaemonPort, daemonConfigDir } from './registry.js';
+import { envWithoutForwardedPrefs } from '../utils/prefs.js';
 
 export interface DaemonInfo {
   pid: number;
@@ -80,7 +81,9 @@ export async function startDaemonProcess(port: number = currentDaemonPort()): Pr
     detached: true,
     stdio: 'ignore',
     env: {
-      ...process.env,
+      // 不带命令级的行为开关：否则第一条带 XBROWSER_STEALTH=off 的命令会把整个 daemon 变成 off，
+      // 之后没要求的命令也跟着 off。开关由 CLI 随每条命令发过来（rpc 的 env 字段）。
+      ...envWithoutForwardedPrefs(),
       XBROWSER_DAEMON_PORT: String(port),
     },
   });

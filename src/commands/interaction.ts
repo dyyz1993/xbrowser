@@ -4,6 +4,7 @@ import type { BrowserCommandContext } from '../context.js';
 import { registerCommand } from './command-registry.js';
 import { detectCaptcha, waitForCaptchaSolved } from '../lib/captcha.js';
 import type { Page } from '../browser-shim.js';
+import { pref } from '../utils/prefs.js';
 
 export const clickCommand = registerCommand({
   name: 'click',
@@ -151,7 +152,7 @@ const LEGACY_NEW_TAB_WAIT_MS = 250;
  * 以前 `0` 会被当成非法值改回 250——想关掉等不了。
  */
 function newTabWaitMs(): number {
-  const raw = process.env.XBROWSER_NEW_TAB_WAIT?.trim();
+  const raw = pref('XBROWSER_NEW_TAB_WAIT')?.trim();
   if (!raw) return DEFAULT_NEW_TAB_WAIT_MS;
   const value = Number(raw);
   return Number.isFinite(value) && value >= 0 ? value : DEFAULT_NEW_TAB_WAIT_MS;
