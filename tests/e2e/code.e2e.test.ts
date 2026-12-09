@@ -95,8 +95,11 @@ beforeAll(async () => {
       });
       return;
     }
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': 'sid=e2e-123; Path=/' });
-    res.end(`<!doctype html><html><head><title>Code Page</title></head><body style="margin:40px">
+    const isSlow = req.url?.startsWith('/slow');
+    const isTwo = req.url === '/two';
+    const serve = (): void => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': 'sid=e2e-123; Path=/' });
+      res.end(`<!doctype html><html><head><title>${isTwo ? 'Code Page Two' : 'Code Page'}</title></head><body style="margin:40px">
       <h1 id="h">Code heading</h1>
       <input id="q">
       <button id="more" style="padding:20px">more</button>
@@ -115,6 +118,12 @@ beforeAll(async () => {
         });
       </script>
     </body></html>`);
+    };
+    if (isSlow) {
+      setTimeout(serve, Number(new URL(req.url ?? '', 'http://x').searchParams.get('ms')) || 500);
+      return;
+    }
+    serve();
   });
   await new Promise<void>((resolve) => server!.listen(0, '0.0.0.0', resolve));
   pageUrl = `http://${testHost()}:${(server!.address() as { port: number }).port}/`;
@@ -327,6 +336,56 @@ maybeDescribe('xbrowser code', () => {
     expect(r.code, r.err).toBe(0);
     expect(r.out.trim()).toBe('ok');
     expect(r.err).toContain('xb.fetch(url[, { method, headers, body | json, timeout }])');
+  }, 60_000);
+
+  it('gives each tab a page; the pages act on their own tabs and run in parallel', async () => {
+    const r = await runCli([...sess, 'code', `
+      await xb.goto(${JSON.stringify(pageUrl)});
+      const first = await xb.page(0);
+      const second = await xb.newPage(${JSON.stringify(pageUrl + 'two')});
+      const third = await xb.newPage(${JSON.stringify(pageUrl)});
+      const titles = await Promise.all([first.title(), second.title(), third.title()]);
+      await Promise.all([second.fill('#q', 'two'), third.fill('#q', 'three')]);
+      const typed = await Promise.all([second.eval('document.querySelector("#q").value'), third.eval('document.querySelector("#q").value')]);
+      const api = await second.fetch('/api/who');
+      await second.close();
+      return { titles, typed, cookie: JSON.parse(api.body).cookie, indexAfterClose: third.index, tabs: (await xb.pages()).map((t) => t.title) };
+    `]);
+    expect(r.code, `stdout:\n${r.out}\nstderr:\n${r.err}`).toBe(0);
+    expect(JSON.parse(r.out)).toEqual({ titles: ['Code Page', 'Code Page Two', 'Code Page'], typed: ['two', 'three'], cookie: 'sid=e2e-123', indexAfterClose: 1, tabs: ['Code Page', 'Code Page'] });
+  }, 60_000);
+
+  it('opens and reads pages in parallel: two slow pages take about the time of one', async () => {
+    // 每个页面用不同的地址：同一个地址的第二个请求会被浏览器的缓存锁排到第一个后面，量不出并行
+    const slowA = JSON.stringify(`${pageUrl}slow?ms=1200&n=1`);
+    const slowB = JSON.stringify(`${pageUrl}slow?ms=1200&n=2`);
+    const r = await runCli([...sess, 'code', `
+      let t0 = Date.now();
+      const opened = await Promise.all([xb.newPage(${slowA}), xb.newPage(${slowB})]);
+      await Promise.all(opened.map((p) => p.wait('#q', { timeout: 5000 })));
+      const parallel = Date.now() - t0;
+      await Promise.all(opened.map((p) => p.close()));
+      t0 = Date.now();
+      const one = await xb.newPage(${slowA});
+      await one.wait('#q', { timeout: 5000 });
+      const two = await xb.newPage(${slowB});
+      await two.wait('#q', { timeout: 5000 });
+      const serial = Date.now() - t0;
+      await Promise.all([one.close(), two.close()]);
+      return { parallel, serial, tabsLeft: (await xb.pages()).length };
+    `]);
+    expect(r.code, `stdout:\n${r.out}\nstderr:\n${r.err}`).toBe(0);
+    const out = JSON.parse(r.out);
+    expect(out.serial).toBeGreaterThan(2000);
+    expect(out.parallel).toBeLessThan(out.serial * 0.8);
+    expect(out.tabsLeft).toBe(2);
+  }, 60_000);
+
+  it('refuses a tab index that is not there instead of acting on the current tab', async () => {
+    const r = await runCli([...sess, 'code', "const t0 = await xb.title(); const p = await xb.page(9); return 'never';"]);
+    expect(r.code).toBe(1);
+    expect(r.out).toBe('');
+    expect(r.err).toMatch(/Error: code: there is no tab 9: the session has \d+ \(0 to \d+\)\. Call await xb\.pages\(\) for the list/);
   }, 60_000);
 
   it('starts the daemon itself when none is warm', async () => {
