@@ -35,6 +35,8 @@ export class XBContextImpl implements XBContext {
   private _pages = new Map<string, XBPageImpl>();
   /** in-flight 注册（targetId → 注册 Promise），完成后移除并落入 _pages */
   private _pendingRegistrations = new Map<string, Promise<XBPageImpl>>();
+  /** 正在登记的自动附着 target（targetId → 附着时的 URL）；显式建的和 about:blank 的换靶不记 */
+  private _pendingUrls = new Map<string, string>();
   private closed = false;
   private options: XBContextOptions;
   private targetAttachedHandler: ((params: unknown) => void) | null = null;
@@ -111,6 +113,16 @@ export class XBContextImpl implements XBContext {
 
   pages(): XBPage[] {
     return [...this._pages.values()];
+  }
+
+  /**
+   * 有一个新标签页 target 正在登记——自动附着的（target=_blank、window.open），wrapper 还在
+   * 初始化，登记完会发 'page'。`click` 点完先问这一句：有在登记的才等它，没有就是这次点击
+   * 没开新标签页，不必再固定睡一段时间。附着时就是 about:blank 的不算（那不是给用户看的新
+   * 标签页；真弹窗附着时 URL 还是空串，第一个地址要等导航提交）。
+   */
+  isRegisteringPage(): boolean {
+    return this._pendingUrls.size > 0;
   }
 
   /** Remove page wrappers whose CDP target is no longer present in Target.getTargets. */
@@ -329,9 +341,14 @@ export class XBContextImpl implements XBContext {
    * Promise 覆盖到 init scripts 应用完成；成功/失败都从 in-flight 表移除
    * （失败向上抛给所有 join 者，后续可重新预约重试）。
    */
-  private async _registerTarget(targetId: string, sessionId: string): Promise<XBPageImpl> {
+  private async _registerTarget(
+    targetId: string,
+    sessionId: string,
+    attach?: { url: string; openerId?: string },
+  ): Promise<XBPageImpl> {
+    if (attach && attach.url !== 'about:blank') this._pendingUrls.set(targetId, attach.url);
     try {
-      const page = new XBPageImpl(this.conn, sessionId, targetId, this, this._browser);
+      const page = new XBPageImpl(this.conn, sessionId, targetId, this, this._browser, attach?.openerId);
       await page._init();
       for (const script of this._initScripts) {
         await page.addInitScript(script).catch(() => {});
@@ -344,6 +361,7 @@ export class XBContextImpl implements XBContext {
       return page;
     } finally {
       this._pendingRegistrations.delete(targetId);
+      this._pendingUrls.delete(targetId);
     }
   }
 
@@ -406,7 +424,10 @@ export class XBContextImpl implements XBContext {
       if (this._reserveTarget(params.targetInfo.targetId)) return;
 
       // Auto-created page (e.g. window.open)
-      const registration = this._registerTarget(params.targetInfo.targetId, params.sessionId);
+      const registration = this._registerTarget(params.targetInfo.targetId, params.sessionId, {
+        url: params.targetInfo.url,
+        openerId: (params.targetInfo as { openerId?: string }).openerId,
+      });
       this._pendingRegistrations.set(params.targetInfo.targetId, registration);
       registration.then(
         (page) => { this._emitter.emit('page', page); },

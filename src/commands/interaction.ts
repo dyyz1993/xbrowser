@@ -21,7 +21,12 @@ export const clickCommand = registerCommand({
   }),
   result: z.object({
     selector: z.string(),
-    newTab: z.object({ url: z.string(), title: z.string() }).optional(),
+    newTab: z.object({
+      url: z.string(),
+      title: z.string(),
+      /** 新标签页在 `tab list` 里的序号：`xbrowser tab switch --index <index>` 切过去 */
+      index: z.number().int().optional(),
+    }).optional(),
     captcha: z.any().optional(),
     frame: z.string().optional(),
     x: z.number().optional(),
@@ -37,7 +42,7 @@ export const clickCommand = registerCommand({
 
     // 用 Promise 监听新 Tab 打开事件（target="_blank" 链接等）
     let detectedNewPage: Page | undefined;
-    let cleanup: (() => void) | undefined;
+    let settleDeadline = 0;
 
     if (ctx.browserContext?.on) {
       // Snapshot pages before the click: Target auto-attach can emit 'page'
@@ -48,47 +53,38 @@ export const clickCommand = registerCommand({
       // Compare by TARGET IDENTITY, not wrapper object identity: auto-attach
       // can create a SECOND wrapper for an already-known target mid-click —
       // only genuinely new targets count as "this click opened a new tab".
-      const targetIdOf = (p: unknown): string | undefined =>
-        (p as { _targetId?: string })._targetId;
+      const targetIdOf = (page: unknown): string | undefined =>
+        (page as { _targetId?: string })._targetId;
       let targetIdsBefore: Set<string | undefined>;
       try {
         targetIdsBefore = new Set(ctx.browserContext.pages().map(targetIdOf));
       } catch { targetIdsBefore = new Set(); }
-      const pagePromise = new Promise<Page | undefined>((resolve) => {
-        // 新 tab 事件（Target auto-attach 'page'）在点击后毫秒级到达；这个定时器
-        // 只是"没开新 tab 时放弃检测"的兜底。曾为 3000ms —— 每次 click 未开新
-        // tab 都等满 3 秒（bench 实测：click 命令 3.5s 的主项，见 output/benchmark）。
-        // 默认 250ms（25 倍事件到达余量）。XBROWSER_NEW_TAB_WAIT 可调。
-        const waitMs = (() => {
-          const v = parseInt(process.env.XBROWSER_NEW_TAB_WAIT ?? '250', 10);
-          return Number.isFinite(v) && v > 0 ? v : 250;
-        })();
-        const timer = setTimeout(() => {
-          ctx.browserContext.off('page', handler);
-          resolve(undefined);
-        }, waitMs);
-        const handler = (page: Page) => {
+      let candidate: Page | undefined;
+      let stopListening = (): void => { /* set once the listener is on */ };
+      const newPage = new Promise<Page | undefined>((resolve) => {
+        const handler = (page: Page): void => {
           if (targetIdsBefore.has(targetIdOf(page))) return; // re-attach of a known target
-          // about:blank swap targets attach with fresh targetIds during clicks
-          // on file:// pages — not a user-facing new tab (d07 hang: 2×30s waits)
-          try { if ((page.url?.() ?? '') === 'about:blank') return; } catch { /* ignore */ }
-          clearTimeout(timer);
-          ctx.browserContext.off('page', handler);
+          if (candidate) return;
+          candidate = page;
           resolve(page);
         };
         ctx.browserContext.on('page', handler);
+        stopListening = () => ctx.browserContext.off('page', handler);
       });
-      cleanup = () => {
-        // Force resolve to clean up timer if click throws
-      };
-      await ctx.page.click(p.selector, {
-        button: p.button,
-        clickCount: p.clickCount,
-        delay: p.delay,
-        force: true,
-        timeout: 10000,
-      });
-      detectedNewPage = await pagePromise;
+      try {
+        await ctx.page.click(p.selector, {
+          button: p.button,
+          clickCount: p.clickCount,
+          delay: p.delay,
+          force: true,
+          timeout: 10000,
+        });
+        const waitMs = newTabWaitMs();
+        settleDeadline = Date.now() + waitMs;
+        detectedNewPage = await settleNewTab(ctx.browserContext, newPage, () => candidate, waitMs, settleDeadline);
+      } finally {
+        stopListening();
+      }
     } else {
       await ctx.page.click(p.selector, {
         button: p.button,
@@ -99,20 +95,30 @@ export const clickCommand = registerCommand({
       });
     }
 
-    void cleanup;
-
     const page = ctx.page;
 
     if (detectedNewPage) {
       const np = detectedNewPage;
-      await np.waitForLoadState('domcontentloaded').catch(() => {});
+      // Chrome 把新标签页放到了前台，而当前页面不变：把当前页面切回前台（只动 xbrowser 自己启动的浏览器）。
+      // 不切的话它成了后台标签页、不再稳定出帧——按帧对齐的 mouseMoved 在 Chromium 147 上每个 20–45 ms、
+      // 偶发几百毫秒，一次拟人点击 2–3 秒；焦点仿真只保证页面「以为」自己在前台，Chrome 158 上够用，
+      // 147 上不够。实测切回前台 28 ms，之后轨迹和弹窗之前一样快。
+      if (ctx.browser?.selfLaunched) await page.bringToFront().catch(() => {});
+      // 新标签页出 DOM 最多等到同一个上限：慢站点不拖住这次 click，地址现在就有，标题拿到多少算多少
+      const remaining = settleDeadline - Date.now();
+      if (remaining > 0) await np.waitForLoadState('domcontentloaded', remaining).catch(() => {});
       const newUrl = np.url();
       const newTitle = (await np.title().catch(() => '')) as string;
+      let index = -1;
+      try { index = ctx.browserContext.pages().indexOf(np); } catch { index = -1; }
       const result = ok({
         selector: p.selector,
-        newTab: { url: newUrl, title: newTitle },
+        newTab: { url: newUrl, title: newTitle, ...(index >= 0 ? { index } : {}) },
       });
-      result.tips = normalizeTips([`新 Tab 已打开: ${newTitle ? newTitle + ' — ' : ''}${newUrl}`]);
+      result.tips = normalizeTips([
+        `新 Tab 已打开（当前页面不变）: ${newTitle ? newTitle + ' — ' : ''}${newUrl}`
+          + (index >= 0 ? `；切过去用 tab switch --index ${index}` : ''),
+      ]);
       return result;
     }
 
@@ -134,6 +140,70 @@ export const clickCommand = registerCommand({
     return ok({ selector: p.selector });
   },
 });
+
+/** 等新标签页的上限（毫秒）：等它登记、等它的第一个地址、等它出 DOM 合用这一个 */
+const DEFAULT_NEW_TAB_WAIT_MS = 1000;
+/** 上下文答不上「有没有新标签页在登记」时（不是 xbrowser 自己的 context）退回的老办法：固定等这么久 */
+const LEGACY_NEW_TAB_WAIT_MS = 250;
+
+/**
+ * `XBROWSER_NEW_TAB_WAIT`：默认 1000；`0` = 不等（点击返回时已经到的才算）；空或非法值回默认。
+ * 以前 `0` 会被当成非法值改回 250——想关掉等不了。
+ */
+function newTabWaitMs(): number {
+  const raw = process.env.XBROWSER_NEW_TAB_WAIT?.trim();
+  if (!raw) return DEFAULT_NEW_TAB_WAIT_MS;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : DEFAULT_NEW_TAB_WAIT_MS;
+}
+
+function blankUrl(page: Page): boolean {
+  try {
+    const url = page.url?.() ?? '';
+    return url === '' || url === 'about:blank';
+  } catch {
+    return true;
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * 点击返回后裁决：这次点击开没开新标签页。
+ *
+ * 开新标签页发生在 mouseReleased 的派发里，Chrome 先附着新 target 再回这条 Input 命令
+ * （实测：attachedToTarget 比 mouseReleased 的响应早约 40 ms）。所以走到这里时，要么 'page'
+ * 事件已经到了，要么有新 target 正在登记（登记完会发 'page'）。两种都不是，就是没开——直接
+ * 返回。以前是每次 click 固定睡 XBROWSER_NEW_TAB_WAIT（250ms）等事件，没开新标签页也睡。
+ *
+ * 等到 wrapper 还不算完：弹窗登记完时常常还没提交第一个地址（慢站点要等到服务端响应，
+ * 实测 2 秒），以前这时把它当 about:blank 丢掉，报不报 newTab 看时序。现在只要它是某个页面
+ * 打开的（有 opener）就认，再给它一点时间等地址；没有 opener 又停在 about:blank 的不算
+ * （file:// 页面点击时附着的换靶，不是给用户看的新标签页）。
+ */
+async function settleNewTab(
+  context: BrowserCommandContext['browserContext'],
+  newPage: Promise<Page | undefined>,
+  candidate: () => Page | undefined,
+  waitMs: number,
+  deadline: number,
+): Promise<Page | undefined> {
+  let page = candidate();
+  if (!page) {
+    if (waitMs <= 0) return undefined;
+    const registering = context.isRegisteringPage?.();
+    if (registering === false) return undefined;
+    const cap = registering === undefined ? Math.min(waitMs, LEGACY_NEW_TAB_WAIT_MS) : waitMs;
+    page = await Promise.race([newPage, sleep(cap).then(() => undefined)]);
+  }
+  if (!page) return undefined;
+  const openedByPage = !!(page as { _openedBy?: string })._openedBy;
+  if (!openedByPage && blankUrl(page)) return undefined;
+  while (blankUrl(page) && Date.now() < deadline) await sleep(25);
+  return page;
+}
 
 export const fillCommand = registerCommand({
   name: 'fill',

@@ -57,6 +57,11 @@ export class XBPageImpl implements XBPage {
   private _subscriptions: (() => void)[] = [];
   readonly sessionId: string;
   readonly _targetId: string;
+  /**
+   * Opened by another page (target=_blank link, window.open): that page's
+   * target id. Set only on auto-attached targets, from Target.attachedToTarget.
+   */
+  readonly _openedBy: string | undefined;
   private _contextImpl: XBContextImpl;
   private _browserImpl: XBBrowserImpl;
   private _closed = false;
@@ -93,10 +98,12 @@ export class XBPageImpl implements XBPage {
     targetId: string,
     context: XBContextImpl,
     browser: XBBrowserImpl,
+    openedBy?: string,
   ) {
     this.conn = conn;
     this.sessionId = sessionId;
     this._targetId = targetId;
+    this._openedBy = openedBy;
     this._contextImpl = context;
     this._browserImpl = browser;
 
