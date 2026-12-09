@@ -44,6 +44,12 @@ export interface CloudCreateOptions {
    * exit as that Chrome, so this is normally the Chrome's own route.
    */
   proxy?: string;
+  /**
+   * Hosts that go round `proxy` (Chrome bypass rules: a host with its
+   * subdomains). Sent as one comma-separated string, which the machine hands
+   * to its browser's `--proxy-bypass-list` as is.
+   */
+  proxyBypass?: string[];
   timezone?: string;
   /** Applied by the machine at launch. Its cookie part is dropped there (2026-12-04 measured); set cookies over CDP after attach instead. */
   storageState?: CloudStorageState;

@@ -162,6 +162,8 @@ xbrowser --cloud --session work goto https://example.com  # Browser on 极云浏
 xbrowser cloud status                                   # Credits and live sessions of the cloud account
 xbrowser config set cloud.login github.com              # Once per machine: cloud sessions arrive signed in to these sites
 xbrowser config set cloud.proxy http://192.168.0.4:7890    # …and the route that Chrome takes: a carried login only survives behind the same exit
+xbrowser config set cloud.proxyBypass xiaohongshu.com,juejin.cn   # …except the sites Chrome reaches direct (China sites behind a rule-based proxy)
+                                                       # The manager has taken it since playwright-user-sys 39173de; an older one drops it, and xbrowser then refuses the session
 ```
 
 **`--cloud` lifecycle**: billed per minute while connected; `session close` releases at once; a killed daemon stops the billing the moment the connection drops (the machine closes the browser 10 min later, the next daemon start releases what is left); a cloud browser with no traffic for 30 min is closed by the machine and the next command starts a fresh session (page state gone).
