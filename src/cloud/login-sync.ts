@@ -58,6 +58,8 @@ export interface LoginSyncOutcome {
 }
 
 const HOSTNAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
+/** A bypass rule: a hostname or IP, optionally `:port`. `localhost` is the one label without a dot. */
+const BYPASS_HOST = /^(?:localhost|[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+)(:\d{1,5})?$/;
 
 function cloudSection(config: Record<string, unknown>): Record<string, unknown> {
   const cloud = config['cloud'];
@@ -104,6 +106,31 @@ export function resolveCloudProxy(config: Record<string, unknown> = loadConfig()
     throw new Error(`cloud.proxy must be http(s)://host:port or socks5://host:port (got "${value}")`);
   }
   return value;
+}
+
+/**
+ * The hosts a cloud browser reaches without `cloud.proxy` (`cloud.proxyBypass`):
+ * "xiaohongshu.com,juejin.cn" or a list of them. For a Chrome behind a rule-based
+ * proxy — foreign sites through the proxy, China sites direct — this is the
+ * direct half of its rules; a China site seen from the proxy's exit does not
+ * recognise the login carried from that Chrome either.
+ *
+ * Each entry is a host rule as Chrome's `--proxy-bypass-list` reads it: a host
+ * with its subdomains, optionally a port. A leading dot or `*.` is accepted and
+ * dropped (they mean the same to Chrome); anything else is dropped. Loopback
+ * and LAN addresses need no entry — the machine's browser never proxies them.
+ */
+export function resolveCloudProxyBypass(config: Record<string, unknown> = loadConfig()): string[] | undefined {
+  const raw = cloudSection(config)['proxyBypass'];
+  const listed: unknown[] = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(',') : [];
+  const hosts: string[] = [];
+  for (const item of listed) {
+    if (typeof item !== 'string') continue;
+    const host = item.trim().toLowerCase().replace(/^\*?\./, '');
+    if (!BYPASS_HOST.test(host) || hosts.includes(host)) continue;
+    hosts.push(host);
+  }
+  return hosts.length > 0 ? hosts : undefined;
 }
 
 const SAME_SITE: Record<string, NonNullable<XBCookie['sameSite']>> = {

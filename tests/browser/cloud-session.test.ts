@@ -80,13 +80,15 @@ vi.mock('../../src/recorder/session-recorder.js', () => ({ SessionRecorder: { cl
 vi.mock('../../src/cloud/login-sync.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/cloud/login-sync.js')>()),
   resolveCloudLoginDomains: () => [],
-  resolveCloudProxy: () => undefined,
+  resolveCloudProxy: vi.fn<() => string | undefined>(() => undefined),
+  resolveCloudProxyBypass: vi.fn<() => string[] | undefined>(() => undefined),
   syncCloudLogins: async (): Promise<never> => { throw new Error('a test must not carry real logins'); },
 }));
 
 import { closeAllSessions, closeSessionByName, createSession, findSession, resetForTesting, retireCloudSessionIfGone } from '../../src/browser.js';
 import { launch } from '../../src/cdp-driver/index.js';
 import { releaseCloudSession } from '../../src/cloud/manager.js';
+import { resolveCloudProxy, resolveCloudProxyBypass } from '../../src/cloud/login-sync.js';
 import { registerCloudSession, unregisterCloudSession } from '../../src/cloud/registry.js';
 import { waitForFingerprintToSettle } from '../../src/cloud/page-ready.js';
 
@@ -103,6 +105,8 @@ describe('a --cloud session', () => {
     context.newPage.mockReset();
     primaryPage.goto.mockClear();
     mockLaunch.mockResolvedValue({ browser, wsEndpoint: CLOUD.wsEndpoint, cloud: CLOUD });
+    vi.mocked(resolveCloudProxy).mockReturnValue(undefined);
+    vi.mocked(resolveCloudProxyBypass).mockReturnValue(undefined);
     vi.mocked(releaseCloudSession).mockResolvedValue(true);
     resetForTesting();
   });
@@ -117,6 +121,19 @@ describe('a --cloud session', () => {
     expect(mockLaunch).toHaveBeenCalledTimes(1);
     expect(mockLaunch).toHaveBeenCalledWith({ cloud: true });
     expect(registerCloudSession).toHaveBeenCalledWith(CLOUD, OWNER);
+  });
+
+  it('hands the cloud browser its proxy route and the hosts that go round it', async () => {
+    vi.mocked(resolveCloudProxy).mockReturnValue('http://192.0.2.4:7890');
+    await createSession('proxied', undefined, { cloud: true });
+    expect(mockLaunch).toHaveBeenLastCalledWith({ cloud: true, cloudOptions: { proxy: 'http://192.0.2.4:7890' } });
+
+    vi.mocked(resolveCloudProxyBypass).mockReturnValue(['xiaohongshu.com', 'juejin.cn']);
+    await createSession('split', undefined, { cloud: true });
+    expect(mockLaunch).toHaveBeenLastCalledWith({
+      cloud: true,
+      cloudOptions: { proxy: 'http://192.0.2.4:7890', proxyBypass: ['xiaohongshu.com', 'juejin.cn'] },
+    });
   });
 
   it('works on the page the machine already set up, after its fingerprint settled', async () => {
