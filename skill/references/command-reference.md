@@ -164,6 +164,7 @@ Default save: `~/.xbrowser/screenshots/`
 |---------|-------|-----------|--------|
 | `actions` | page | `url`, `actions` (array of {type, ...}, max 50), `output` (text\|json), `timeout` (seconds) | Sequence results |
 | `add-init-script` | page | `script`, `file`, `stdin`, `name`, `list` (bool), `remove`, `base64` | `{ scripts?, removed?, registered? }` |
+| `code` | page | script inline, `--file <path\|->`, or on stdin; `--timeout <ms>` (default 300000), `--max-steps <n>` (default 1000) | The script's return value |
 
 ---
 
@@ -181,6 +182,7 @@ These are handled by the router, not the command registry:
 | `replay <file>` | handleReplay | Replay recording |
 | `convert <yaml> <out>` | handleConvert | Convert recording to script |
 | `run <file>` | handleRun | Execute command file |
+| `code '<script>'` / `code --file <path>` | `src/cli/code.ts` (thin CLI, no slow path) | Run a script: every `xb` call is one command, so loops and conditions cost one call |
 | `serve [--port]` | handleServe | HTTP server for remote access |
 | `remote <url>` | handleRemote | Proxy to remote server |
 | `viewer` | handleViewer | Open viewer for human takeover |

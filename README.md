@@ -15,6 +15,7 @@
 
 - **One command instead of a script** — 62 built-in commands (`scrape`, `click`, `fill`, `search`, `screenshot`, …), each a one-liner
 - **Command chains** — string steps together with `&&`, `->`, `,`, `+`, `||`, or pipe and heredoc a whole workflow
+- **Loops that look at the page** — `xbrowser code` runs one script where every `xb` call is a command: scroll, read, until nothing new appears, in one call ([docs/code.md](docs/code.md))
 - **Record & replay** — record a flow once to YAML, replay it in CI or export it as a standalone Playwright script; stale selectors re-resolve themselves ([self-healing replay](docs/recording.md))
 - **117 site plugins + built-in packs** — publish, search, and collect on real sites (Dev.to, Juejin, CSDN, GitHub, …), one plugin per site: `xbrowser plugin install <name>`, or scaffold your own with `xbrowser create my-plugin`
 - **Built for AI agents** — built-in MCP server (`xbrowser mcp`), `--json` output, token-friendly page snapshots
@@ -24,6 +25,7 @@
 
 - **一条命令替代一个脚本** — 62 个内置命令（`scrape`、`click`、`fill`、`search`、`screenshot` 等），每个都是一行
 - **命令链** — 用 `&&`、`->`、`,`、`+`、`||` 串联多步，整条流程也可以走管道和 Heredoc
+- **会看页面的循环** — `xbrowser code` 跑一段脚本，每次 `xb` 调用就是一条命令：滚一页、读一次、读到没有新的为止，只占一次调用（[docs/code.md](docs/code.md)）
 - **录制 / 回放** — 录一次存成 YAML，CI 里随时回放，也可导出成独立的 Playwright 脚本；选择器失效会自动重新定位（[自愈回放](docs/recording.md)）
 - **117 个站点插件 + 内置插件包** — 在真实站点上发布、搜索、采集（Dev.to、掘金、CSDN、GitHub 等），一个站点一个插件：`xbrowser plugin install <name>` 安装，或用 `xbrowser create my-plugin` 脚手架写自己的
 - **为 AI Agent 而生** — 内置 MCP Server（`xbrowser mcp`）、`--json` 输出、对 token 友好的页面快照

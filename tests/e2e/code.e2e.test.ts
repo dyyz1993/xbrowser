@@ -1,0 +1,268 @@
+/**
+ * `xbrowser code`：一段脚本里的循环和判断，只占模型一次往返——真浏览器、真 CLI、真脚本进程（dist/code-child.js）。
+ *
+ * 命令链没有循环：同一件事做十遍还是十次往返。这里让脚本自己「点一下、数一下、数到不变为止」，
+ * 一次调用跑完，每一步仍然是 daemon 里的同一条命令（同一个会话、同一套规则）。
+ *
+ * 运行前置：npm run build（dist 必须新）+ 本机可寻 Chrome，或 XBROWSER_CLOUD=1。
+ * 运行：npm run build && npx vitest run --config vitest.e2e.config.ts tests/e2e/code.e2e.test.ts
+ */
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createServer, type Server } from 'node:http';
+import { createServer as createNetServer } from 'node:net';
+import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { canRunRealBrowser } from './helpers/cloud-or-chrome.js';
+import { testHost } from './helpers/fixture-server.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const CLI = join(__dirname, '../../dist/cli.js');
+const SESSION = 'code-e2e';
+
+interface CliResult { code: number | null; out: string; err: string }
+
+/** 起一次 CLI。stdin 给了就写进去再关掉（heredoc 的走法）；env 是覆盖项 */
+function runCli(args: string[], env: Record<string, string | undefined> = {}, stdin?: string): Promise<CliResult> {
+  const childEnv: NodeJS.ProcessEnv = { ...process.env };
+  for (const [k, v] of Object.entries(env)) {
+    if (v === undefined) delete childEnv[k];
+    else childEnv[k] = v;
+  }
+  const child: ChildProcess = spawn('node', [CLI, ...args], { stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], env: childEnv });
+  const out: Buffer[] = [];
+  const err: Buffer[] = [];
+  child.stdout?.on('data', (d: Buffer) => { out.push(d); });
+  child.stderr?.on('data', (d: Buffer) => { err.push(d); });
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`CLI timeout: ${args.join(' ')}\nstderr: ${Buffer.concat(err).toString().slice(-800)}`));
+    }, 90_000);
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, out: Buffer.concat(out).toString(), err: Buffer.concat(err).toString() });
+    });
+    child.on('error', reject);
+    if (stdin !== undefined) child.stdin?.end(stdin);
+  });
+}
+
+const loopScript = `
+let seen = 1;
+for (let i = 0; i < 10; i++) {
+  await xb.click('#more');
+  const n = await xb.eval('document.querySelectorAll("#list li").length');
+  if (n === seen) break;
+  seen = n;
+}
+return seen;
+`;
+
+const hasDist = existsSync(CLI);
+const runnable = canRunRealBrowser() && hasDist;
+const maybeDescribe = runnable ? describe : describe.skip;
+
+let server: Server | undefined;
+let pageUrl = '';
+let tmp = '';
+const sess = ['--session', SESSION];
+
+async function freePort(): Promise<number> {
+  const probe = createNetServer();
+  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const port = (probe.address() as { port: number }).port;
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  return port;
+}
+
+beforeAll(async () => {
+  if (!runnable) return;
+  server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(`<!doctype html><html><head><title>Code Page</title></head><body style="margin:40px">
+      <h1 id="h">Code heading</h1>
+      <input id="q">
+      <button id="more" style="padding:20px">more</button>
+      <ul id="list"><li>item 1</li></ul>
+      <script>
+        window.moves = 0;
+        let count = 1;
+        document.getElementById('more').addEventListener('mousemove', () => { window.moves++; });
+        document.getElementById('more').addEventListener('click', () => {
+          for (let i = 0; i < 3 && count < 10; i++) {
+            count++;
+            const li = document.createElement('li');
+            li.textContent = 'item ' + count;
+            document.getElementById('list').append(li);
+          }
+        });
+      </script>
+    </body></html>`);
+  });
+  await new Promise<void>((resolve) => server!.listen(0, '0.0.0.0', resolve));
+  pageUrl = `http://${testHost()}:${(server!.address() as { port: number }).port}/`;
+  tmp = mkdtempSync(join(tmpdir(), 'xb-code-e2e-'));
+  // 第一条命令把 daemon 和页面拉热
+  expect((await runCli([...sess, 'goto', pageUrl])).code).toBe(0);
+});
+
+afterAll(async () => {
+  server?.close();
+  if (tmp) rmSync(tmp, { recursive: true, force: true });
+  if (runnable) await runCli([...sess, 'session', 'close']).catch(() => undefined);
+});
+
+maybeDescribe('xbrowser code', () => {
+  it('runs a loop against the page in one call', async () => {
+    const r = await runCli([...sess, 'code', loopScript]);
+    expect(r.code, `stdout:\n${r.out}\nstderr:\n${r.err}`).toBe(0);
+    // 4 次点击、4 次数数：十次往返的事，一次做完
+    expect(r.out.trim()).toBe('10');
+    expect(r.err.trim()).toMatch(/^\[code\] 8 steps · \d+\.\d\ds$/);
+    // 页面真的到了那个状态
+    const items = await runCli([...sess, 'eval', 'document.querySelectorAll("#list li").length', '--json']);
+    expect(JSON.parse(items.out).data.result).toBe(10);
+  }, 60_000);
+
+  it('reads the script from a heredoc on stdin, and from a file', async () => {
+    const fromStdin = await runCli([...sess, 'code'], {}, loopScript);
+    expect(fromStdin.code, fromStdin.err).toBe(0);
+    expect(fromStdin.out.trim()).toBe('10');
+
+    writeFileSync(join(tmp, 'collect.js'), "return [await xb.title(), await xb.text('#h')];");
+    const fromFile = await runCli([...sess, 'code', '--file', join(tmp, 'collect.js')]);
+    expect(fromFile.code, fromFile.err).toBe(0);
+    expect(JSON.parse(fromFile.out)).toEqual(['Code Page', 'Code heading']);
+
+    const dash = await runCli([...sess, 'code', '--file', '-'], {}, 'return await xb.title();');
+    expect(dash.out.trim()).toBe('Code Page');
+  }, 60_000);
+
+  it('gives strings, page values and command data back', async () => {
+    const r = await runCli([...sess, 'code', `
+      await xb.goto(${JSON.stringify(pageUrl)});
+      await xb.fill('#q', 'hello');
+      return {
+        title: await xb.title(),
+        url: await xb.url(),
+        typed: await xb.eval('document.querySelector("#q").value'),
+        fill: await xb.fill('#q', 'again'),
+        now: await xb.eval(() => document.querySelector('#q').value),
+      };
+    `]);
+    expect(r.code, `stdout:\n${r.out}\nstderr:\n${r.err}`).toBe(0);
+    expect(JSON.parse(r.out)).toEqual({
+      title: 'Code Page',
+      url: pageUrl,
+      typed: 'hello',
+      fill: { selector: '#q', value: 'again', cleared: true },
+      now: 'again',
+    });
+  }, 60_000);
+
+  it('prints the JSON envelope with --json, and puts the step count in it', async () => {
+    const r = await runCli([...sess, 'code', 'return { title: await xb.title(), one: await xb.eval("1 + 1") };', '--json']);
+    expect(r.code, `stdout:\n${r.out}\nstderr:\n${r.err}`).toBe(0);
+    expect(JSON.parse(r.out)).toEqual({
+      success: true, command: 'code', error: null,
+      data: { title: 'Code Page', one: 2 },
+      meta: { duration: expect.any(Number), steps: 2 },
+    });
+    expect(r.err.trim()).toBe('');
+  }, 60_000);
+
+  it('throws when a command fails; a script that catches it goes on', async () => {
+    const failed = await runCli([...sess, 'code', "await xb.wait('#nope', { timeout: 300 }); return 'never';"]);
+    expect(failed.code).toBe(1);
+    expect(failed.out).toBe('');
+    expect(failed.err).toMatch(/^Error: wait failed: /m);
+
+    const caught = await runCli([...sess, 'code', `
+      let missed = false;
+      try { await xb.wait('#nope', { timeout: 300 }); } catch (err) { missed = err.message.startsWith('wait failed'); }
+      return { missed, title: await xb.title() };
+    `]);
+    expect(caught.code, caught.err).toBe(0);
+    expect(JSON.parse(caught.out)).toEqual({ missed: true, title: 'Code Page' });
+  }, 60_000);
+
+  it('stops a script at the step limit and at the time limit, and says which', async () => {
+    const steps = await runCli([...sess, 'code', '--max-steps', '2', `
+      let caught = 0;
+      for (let i = 0; i < 5; i++) { try { await xb.title(); } catch (err) { caught += 1; } }
+      return caught;
+    `]);
+    expect(steps.code).toBe(1);
+    expect(steps.out).toBe('');
+    expect(steps.err).toContain('Error: code: the script reached the step limit of 2 (raise it with --max-steps)');
+
+    const started = Date.now();
+    const time = await runCli([...sess, 'code', '--timeout', '300', "await new Promise((resolve) => setTimeout(resolve, 20_000)); return 'late';"]);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(time.code).toBe(1);
+    expect(time.err).toContain('Error: code: the script ran past its time limit of 300 ms (--timeout) and was stopped');
+    // 到点杀掉之后会话照常能用
+    expect((await runCli([...sess, 'title'])).out.trim()).toBe('title: Code Page');
+  }, 60_000);
+
+  it('runs any command line through xb.cli', async () => {
+    const r = await runCli([...sess, 'code', `
+      await xb.goto('about:blank');
+      await xb.cli(${JSON.stringify(`goto ${pageUrl}`)});
+      const title = await xb.cli('title');
+      const chain = await xb.cli('title && url');
+      let missed = '';
+      try { await xb.cli("wait --selector '#nope' --timeout 200"); } catch (err) { missed = err.constructor.name; }
+      return { title, chainSteps: chain.steps.length, chainOk: chain.success, missed };
+    `]);
+    expect(r.code, `stdout:\n${r.out}\nstderr:\n${r.err}`).toBe(0);
+    expect(JSON.parse(r.out)).toEqual({ title: 'Code Page', chainSteps: 2, chainOk: true, missed: 'CodeStepError' });
+  }, 60_000);
+
+  it('carries a switch set on the command: with XBROWSER_STEALTH=off the clicks are plain', async () => {
+    const moves = async (env: Record<string, string | undefined>): Promise<number> => {
+      expect((await runCli([...sess, 'eval', 'window.moves = 0', '--json'])).code).toBe(0);
+      const r = await runCli([...sess, 'code', "await xb.click('#more'); return await xb.eval('window.moves');"], env);
+      expect(r.code, r.err).toBe(0);
+      return Number(r.out.trim());
+    };
+    expect(await moves({ XBROWSER_STEALTH: 'off' })).toBeLessThanOrEqual(2);
+    // 默认那一档是带节奏的轨迹：经过按钮的不是一个点
+    expect(await moves({})).toBeGreaterThan(2);
+  }, 60_000);
+
+  it('says where a syntax error is, and where a thrown error came from', async () => {
+    const syntax = await runCli([...sess, 'code', 'return await xb.title()\nconst a = ;']);
+    expect(syntax.code).toBe(1);
+    expect(syntax.err).toContain("syntax error: Unexpected token ';'");
+    expect(syntax.err).toContain('line 2: const a = ;');
+
+    const thrown = await runCli([...sess, 'code', "const a = 1;\nthrow new Error('boom');"]);
+    expect(thrown.code).toBe(1);
+    expect(thrown.err).toContain('Error: boom');
+    expect(thrown.err).toContain('script line 2, column 7');
+  }, 60_000);
+
+  it('keeps the console output of the script off stdout', async () => {
+    const r = await runCli([...sess, 'code', `console.log('working on', ${JSON.stringify(pageUrl)}); return await xb.title();`]);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out.trim()).toBe('Code Page');
+    expect(r.err).toContain('working on ' + pageUrl);
+  }, 60_000);
+
+  it('starts the daemon itself when none is warm', async () => {
+    const port = await freePort();
+    const env = { XBROWSER_DAEMON_PORT: String(port) };
+    try {
+      const r = await runCli(['--session', 'code-cold', 'code', `await xb.goto(${JSON.stringify(pageUrl)}); return await xb.title();`], env);
+      expect(r.code, `stdout:\n${r.out}\nstderr:\n${r.err}`).toBe(0);
+      expect(r.out.trim()).toBe('Code Page');
+      expect(r.err).toContain('Starting daemon');
+    } finally {
+      await runCli(['session', 'kill-all'], env).catch(() => undefined);
+    }
+  }, 120_000);
+});

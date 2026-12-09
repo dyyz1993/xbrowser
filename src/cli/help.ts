@@ -10,6 +10,7 @@ Usage:
   echo "cmd" | xbrowser                 Execute from pipe/stdin
   xbrowser run commands.txt             Execute commands from file
   xbrowser -e cmd1 -e cmd2             Execute multiple -e commands
+  xbrowser code '<script>'             Run a script: loops and conditions in one call (see Script below)
   xbrowser goto <url> --session work --bridge   Same commands, in your own Chrome (its logins, in a background tab group)
 
 Commands:
@@ -143,6 +144,14 @@ Run from File:
 
 Eval Flag:
   xbrowser -e "goto https://example.com" -e title -e "click btn"
+
+Script (loops and conditions, one call):
+   xbrowser code "await xb.goto('https://example.com'); return await xb.title();"
+   xbrowser code --file collect.js          (or: xbrowser code <<'EOF' ... EOF, the script on stdin)
+   Every xb call is one command: xb.goto(url)  xb.click(selector)  xb.fill(selector, value)
+   xb.eval(script)  xb.text(selector)  xb.snapshot()  xb.wait(selector)  xb.sleep(ms)  xb.scroll(distance)
+   xb.cli('<any command line>')             A command that fails throws; return the value you want back
+   xbrowser code --help lists every method, --timeout and --max-steps
 
 Selector Syntax:
   xbrowser click '#btn'              Quoted (handles # in shell)

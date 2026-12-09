@@ -64,6 +64,14 @@ describe('help', () => {
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Chain Execution'));
   });
 
+  it('points at xbrowser code for loops and conditions', () => {
+    showMainHelp();
+    const help = logSpy.mock.calls.map((c) => String(c[0])).join('\n');
+    expect(help).toContain("xbrowser code '<script>'");
+    expect(help).toContain("xb.cli('<any command line>')");
+    expect(help).toContain('xbrowser code --help');
+  });
+
   it('should include global flags', () => {
     showMainHelp();
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('--json'));

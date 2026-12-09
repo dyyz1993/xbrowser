@@ -299,6 +299,31 @@ title
 EOF
 ```
 
+### Script: loops and conditions in one call
+
+A chain has no loop and no branch that looks at the page. When the next step depends on what is there — scroll until nothing new appears, open every item of a list, stop at the first match — write it as one script instead of one call per turn:
+
+```bash
+xbrowser code --session work <<'EOF'
+let seen = 0;
+for (let i = 0; i < 20; i++) {
+  await xb.scroll(800);
+  const n = await xb.eval('document.querySelectorAll("li").length');
+  if (n === seen) break;
+  seen = n;
+}
+return seen;
+EOF
+```
+
+- Every `xb` call is one command on the session, sent to the daemon like the same command typed on the command line. A command that fails throws; the script can catch it and go on.
+- `xb.goto(url)`, `xb.click(selector)`, `xb.fill(selector, value)`, `xb.eval(script | fn, ...args)`, `xb.text(selector)`, `xb.snapshot()`, `xb.wait(selector)`, `xb.sleep(ms)`, `xb.scroll(distance)`. `title` / `url` / `text` / `html` give a string, `eval` gives the page value.
+- **Anything else goes through `xb.cli('<command line>')`**, typed as on the command line (`tab switch --index 2`, plugin commands too).
+- stdout is the value the script returns (JSON unless it is a string); `console.log` in the script and a one-line summary go to stderr. `--json` prints the envelope.
+- Give the script inline, with `--file`, or on stdin. `--timeout <ms>` (default 300000) and `--max-steps <n>` (default 1000) stop a runaway script.
+- Not a sandbox: the script runs on the machine `xbrowser` runs on. Use it when you can run shell; over MCP, `browser_batch` is the way to take several steps in one call.
+- Full method list: `xbrowser code --help`, [docs/code.md](../docs/code.md).
+
 ### Recording & Replay
 
 ```bash
@@ -347,7 +372,7 @@ xbrowser preview --session s1  # Preview specific session
 | Viewport | `set-viewport`, `frame`, `frames`, `mouse`, `tab` |
 | Debug | `console`, `net-debug`, `perf`, `health` |
 | Agent | `observe`, `act`, `waitFor` |
-| Script | `actions`, `add-init-script` |
+| Script | `actions`, `add-init-script`, `code`（一段 JS，循环和判断一次调用，见 [Command Chains](#command-chains)） |
 | Subcommands | `session`, `plugin`, `create`, `config`, `record`, `replay`, `convert`, `run`, `serve`, `remote`, `viewer`, `preview` |
 
 See [references/command-reference.md](references/command-reference.md) for full parameters and options.

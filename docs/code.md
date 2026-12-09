@@ -1,0 +1,97 @@
+# `xbrowser code`：循环和判断只占一次调用
+
+命令链按顺序执行，遇到第一个失败就停；它没有循环，也没有「看一眼页面再决定」的分支。所以「滚一页、数一下、数到不变为止」这种事，还是每一圈都要回到模型那里一次——模型一个来回要几秒到十几秒，而一步命令只要几十毫秒。
+
+`xbrowser code` 对着当前会话跑一段 JavaScript。脚本里每调一次 `xb`，就是一条 xbrowser 命令，交给 daemon 执行，和你在命令行里敲同一条命令走的是同一条路：同一个会话、同一套规则、同一份录制。循环、条件和筛选写在脚本里，所以只占模型一次来回。
+
+近 30 天一份安装的命令归档里，22.8% 的任务把同一段操作连续重复了 3 次以上；写成脚本，这样的任务平均最多能省 13.5 次来回。
+
+## 用法
+
+```bash
+# 命令行里直接给（短脚本）
+xbrowser code "await xb.goto('https://example.com'); return await xb.title();"
+
+# 脚本文件
+xbrowser code --file collect.js
+xbrowser code --file -            # 从 stdin 读
+
+# heredoc：多行脚本推荐这样写，引号和换行原样保留
+xbrowser code --session work <<'EOF'
+let seen = 0;
+for (let i = 0; i < 20; i++) {
+  await xb.scroll(800);
+  const n = await xb.eval('document.querySelectorAll("li").length');
+  if (n === seen) break;          // 滚到底了
+  seen = n;
+}
+return seen;
+EOF
+```
+
+- `--session`、`--bridge`、`--cloud`、`--headed`、`--cdp` 和任何一条命令一样，写在 `code` 前后都行。
+- **stdout 只有脚本的返回值**：字符串原样打印，其余是缩进两格的 JSON；脚本没有 `return` 时 stdout 为空。
+- 脚本里的 `console.log` 走 stderr；一行概要（`[code] 8 steps · 1.2s`）也在 stderr。
+- `--json` 打印信封：`{ success, command: "code", data, error, meta: { duration, steps } }`。
+- 返回值超过约 8,000 字符时和别的命令一样截断，全文写进 `~/.xbrowser/output/`，提示里给出文件路径；`--full` 不截断。
+
+## `xb` 对象
+
+字符串和数字按顺序填进具名的位置，对象按键名给选项（键名就是命令旗标去掉 `--`）：
+
+| 方法 | 对应命令 | 返回 |
+|------|---------|------|
+| `xb.goto(url)` / `xb.open(url)` | `goto` | `{ url, status }` |
+| `xb.title()` / `xb.url()` | `title` / `url` | 字符串 |
+| `xb.back()` / `xb.forward()` / `xb.refresh()` | 同名命令 | 命令的 data |
+| `xb.click(selector)` / `xb.dblclick` / `xb.hover` / `xb.check` / `xb.uncheck` | 同名命令 | 命令的 data |
+| `xb.fill(selector, value)` / `xb.type(selector, text)` / `xb.select(selector, value)` | 同名命令 | 命令的 data |
+| `xb.press([selector,] key)` | `press` | `{ key }` |
+| `xb.text([selector])` / `xb.html([selector])` | `text` / `html` | 字符串 |
+| `xb.eval(script)` / `xb.eval(fn, ...args)` | `eval` | 页面里的值 |
+| `xb.snapshot([options])` | `snapshot` | `{ url, title, total, targets: [...] }` |
+| `xb.wait(selector[, { timeout }])` | `wait` | `{ selector, found }` |
+| `xb.sleep(ms)` | `waitForTimeout` | 命令的 data |
+| `xb.scroll([direction,] distance)` | `scroll` | 命令的 data |
+| `xb.mouse(action, x, y)` | `mouse` | 命令的 data |
+| `xb.screenshot([output \| { path, fullPage, base64 }])` | `screenshot` | `{ output, format, size }` |
+| `xb.setViewport(width, height \| { width, height, isMobile, hasTouch })` | `set-viewport` | `{ width, height }` |
+| `xb.cli('<命令行>')` | 任何命令 | 见下 |
+
+- `xb.eval` 收一段在页面里跑的脚本（可以多行、可以 `return`），也收一个函数并把它后面的参数带进页面：`xb.eval((n) => n + 1, 5)`。要进 iframe：`xb.eval(script, { frame: 'captcha.example.com' })`。
+- **`xb.cli`**：任何一条 xbrowser 命令行，写法和命令行里完全一样，插件命令也算：`await xb.cli('tab switch --index 2')`。只有一条命令时返回它的 data、失败就抛；用 `&& , ->` 串起来的链返回 `{ success, steps, stoppedReason }`，成败由脚本自己看。
+- Playwright 里同名同义的叫法也认：`reload`、`goBack`、`goForward`、`textContent`、`innerHTML`、`evaluate`、`waitForSelector`、`selectOption`、`setViewportSize`，参数形状和对应命令一致。
+- `xb.wait` 等的是选择器；要等一段时间用 `xb.sleep(ms)`。
+
+## 哪一步没成功
+
+一条命令没成功，`xb` 的那次调用就抛错，脚本到此为止，退出码 1：
+
+```
+Error: click failed: Element not found: #nope
+  ⚠️ 页面上没有这个元素。下一步（挑一个）：…
+```
+
+错误里有 daemon 给这一步的提示；脚本自己抛的错会带它在脚本里的行号。脚本可以自己接住它接着走，和命令行里 `||` 的另一边一样：
+
+```js
+try { await xb.click('#close-banner'); } catch { /* 没有横幅，照常往下走 */ }
+return await xb.title();
+```
+
+步骤都成功了、但 daemon 给过提醒（比如某次点击走的是框架直调），提醒去重后打在 stderr 上。
+
+## 上限
+
+写坏的循环不能占着 daemon：
+
+- `--timeout <ms>`：脚本的总时长，默认 300000（5 分钟）。到了就把脚本进程杀掉。
+- `--max-steps <n>`：一段脚本最多发多少条命令，默认 1000。
+
+两个上限一碰到，之后每一步都抛错——脚本把它们接住也走不到下一步。
+
+## 它是什么、不是什么
+
+**不是沙箱。** 脚本跑在运行 `xbrowser` 的那台机器上，权限和你自己跑一个 `node` 脚本一样。这是给能跑 Bash 的 agent 用的：它本来就能跑 `node`，`code` 没有给它任何新的权限，所以这里不需要沙箱。
+
+也正因为这样，**MCP 服务器里没有对应的 `browser_code` 工具**：在 MCP 服务端执行模型写的代码，等于让任何能对模型说话的人（比如页面里的一段提示注入）在跑 MCP 的机器上执行代码；这一类工具出过事（Playwright MCP 的 `browser_run_code` 因 RCE 改名 `browser_run_code_unsafe`），要做就得有沙箱、命令白名单、逐步审批和一次安全评审。需要多步的 MCP 调用用 `browser_batch`（它的每一步都是一条已有的命令）。

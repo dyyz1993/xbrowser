@@ -125,6 +125,23 @@ for url in https://site1.com https://site2.com https://site3.com; do
 done
 ```
 
+### Loops that look at the page
+
+A shell loop works when the list of steps is known in advance. When each turn depends on what the page shows — scroll until nothing new appears, stop at the first match — put the loop in a script with [`xbrowser code`](code.md): every `xb` call in it is one command, and the whole loop costs one call.
+
+```bash
+xbrowser code <<'EOF'
+let seen = 0;
+for (let i = 0; i < 20; i++) {
+  await xb.scroll(800);
+  const n = await xb.eval('document.querySelectorAll("li").length');
+  if (n === seen) break;
+  seen = n;
+}
+return seen;
+EOF
+```
+
 ### Conditionals
 
 ```bash

@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline';
 import { markStartupPhase, reportStartupTiming } from '../src/cli/startup-timing.js';
 import { flushStdio } from '../src/cli/flush-stdio.js';
 import { wasBrowserUsed } from '../src/cli/browser-used.js';
-import { tryFastPath } from '../src/cli/fast-path.js';
+import { codeArgv, tryFastPath } from '../src/cli/fast-path.js';
 
 markStartupPhase('imports');
 
@@ -47,9 +47,11 @@ async function main() {
     // --version / -v / --help / -h 不需要读 stdin，也不触发任何重量导入
     const isMetaFlag =
       argv.length === 1 && (argv[0] === '--version' || argv[0] === '-v' || argv[0] === '--help' || argv[0] === '-h');
+    // `code` 的 stdin 是一段脚本：按行拆、去掉空行和 # 开头的行都会把它改坏，留给 code 自己整段读
+    const readsRawStdin = codeArgv(argv) !== null;
 
     let stdinCommands: string[] = [];
-    if (!isMcp && !evalReadsStdinScript && !isMetaFlag && !process.stdin.isTTY) {
+    if (!isMcp && !evalReadsStdinScript && !isMetaFlag && !readsRawStdin && !process.stdin.isTTY) {
       stdinCommands = await readStdinLines();
     }
     markStartupPhase('stdin');
