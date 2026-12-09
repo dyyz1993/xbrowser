@@ -16,7 +16,7 @@ import { forwardedEnv } from '../utils/prefs.js';
 import { daemonPort, isWarmDaemonReady } from './daemon-rpc.js';
 import { effectiveRouting, parseGlobalFlags, resolveMaxChars, tipInfo } from './fast-path.js';
 import { markStartupPhase } from './startup-timing.js';
-import type { CodeConfig, CodeReport, CodeRouting } from './code-bridge.js';
+import { CODE_METHODS, type CodeConfig, type CodeReport, type CodeRouting } from './code-bridge.js';
 
 /** 脚本最多能跑多久。一段脚本通常几秒钟；写坏的循环（或者真在等一个慢页面）到这儿停 */
 const DEFAULT_TIMEOUT_MS = 300_000;
@@ -149,6 +149,11 @@ The value the script returns is printed on stdout. console.log inside the script
   const links = await xb.eval('[...document.querySelectorAll("a")].map(a => a.href)');
   return links.length;
 
+  // act, wait for what you expect, then look: one call, not one per step and no fixed sleep
+  await xb.click('#next');
+  try { await xb.wait('.results.loaded', { timeout: 5000 }); } catch { /* nothing to wait for: look anyway */ }
+  return await xb.snapshot();
+
   // scroll until nothing new appears: one call, not one call per scroll
   let seen = 0;
   for (let i = 0; i < 20; i++) {
@@ -159,21 +164,7 @@ The value the script returns is printed on stdout. console.log inside the script
   }
   return seen;
 
-Methods. Strings and numbers fill the named slots in order; an object supplies options by their flag names:
-  xb.goto(url)          xb.open(url)        xb.title()          xb.url()
-  xb.back()             xb.forward()        xb.refresh()
-  xb.click(selector)    xb.dblclick(selector)  xb.hover(selector)  xb.check(selector)  xb.uncheck(selector)
-  xb.fill(selector, value)  xb.type(selector, text)  xb.press([selector,] key)  xb.select(selector, value)
-  xb.text([selector])   xb.html([selector]) xb.eval(script | fn, ...args)  xb.snapshot([options])
-  xb.wait(selector[, { timeout }])  xb.sleep(ms)  xb.scroll([direction,] distance)
-  xb.mouse(action, x, y)   xb.screenshot([output | { path, fullPage, base64 }])
-  xb.setViewport(width, height | { width, height, isMobile, hasTouch, deviceScaleFactor })
-  xb.cli('<command line>')
-    Any other command, typed as on the command line. One command returns its data and throws when it fails;
-    a chain (&& , ->) returns its steps as they are.
-Playwright's names work too where they mean the same: reload, goBack, goForward, textContent, innerHTML,
-evaluate, waitForSelector, selectOption, setViewportSize.
-title, url, text and html return a string; eval returns the page value; the rest return the command's data.
+${CODE_METHODS}
 
 Examples:
   xbrowser code "await xb.goto('https://example.com'); return await xb.title();"
@@ -314,7 +305,7 @@ async function printOutcome(outcome: Outcome, parsed: ParsedFastCode): Promise<v
     if (parsed.mode === 'json') {
       console.log(JSON.stringify({ success: true, command: 'code', data: report.value ?? null, error: null, meta: { duration, steps } }, null, 2));
     } else {
-      console.error(`[code] ${steps} step${steps === 1 ? '' : 's'} · ${secondsOf(outcome.durationMs)}s${report.value === undefined ? ' · no return value' : ''}`);
+      console.error(`[code] ${steps} step${steps === 1 ? '' : 's'} · ${secondsOf(outcome.durationMs)}s · session ${parsed.sessionName}${report.value === undefined ? ' · no return value' : ''}`);
       if (report.value !== undefined) console.log(render(report.value));
     }
     return;

@@ -42,7 +42,7 @@ Commands:
   snapshot                          Page snapshot: interactive @refs by default (--type aria/text/dom for other modes)
   eval <expression>                 Evaluate JS
   wait <selector> [--timeout <ms>]  Wait for element (-s <sel>)
-  waitForTimeout <ms>               Wait for milliseconds
+  waitForTimeout <ms>               Wait a fixed time (a guess). Prefer wait <selector> for a condition
   waitFor --text <t>                Wait for text/url/selector predicate
   title                             Get page title
   url                               Get current URL
@@ -149,8 +149,9 @@ Script (loops and conditions, one call):
    xbrowser code "await xb.goto('https://example.com'); return await xb.title();"
    xbrowser code --file collect.js          (or: xbrowser code <<'EOF' ... EOF, the script on stdin)
    Every xb call is one command: xb.goto(url)  xb.click(selector)  xb.fill(selector, value)
-   xb.eval(script)  xb.text(selector)  xb.snapshot()  xb.wait(selector)  xb.sleep(ms)  xb.scroll(distance)
+   xb.eval(script)  xb.text(selector)  xb.snapshot()  xb.wait(selector)  xb.fetch(url)
    xb.cli('<any command line>')             A command that fails throws; return the value you want back
+   Act, wait for the result, then look: in one call, no fixed sleep
    xbrowser code --help lists every method, --timeout and --max-steps
 
 Selector Syntax:

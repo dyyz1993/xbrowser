@@ -131,6 +131,19 @@ function defaultReply(call: RpcCall): unknown {
       return { success: true, data: { selector: params.selector }, tips: [{ level: 'warn', message: 'clicked through the framework' }], duration: 3 };
     case 'waitForTimeout':
       return { success: true, data: { waited: params.timeout }, tips: [], duration: 5 };
+    case 'snapshot':
+      return {
+        success: true,
+        data: {
+          url: 'https://example.com/',
+          title: 'Example',
+          total: 2,
+          targets: [{ ref: 'e1', role: 'button', name: 'Go', nodeToken: 'n1', docToken: 'doc-1' }, { ref: 'e2', role: 'textbox' }],
+          compact: 'Page: Example\nURL: https://example.com/\n\n@e1 [button] "Go"\n@e2 [textbox editable]',
+        },
+        tips: [],
+        duration: 3,
+      };
     default:
       return { success: true, data: { command: call.params.command }, tips: [], duration: 1 };
   }
@@ -456,6 +469,106 @@ describe('the xb object', () => {
     ]);
   });
 
+  it('gives snapshot as the compact text the CLI prints, refs ready to use; the data object only on request', async () => {
+    daemon = await startFakeDaemon();
+    const compact = 'Page: Example\nURL: https://example.com/\n\n@e1 [button] "Go"\n@e2 [textbox editable]';
+    const report = await runCodeScript(configFor(daemon.port), `
+      const text = await xb.snapshot();
+      const data = await xb.snapshot({ structured: true, compact: true });
+      return { text, keys: Object.keys(data), targets: data.targets.length, first: data.targets[0] };
+    `);
+    expect(report.value).toEqual({
+      text: compact,
+      keys: ['url', 'title', 'total', 'targets', 'compact'],
+      targets: 2,
+      first: { ref: 'e1', role: 'button', name: 'Go', nodeToken: 'n1', docToken: 'doc-1' },
+    });
+    // structured 是桥接层自己的开关，不发给 daemon；别的选项照发
+    expect(execParams()).toEqual([
+      { command: 'snapshot', params: {}, session: 'default' },
+      { command: 'snapshot', params: { compact: true }, session: 'default' },
+    ]);
+  });
+
+  it('points a script that used something that only exists in the page at xb.eval', async () => {
+    daemon = await startFakeDaemon();
+    const doc = await runCodeScript(configFor(daemon.port), 'return document.title;');
+    expect(doc.error?.message).toBe(
+      'document is not defined. "document" exists only inside the page. Put that code in xb.eval(() => …), which runs in the page, '
+      + 'and return what you need from it. Example: xb.eval(() => document.title).',
+    );
+    expect(doc.error?.location).toBe('script line 1, column 1');
+
+    const store = await runCodeScript(configFor(daemon.port), 'localStorage.setItem("a", "1");');
+    expect(store.error?.message).toContain('"localStorage" exists only inside the page');
+
+    // 别的没定义就是没定义，不多嘴
+    const other = await runCodeScript(configFor(daemon.port), 'return nope;');
+    expect(other.error?.message).toBe('nope is not defined');
+  });
+
+  it('makes a request from the page, with its cookies: what xb.fetch sends and gives back', async () => {
+    daemon = await startFakeDaemon();
+    const report = await runCodeScript(configFor(daemon.port), `
+      const one = await xb.fetch('/api/items');
+      const two = await xb.fetch('/api/items', { method: 'post', headers: { 'content-type': 'application/json' }, json: { limit: 20 }, timeout: 2500 });
+      const three = await xb.fetch('/x', { body: 'a=1' });
+      return [one, two, three];
+    `);
+    expect(report.value).toEqual([42, 42, 42]);
+    const scripts = execParams().map((p) => Buffer.from((p.params as Record<string, unknown>)['script-b64'] as string, 'base64url').toString('utf8'));
+    // 请求里的 body 紧挨着 credentials；返回值里也有一个 body 字段，不算
+    const sentBody = /body: ([^\n]+),\n\s+credentials:/;
+    expect(scripts[0]).toContain('await fetch("/api/items", {');
+    expect(scripts[0]).toContain('method: "GET"');
+    expect(scripts[0]).toContain('credentials: "include"');
+    expect(scripts[0]).toContain('setTimeout(() => controller.abort(), 30000)');
+    expect(scripts[0]).not.toMatch(sentBody);
+    expect(scripts[1]).toContain('method: "POST"');
+    expect(scripts[1]).toContain('headers: {"content-type":"application/json"}');
+    // 页面脚本里是个字符串字面量：解出来才是发出去的请求体
+    expect(JSON.parse(scripts[1].match(sentBody)?.[1] ?? 'null')).toBe('{"limit":20}');
+    expect(scripts[1]).toContain('controller.abort(), 2500');
+    expect(JSON.parse(scripts[2].match(sentBody)?.[1] ?? 'null')).toBe('a=1');
+    expect(daemon.calls.every((c) => c.method === 'exec' && c.params.command === 'eval')).toBe(true);
+
+    for (const [script, expected] of [
+      ['xb.fetch()', 'xb.fetch takes a URL'],
+      ["xb.fetch('/x', { body: { a: 1 } })", 'xb.fetch options are'],
+      ["xb.fetch('/x', { headers: 'x' })", 'xb.fetch options are'],
+    ]) {
+      const bad = await runCodeScript(configFor(daemon.port), script);
+      expect(bad.error?.message, script).toContain(expected);
+    }
+    expect(daemon.calls).toHaveLength(3);
+  });
+
+  it('waits for calls the script did not await: a failure there fails the script, a success just counts', async () => {
+    daemon = await startFakeDaemon();
+    const fine = await runCodeScript(configFor(daemon.port), "xb.title(); return 1;");
+    expect(fine).toEqual({ ok: true, steps: 1, value: 1 });
+
+    const missed = await runCodeScript(configFor(daemon.port), "xb.click('#nope'); return 'done';");
+    expect(missed.ok).toBe(false);
+    expect(missed.error?.message).toBe(
+      'click failed: Element not found: #nope — from an xb call the script did not await. Write await in front of it, or return its promise',
+    );
+    expect(missed.error?.step).toEqual({ command: 'click', params: { selector: '#nope' } });
+    expect(daemon.calls).toHaveLength(2);
+  });
+
+  it('prints its own help to stderr and sends nothing to the daemon', async () => {
+    daemon = await startFakeDaemon();
+    const { err } = await capture(async () => runCodeScript(configFor(daemon.port), 'return [xb.help("click"), xb.help(), xb.help("nope")];'));
+    expect(err).toHaveLength(3);
+    expect(err[0]).toContain('xb.click(selector)');
+    expect(err[0]).not.toContain('Methods. Strings and numbers');
+    expect(err[1]).toContain('Methods. Strings and numbers fill the named slots');
+    expect(err[1]).toContain('xb.fetch(url');
+    expect(err[2]).toContain('there is no xb.nope.');
+    expect(daemon.calls).toEqual([]);
+  });
+
   it('keeps the warnings the daemon gave along the way, each once', async () => {
     daemon = await startFakeDaemon();
     const report = await runCodeScript(configFor(daemon.port), 'await xb.click("#a"); await xb.click("#b"); await xb.title(); return 1;');
@@ -541,10 +654,10 @@ describe('the xb object', () => {
     await stopServer(daemon.server);
     const gone = await runCodeScript(configFor(daemon.port), 'await xb.title(); return 1;');
     expect(gone.ok).toBe(false);
-    // 括号里是系统给的原文，各个平台不一样：macOS 上复用 keep-alive 连接时是「read ECONNRESET」，
-    // Linux 上是「connect ECONNREFUSED 127.0.0.1:<端口>」——只认「说了是谁不在、带了哪种连接错」
+    // 括号里是系统给的原文，各个平台、各种连接复用的情况都不一样：macOS 上复用 keep-alive 连接时是「read ECONNRESET」
+    // 或者「socket hang up」，Linux 上是「connect ECONNREFUSED 127.0.0.1:<端口>」。只认「说了是谁不在、带了原因」
     const port = daemon.port;
-    expect(gone.error?.message).toMatch(new RegExp(`^code: the daemon at 127\\.0\\.0\\.1:${port} did not answer \\([^)]*(ECONNREFUSED|ECONNRESET)[^)]*\\)$`));
+    expect(gone.error?.message).toMatch(new RegExp(`^code: the daemon at 127\\.0\\.0\\.1:${port} did not answer \\(.+\\)$`));
   });
 });
 
@@ -628,7 +741,7 @@ else {
     expect(returned).toBe('fast:code');
     // 假脚本进程把它拿到的脚本和 daemon 的回答一起交回来：脚本是原样过去的，daemon 也真的被问过了
     expect(JSON.parse(out[0])).toMatchObject({ script: "await xb.title(); return 'done';", title: 'Example' });
-    expect(err).toEqual([expect.stringMatching(/^\[code\] 2 steps · \d+\.\d\ds$/)]);
+    expect(err).toEqual([expect.stringMatching(/^\[code\] 2 steps · \d+\.\d\ds · session default$/)]);
     expect(process.exitCode ?? 0).toBe(0);
     expect(ensureDaemonRunning).not.toHaveBeenCalled();
   });
@@ -683,7 +796,7 @@ else {
   it('says when the script returned nothing, in both modes', async () => {
     const text = await run(['NOTHING']);
     expect(text.out).toEqual([]);
-    expect(text.err).toEqual([expect.stringMatching(/^\[code\] 1 step · \d+\.\d\ds · no return value$/)]);
+    expect(text.err).toEqual([expect.stringMatching(/^\[code\] 1 step · \d+\.\d\ds · session default · no return value$/)]);
     expect(process.exitCode ?? 0).toBe(0);
 
     const json = await run(['NOTHING', '--json']);
