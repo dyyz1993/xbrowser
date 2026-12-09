@@ -6,20 +6,25 @@ vi.mock('../../src/utils/clipboard.js', () => ({ pasteViaClipboard: vi.fn(), syn
 import { pasteViaClipboard } from '../../src/utils/clipboard.js';
 
 /**
- * 刚好够用的页面：元素可见、位置固定、不是受控编辑器；记下逐字输入写了什么，
- * 回读输入框的值时把它交回去。
+ * 刚好够用的页面：元素可见、位置固定；记下逐字输入写了什么，回读输入框的值时把它交回去。
+ * kind 是元素探测（probeEditor）会给出的结论：
+ *   plain — 普通输入框；react — React 应用里的普通输入框（节点上挂着 fiber 键）；
+ *   rich — 富文本编辑器（ProseMirror 一族）。
  */
-function createPage(controlled = false) {
+function createPage(kind: 'plain' | 'react' | 'rich' = 'plain') {
   const state = { typed: '' };
+  const profile = kind === 'plain'
+    ? { react: false, richFamily: null, contenteditable: false, controlled: false }
+    : kind === 'react'
+      ? { react: true, richFamily: null, contenteditable: false, controlled: true }
+      : { react: true, richFamily: 'prosemirror', contenteditable: true, controlled: true };
   const page = {
     mouse: { click: vi.fn().mockResolvedValue(undefined) },
     keyboard: {
       type: vi.fn().mockImplementation(async (text: string) => { state.typed += text; }),
     },
     evaluate: vi.fn().mockImplementation(async (expr: string) => {
-      if (expr.includes('react')) {
-        return { react: controlled, richFamily: null, contenteditable: false, controlled };
-      }
+      if (expr.includes('react')) return profile;
       if (expr.includes("'not_found'")) return { ok: true, rect: { x: 10, y: 20, width: 120, height: 30 } };
       if (expr.includes('getBoundingClientRect')) return { x: 10, y: 20, width: 120, height: 30 };
       // 粘贴快通道刚贴完时的回读，和存活验证时的回读，写法不同
@@ -55,7 +60,7 @@ describe('XBROWSER_STEALTH and ordinary-input fast fill (#583)', () => {
   });
 
   it('by default ordinary inputs use plain trusted keyboard events (<200 chars), while click stays humanized', async () => {
-    const { page } = createPage(false);
+    const { page } = createPage('plain');
     const locator = new XBLocatorImpl(page, '#name');
 
     await locator.click();
@@ -69,7 +74,7 @@ describe('XBROWSER_STEALTH and ordinary-input fast fill (#583)', () => {
   });
 
   it('by default medium values (70 chars) on ordinary inputs also type plainly without touching the clipboard', async () => {
-    const { page } = createPage(false);
+    const { page } = createPage('plain');
     const value = 'x'.repeat(70);
 
     await new XBLocatorImpl(page, '#email').fill(value);
@@ -80,7 +85,7 @@ describe('XBROWSER_STEALTH and ordinary-input fast fill (#583)', () => {
   });
 
   it('by default very long values (>=200 chars) on ordinary inputs still use the paste fast path', async () => {
-    const { page, state } = createPage(false);
+    const { page, state } = createPage('plain');
     const value = 'x'.repeat(220);
     vi.mocked(pasteViaClipboard).mockImplementation(async () => { state.typed = value; });
 
@@ -90,20 +95,32 @@ describe('XBROWSER_STEALTH and ordinary-input fast fill (#583)', () => {
     expect(page.keyboard.type).not.toHaveBeenCalled();
   });
 
-  it('by default controlled/rich editors keep humanized typing rhythm and survival check', async () => {
-    const { page } = createPage(true);
+  // React 应用的每个节点上都挂着 fiber 键，普通受控 <input> 也是：它就是一个普通输入框，
+  // 真实键盘事件流本就是 React onChange 的入口——不再逐字睡节奏，也不再等 600ms 终验
+  it('by default a plain input on a React page is typed plainly and not re-verified', async () => {
+    const { page } = createPage('react');
+    await new XBLocatorImpl(page, '#name').fill('hello');
+    expect(pasteViaClipboard).not.toHaveBeenCalled();
+    expect(typedWith(page)).toEqual([{ stealth: false }]);
+    expect(page.waitForTimeout).not.toHaveBeenCalled();
+  });
+
+  it('by default rich editors keep humanized typing rhythm and the survival check', async () => {
+    const { page } = createPage('rich');
     await new XBLocatorImpl(page, '.ProseMirror').fill('hello');
     expect(pasteViaClipboard).not.toHaveBeenCalled();
     expect(typedWith(page)).toEqual([{ stealth: true }]);
+    // 存活验证：写完等一轮（verifyMs）再回读
+    expect(page.waitForTimeout).toHaveBeenCalled();
   });
 
   it('explicit XBROWSER_STEALTH=on restores humanized typing and >=40-char paste on ordinary inputs', async () => {
     process.env.XBROWSER_STEALTH = 'on';
-    const { page } = createPage(false);
+    const { page } = createPage('plain');
     await new XBLocatorImpl(page, '#name').fill('hi');
     expect(typedWith(page)).toEqual([{ stealth: true }]);
 
-    const { page: page2, state: state2 } = createPage(false);
+    const { page: page2, state: state2 } = createPage('plain');
     const longVal = 'x'.repeat(50);
     vi.mocked(pasteViaClipboard).mockImplementation(async () => { state2.typed = longVal; });
     await new XBLocatorImpl(page2, '#email').fill(longVal);
@@ -111,9 +128,9 @@ describe('XBROWSER_STEALTH and ordinary-input fast fill (#583)', () => {
   });
 
   // 修复前：这两处写死了 stealth: true，文档承诺的 XBROWSER_STEALTH=off 对 click / fill 不起作用
-  it('with the switch off both click and fill are plain even on controlled editors and long values', async () => {
+  it('with the switch off both click and fill are plain even on rich editors and long values', async () => {
     process.env.XBROWSER_STEALTH = 'off';
-    const { page } = createPage(true);
+    const { page } = createPage('rich');
     const locator = new XBLocatorImpl(page, '#name');
 
     await locator.click();
@@ -124,7 +141,7 @@ describe('XBROWSER_STEALTH and ordinary-input fast fill (#583)', () => {
     expect(clickStealth(page)).toBe(false);
     expect(typedWith(page)).toEqual([{ stealth: false }]);
 
-    const { page: page2 } = createPage(false);
+    const { page: page2 } = createPage('plain');
     const value = 'x'.repeat(250);
     await new XBLocatorImpl(page2, '#bio').fill(value);
     expect(pasteViaClipboard).not.toHaveBeenCalled();
