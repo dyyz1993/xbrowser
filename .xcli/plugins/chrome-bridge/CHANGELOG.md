@@ -2,6 +2,12 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [1.3.0] - 2026-12-09
+
+### Added
+
+- `janitor` 命令：把本机的 bridge 服务进程分成四类——现役（身份文件里的 pid，或同时监听双端口）/ 孤儿（同族但没有任何监听，或只绑了单端口的半死实例）/ 隔离实例（监听别的端口，不动）/ 无关（其它 `server.mjs`，例如 MCP 服务，绝不动）。默认只报告，`--kill` 才对孤儿发 SIGTERM；识别锚定完整路径段 `/bridge/server.mjs`，`zcode-official-bridge/server.mjs`、`mcp/server.mjs` 这类子串命中一律排除。现役的判定用到 bridge 服务写出的身份文件 `~/.xbrowser/chrome-bridge-server.json`，它由 npm 主包 1.48.0 起的 `bridge/server.mjs` 提供。（#623 / #624）
+
 ## [1.2.0] - 2026-12-09
 
 ### Added

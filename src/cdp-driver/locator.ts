@@ -31,7 +31,7 @@ const humanized = (): boolean => process.env.XBROWSER_STEALTH !== 'off';
 
 /**
  * 显式要求对普通 `<input>`/`<textarea>` 也启用逐字拟人节奏（如强风控站检测击键节奏 CV / 退格率）。
- * 默认模式下只有受控/富文本编辑器（React/Draft/ProseMirror/Quill/contenteditable）保留逐字拟人节奏，
+ * 默认模式下只有富文本家族 / contenteditable 保留逐字拟人节奏，
  * 普通输入框的短/中文本走真实 CDP 键盘流（isTrusted: true）不额外睡 25–1200ms/字（#583）。
  */
 const explicitHumanTyping = (): boolean =>
@@ -147,10 +147,15 @@ export class XBLocatorImpl implements XBLocator {
       const got = await readValue();
       return !(got === '' || got.length < expected.length * 0.5);
     };
+    // 需要按「娇气编辑面」对待的只有富文本家族和 contenteditable。探测里的 react 只说明「这个页面
+    // 是 React 渲染的」——React 应用的每个 DOM 节点上都挂着 fiber 键，普通受控 <input> 也是；
+    // 真实键盘事件流本就是 React onChange 的标准入口，不需要逐字拟人节奏，也不需要延时终验
+    // （否则 React 站点上每次 fill 仍是「逐字睡 4 秒 + 等 600 ms 验证」）。
+    const delicate = !!profile.richFamily || profile.contenteditable;
     // #583：普通 <input>/<textarea>（!profile.controlled）在默认模式下不再为短/中文本每字睡
     // 25–1200ms 或改写系统剪贴板：直接走真实 CDP keyboard.type({ stealth: false })（仍是
     // isTrusted: true 完整键盘事件流，通过字符级 beforeinput 校验），把 15 字符从 8–9 秒压到 ~0.4 秒；
-    // ≥200 字符大段正文仍走剪贴板粘贴快通道；受控/富文本编辑器或显式 XBROWSER_STEALTH=on|human|strict
+    // ≥200 字符大段正文仍走剪贴板粘贴快通道；富文本家族 / contenteditable 或显式 XBROWSER_STEALTH=on|human|strict
     // 继续保留逐字拟人节奏（与 ≥40 字符粘贴阈值）。
     const pasteThreshold = explicitHumanTyping() ? 40 : 200;
     const canFastPath =
@@ -175,11 +180,11 @@ export class XBLocatorImpl implements XBLocator {
         if (syn && (await survived(value))) return;
       } catch { /* fall through to typing */ }
     }
-    const useHumanTyping = humanized() && (profile.controlled || explicitHumanTyping());
+    const useHumanTyping = humanized() && (delicate || explicitHumanTyping());
     await this.page.keyboard.type(value, { stealth: useHumanTyping });
-    // 键盘流是完整真实事件流，常规站点无需终验；仅在受控家族上做最终
+    // 键盘流是完整真实事件流，常规站点无需终验；仅在富文本 / contenteditable 上做最终
     // 裁决（含升级重打一轮），防 Draft 式"连键盘流也被拒"的极端站点。
-    if (profile.controlled && verifyMs > 0 && !(await survived(value))) {
+    if (delicate && verifyMs > 0 && !(await survived(value))) {
       await this.click({ ...opts });
       await this.page.evaluate(`
         (function() {

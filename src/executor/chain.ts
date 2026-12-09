@@ -18,6 +18,7 @@ import { parseCommandChain, splitCommand, parseCommandArgs } from '../chain-pars
 import { findOrCreateBridgeSession } from '../browser/bridge-session.js';
 import { buildRestoreTips, buildSessionDiskMeta, SessionRestoreError } from '../browser/restore-types.js';
 import { getPluginLoader } from '../utils/plugin-singleton.js';
+import { getCommand } from '../commands/command-registry.js';
 import { checkPluginLoginRequired } from '../plugin/login-guard.js';
 import { loadHooks } from '../hooks/loader.js';
 import { parsePluginParams } from '../utils/plugin-params.js';
@@ -139,10 +140,10 @@ export async function executeChain(
           continue;
         }
 
-        const loader = await getPluginLoader();
-        const internalLoader = loader.getCore().loader;
-        const resolvedName = loader.resolveSiteName(cmdName);
-        const site = resolvedName ? internalLoader.getSite(resolvedName) : undefined;
+        // 内置命令不必为了「查它是不是插件命令」把全部插件扫一遍：扫描要用 jiti 把一百多个
+        // 插件的 TS 源码现转译，每个 CLI 进程一次约 0.8 秒（基准机 profile 实测占链进程 CPU 的
+        // 九成），而由内置命令组成的链一步插件都用不上。先查内置注册表，查不到再问插件加载器。
+        const site = getCommand(cmdName) ? undefined : await lookupPluginSite(cmdName);
         if (site) {
           const pluginHandled = await executePluginChainStep({
             site,
@@ -228,6 +229,13 @@ function stoppedChain(
     stoppedAt,
     stoppedReason: reason,
   };
+}
+
+/** 这一步是不是插件命令：目录名别名 → 站点名 → 站点实例（不是插件时 undefined）。 */
+async function lookupPluginSite(cmdName: string): Promise<SiteInstance | undefined> {
+  const loader = await getPluginLoader();
+  const resolvedName = loader.resolveSiteName(cmdName);
+  return resolvedName ? loader.getCore().loader.getSite(resolvedName) : undefined;
 }
 
 interface PluginChainContext {
