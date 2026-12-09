@@ -30,6 +30,24 @@ description: >
 
 ---
 
+## How to work (read this first)
+
+A round trip to the model costs seconds; a command costs milliseconds. **Per call, do what you can already plan, and read the page once, at the end.**
+
+1. **Several steps, one call.** Steps that do not depend on reading the page in between go in one call: a chain (`xbrowser "goto https://x.test && click '#go' && text"`) when they are fixed; a script (`xbrowser code <<'EOF' … EOF`, see [Script](#script-loops-and-conditions-in-one-call)) when there is a loop, a condition or data to collect.
+2. **Act, wait for the result, then look — in the same call.** After a click or a `goto`, wait for the thing you expect (`wait <selector>`, `waitFor --text …`), then read (`snapshot`, `text`, `eval`) in that same call: `xbrowser "click '#next' && wait '.results.loaded' && snapshot"`.
+3. **No fixed sleeps.** `waitForTimeout` is a guess: it costs a round trip and tells you nothing. `goto` already waits for the page to load, and `click` / `fill` / `wait` already wait for their element. Wait for a condition instead.
+4. **Do not scroll before a click or a fill**: they scroll the target into view themselves.
+5. **Read the cheapest thing that answers the question.** A `snapshot` before a screenshot; `eval` to filter inside the page and return only what is needed; `--selector` to narrow `text` / `html`. Output over ~8,000 characters is cut (the full text goes to a file).
+6. **Refs from a snapshot stay valid across actions**: `@e5` from the last snapshot can be clicked right after a fill. Take a new snapshot only when the page changed in a way that matters.
+7. **Done means done.** Once the page shows the result, report it; do not confirm it a second way. Close the session when the task is over (`xbrowser session close --session <name>`); on `--cloud` it is billed per minute.
+
+Over MCP the same rules apply: `browser_batch` for steps you can plan, `browser_wait_for` with `text` rather than a fixed `time`.
+
+Developing xbrowser itself (architecture, build, plugins) starts at [Architecture Overview](#architecture-overview).
+
+---
+
 ## Architecture Overview
 
 ```
@@ -317,9 +335,13 @@ EOF
 ```
 
 - Every `xb` call is one command on the session, sent to the daemon like the same command typed on the command line. A command that fails throws; the script can catch it and go on.
-- `xb.goto(url)`, `xb.click(selector)`, `xb.fill(selector, value)`, `xb.eval(script | fn, ...args)`, `xb.text(selector)`, `xb.snapshot()`, `xb.wait(selector)`, `xb.sleep(ms)`, `xb.scroll(distance)`. `title` / `url` / `text` / `html` give a string, `eval` gives the page value.
+- `xb.goto(url)`, `xb.click(selector)`, `xb.fill(selector, value)`, `xb.eval(script | fn, ...args)`, `xb.text(selector)`, `xb.snapshot()`, `xb.wait(selector, { timeout })`, `xb.sleep(ms)`, `xb.scroll(distance)`. `title` / `url` / `text` / `html` give a string, `eval` gives the page value.
+- `xb.snapshot()` gives the compact text the CLI prints, refs written `@eN`, ready for `xb.click('@e5')`; `xb.snapshot({ structured: true })` gives the data object.
+- `xb.fetch(url, { method, headers, json, timeout })` makes a request **from the page**: its cookies, relative URLs resolved against it. To call a site's API under the user's login, prefer it over clicking through the UI.
+- `xb.help('click')` prints the usage of one method to stderr; `xb.help()` prints them all.
 - **Anything else goes through `xb.cli('<command line>')`**, typed as on the command line (`tab switch --index 2`, plugin commands too).
 - stdout is the value the script returns (JSON unless it is a string); `console.log` in the script and a one-line summary go to stderr. `--json` prints the envelope.
+- A call the script forgot to `await` is still waited for at the end; if it failed, that is the failure of the script and the error says so. `document` / `window` exist only in the page — put them in `xb.eval(() => …)`.
 - Give the script inline, with `--file`, or on stdin. `--timeout <ms>` (default 300000) and `--max-steps <n>` (default 1000) stop a runaway script.
 - Not a sandbox: the script runs on the machine `xbrowser` runs on. Use it when you can run shell; over MCP, `browser_batch` is the way to take several steps in one call.
 - Full method list: `xbrowser code --help`, [docs/code.md](../docs/code.md).
@@ -344,7 +366,7 @@ xbrowser preview --session s1  # Preview specific session
 
 `claude mcp add xbrowser -- xbrowser mcp` exposes both Playwright-named tools (`browser_click`, `browser_type`, `browser_evaluate`, `browser_tabs`, …) and xbrowser's original tools (`browser_navigate`, `browser_act`, `browser_read`, `browser_snapshot`, `browser_screenshot`, `browser_network`, `browser_replay`, `browser_batch`). Every browser tool accepts `session` (default `mcp`) and `bridge` (boolean):
 
-- **Several steps in one call**: `browser_batch` takes `{ steps: [{ command, args }] }`, runs them in order and stops at the first failure; every step reports whether it succeeded and only the last one carries data. Use it whenever the next steps do not depend on reading the page in between — a round trip to the model costs seconds, a batched step costs milliseconds.
+- **Several steps in one call**: `browser_batch` takes `{ steps: [{ command, args }] }`, runs them in order and stops at the first failure; every step reports whether it succeeded and only the last one carries data. Use it whenever the next steps do not depend on reading the page in between — a round trip to the model costs seconds, a batched step costs milliseconds. Put the wait for the result and the read at the end of the batch (`wait` on a selector, then `snapshot`); wait on a condition, not on a fixed time.
 - **Managed browser (default)**: omit `bridge` to auto-launch a headless browser.
 - **User's own Chrome (all logins)**: pass `bridge: true` on the first call (sticky on that session, same as CLI `--bridge`), or opt in globally with `xbrowser config set mcp.defaultChannel bridge` / `XBROWSER_MCP_CHANNEL=bridge` (override per call with `bridge: false`).
 - **Existing `--cdp` session**: pass `session` matching a session already created via CLI `--cdp`.

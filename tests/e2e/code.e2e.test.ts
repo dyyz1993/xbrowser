@@ -80,8 +80,22 @@ async function freePort(): Promise<number> {
 
 beforeAll(async () => {
   if (!runnable) return;
-  server = createServer((_req, res) => {
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+  server = createServer((req, res) => {
+    if (req.url === '/api/who') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ cookie: req.headers.cookie ?? '' }));
+      return;
+    }
+    if (req.url === '/api/echo') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        res.writeHead(201, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ method: req.method, body: chunks.join('') }));
+      });
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': 'sid=e2e-123; Path=/' });
     res.end(`<!doctype html><html><head><title>Code Page</title></head><body style="margin:40px">
       <h1 id="h">Code heading</h1>
       <input id="q">
@@ -121,7 +135,7 @@ maybeDescribe('xbrowser code', () => {
     expect(r.code, `stdout:\n${r.out}\nstderr:\n${r.err}`).toBe(0);
     // 4 次点击、4 次数数：十次往返的事，一次做完
     expect(r.out.trim()).toBe('10');
-    expect(r.err.trim()).toMatch(/^\[code\] 8 steps · \d+\.\d\ds$/);
+    expect(r.err.trim()).toMatch(/^\[code\] 8 steps · \d+\.\d\ds · session code-e2e$/);
     // 页面真的到了那个状态
     const items = await runCli([...sess, 'eval', 'document.querySelectorAll("#list li").length', '--json']);
     expect(JSON.parse(items.out).data.result).toBe(10);
@@ -251,6 +265,68 @@ maybeDescribe('xbrowser code', () => {
     expect(r.code, r.err).toBe(0);
     expect(r.out.trim()).toBe('Code Page');
     expect(r.err).toContain('working on ' + pageUrl);
+  }, 60_000);
+
+  it('gives the snapshot as the text the CLI prints, and its refs work right away', async () => {
+    const r = await runCli([...sess, 'code', `
+      await xb.goto(${JSON.stringify(pageUrl)});
+      const snap = await xb.snapshot();
+      const ref = /@(e\\d+) \\[button\\] "more"/.exec(snap)?.[1];
+      await xb.click('@' + ref);
+      // 动作、等结果、再看：一次调用
+      await xb.wait('#list li:nth-child(4)', { timeout: 3000 });
+      const after = await xb.snapshot();
+      const data = await xb.snapshot({ structured: true });
+      return { head: snap.split('\\n')[0], ref, items: await xb.eval('document.querySelectorAll("#list li").length'), dataKeys: Object.keys(data), compactAgain: after.split('\\n')[0] };
+    `]);
+    expect(r.code, `stdout:\n${r.out}\nstderr:\n${r.err}`).toBe(0);
+    const out = JSON.parse(r.out);
+    // 点一下「more」多出 3 条
+    expect(out).toMatchObject({ head: 'Page: Code Page', items: 4, compactAgain: 'Page: Code Page' });
+    expect(out.ref).toMatch(/^e\d+$/);
+    expect(out.dataKeys).toEqual(expect.arrayContaining(['targets', 'compact', 'total']));
+    expect(r.err.trim()).toMatch(/^\[code\] 7 steps · .+s · session code-e2e$/);
+  }, 60_000);
+
+  it('makes a request from the page, with its cookies', async () => {
+    const r = await runCli([...sess, 'code', `
+      await xb.goto(${JSON.stringify(pageUrl)});
+      const who = await xb.fetch('/api/who');
+      const echo = await xb.fetch('/api/echo', { method: 'POST', json: { limit: 3 } });
+      return { who, echo };
+    `]);
+    expect(r.code, `stdout:\n${r.out}\nstderr:\n${r.err}`).toBe(0);
+    const out = JSON.parse(r.out);
+    expect(out.who).toMatchObject({ ok: true, status: 200, statusText: 'OK', url: expect.stringContaining('/api/who'), body: '{"cookie":"sid=e2e-123"}', truncated: false });
+    expect(out.echo).toMatchObject({ ok: true, status: 201, body: '{"method":"POST","body":"{\\"limit\\":3}"}' });
+  }, 60_000);
+
+  it('says what to do when the script uses something that only exists in the page', async () => {
+    const r = await runCli([...sess, 'code', 'return document.title;']);
+    expect(r.code).toBe(1);
+    expect(r.out).toBe('');
+    expect(r.err).toContain('Error: document is not defined. "document" exists only inside the page.');
+    expect(r.err).toContain('xb.eval(() => document.title)');
+  }, 60_000);
+
+  it('waits for a call the script forgot to await, and reports its failure as the failure of the script', async () => {
+    const forgot = await runCli([...sess, 'code', "xb.wait('#nope', { timeout: 300 }); return await xb.title();"]);
+    expect(forgot.code).toBe(1);
+    expect(forgot.out).toBe('');
+    expect(forgot.err).toContain('Error: wait failed:');
+    expect(forgot.err).toContain('from an xb call the script did not await');
+
+    // 没等但成功了：照常算一步，不碍事
+    const fine = await runCli([...sess, 'code', "xb.title(); return 'ok';"]);
+    expect(fine.code, fine.err).toBe(0);
+    expect(fine.out.trim()).toBe('ok');
+  }, 60_000);
+
+  it('prints its help on stderr', async () => {
+    const r = await runCli([...sess, 'code', "xb.help('fetch'); return 'ok';"]);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out.trim()).toBe('ok');
+    expect(r.err).toContain('xb.fetch(url[, { method, headers, body | json, timeout }])');
   }, 60_000);
 
   it('starts the daemon itself when none is warm', async () => {

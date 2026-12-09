@@ -49,19 +49,23 @@ EOF
 | `xb.press([selector,] key)` | `press` | `{ key }` |
 | `xb.text([selector])` / `xb.html([selector])` | `text` / `html` | 字符串 |
 | `xb.eval(script)` / `xb.eval(fn, ...args)` | `eval` | 页面里的值 |
-| `xb.snapshot([options])` | `snapshot` | `{ url, title, total, targets: [...] }` |
+| `xb.snapshot([options])` | `snapshot` | 命令行打印的那份紧凑文本（引用写成 `@eN`，可以直接拿去点）；`{ structured: true }` 才给数据对象 |
 | `xb.wait(selector[, { timeout }])` | `wait` | `{ selector, found }` |
 | `xb.sleep(ms)` | `waitForTimeout` | 命令的 data |
 | `xb.scroll([direction,] distance)` | `scroll` | 命令的 data |
 | `xb.mouse(action, x, y)` | `mouse` | 命令的 data |
 | `xb.screenshot([output \| { path, fullPage, base64 }])` | `screenshot` | `{ output, format, size }` |
 | `xb.setViewport(width, height \| { width, height, isMobile, hasTouch })` | `set-viewport` | `{ width, height }` |
+| `xb.fetch(url[, { method, headers, body \| json, timeout }])` | 在页面里发请求 | `{ ok, status, statusText, url, headers, body }` |
+| `xb.help([方法名])` | — | 把用法打到 stderr，自己不返回东西 |
 | `xb.cli('<命令行>')` | 任何命令 | 见下 |
 
 - `xb.eval` 收一段在页面里跑的脚本（可以多行、可以 `return`），也收一个函数并把它后面的参数带进页面：`xb.eval((n) => n + 1, 5)`。要进 iframe：`xb.eval(script, { frame: 'captcha.example.com' })`。
 - **`xb.cli`**：任何一条 xbrowser 命令行，写法和命令行里完全一样，插件命令也算：`await xb.cli('tab switch --index 2')`。只有一条命令时返回它的 data、失败就抛；用 `&& , ->` 串起来的链返回 `{ success, steps, stoppedReason }`，成败由脚本自己看。
 - Playwright 里同名同义的叫法也认：`reload`、`goBack`、`goForward`、`textContent`、`innerHTML`、`evaluate`、`waitForSelector`、`selectOption`、`setViewportSize`，参数形状和对应命令一致。
 - `xb.wait` 等的是选择器；要等一段时间用 `xb.sleep(ms)`。
+- **`xb.fetch`** 在页面里发请求：带着页面的 cookie 和 Service Worker，相对地址按页面解析。要带登录态调站点接口时用它，比开页面点来点去快（弱风控站点优先走接口）。`json: { … }` 会替你序列化；正文超过 20 万字符截断并标 `truncated`。
+- 一份快照里的引用连着用：`xb.click('@e5')` 之后 `@e6` 还在，中间不用重新快照。
 
 ## 哪一步没成功
 
@@ -72,7 +76,9 @@ Error: click failed: Element not found: #nope
   ⚠️ 页面上没有这个元素。下一步（挑一个）：…
 ```
 
-错误里有 daemon 给这一步的提示；脚本自己抛的错会带它在脚本里的行号。脚本可以自己接住它接着走，和命令行里 `||` 的另一边一样：
+错误里有 daemon 给这一步的提示；脚本自己抛的错会带它在脚本里的行号。顺手在脚本里写了 `document.title` 会得到一句指路：脚本跑在 Node 里，页面里的东西要写进 `xb.eval(() => …)`。
+
+脚本可以自己接住它接着走，和命令行里 `||` 的另一边一样：
 
 ```js
 try { await xb.click('#close-banner'); } catch { /* 没有横幅，照常往下走 */ }
@@ -80,6 +86,8 @@ return await xb.title();
 ```
 
 步骤都成功了、但 daemon 给过提醒（比如某次点击走的是框架直调），提醒去重后打在 stderr 上。
+
+**忘了写 `await` 的调用不会被丢掉**：脚本跑完时还在路上的调用都会等完；其中有没有成功的，就是脚本的失败，错误里会说明是「一个没 await 的调用」。写 `await`，或者把它的 promise `return` 出去。
 
 ## 上限
 
@@ -89,6 +97,21 @@ return await xb.title();
 - `--max-steps <n>`：一段脚本最多发多少条命令，默认 1000。
 
 两个上限一碰到，之后每一步都抛错——脚本把它们接住也走不到下一步。
+
+## 一段脚本该怎么写
+
+一次往返几秒到十几秒，一条命令几十毫秒。能计划的几步写进一次调用，页面只读一次、放在最后：
+
+```js
+// 动作、等结果、再看：一次调用。不要「点一下 → 睡两秒 → 截图」三次调用
+await xb.click('#next');
+try { await xb.wait('.results.loaded', { timeout: 5000 }); } catch { /* 没等到也往下看 */ }
+return await xb.snapshot();
+```
+
+- 不要用固定等待去猜时间：`xb.wait` 等一个你知道会出现的元素，`goto` 自己会等页面加载完。
+- 点之前不用先滚动，`click` / `fill` 自己会把目标滚进视口。
+- 只取下一步要用的东西：在 `xb.eval` 里先筛再返回，别把整页带回模型。
 
 ## 它是什么、不是什么
 

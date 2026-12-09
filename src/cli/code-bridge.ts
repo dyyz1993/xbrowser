@@ -129,6 +129,8 @@ const NO_ARGS = new Set(['title', 'url', 'back', 'forward', 'refresh']);
 
 /** 只收一个选项对象的方法 */
 const OBJECT_ONLY = new Set(['snapshot']);
+/** `xb.snapshot({ structured: true })`：要结构化数据。这个开关是给桥接层看的，不发给 daemon */
+const BRIDGE_ONLY_OPTIONS = new Set(['structured']);
 
 /**
  * 方法的另一种叫法：连字符命令的驼峰写法，加上 Playwright Page 上同名同义的方法——
@@ -160,6 +162,32 @@ const UNWRAP: Record<string, string> = {
   eval: 'result',
 };
 
+/** xb.fetch 等页面多久、返回的正文最多带回多少字符 */
+const FETCH_TIMEOUT_MS = 30_000;
+const FETCH_BODY_CAP = 200_000;
+
+/** `xb.help()` 打出来的那一段；`xbrowser code --help` 的用法里也是它 */
+export const CODE_METHODS = `Methods. Strings and numbers fill the named slots in order; an object supplies options by their flag names:
+  xb.goto(url)          xb.open(url)        xb.title()          xb.url()
+  xb.back()             xb.forward()        xb.refresh()
+  xb.click(selector)    xb.dblclick(selector)  xb.hover(selector)  xb.check(selector)  xb.uncheck(selector)
+  xb.fill(selector, value)  xb.type(selector, text)  xb.press([selector,] key)  xb.select(selector, value)
+  xb.text([selector])   xb.html([selector]) xb.eval(script | fn, ...args)  xb.snapshot([options])
+  xb.wait(selector[, { timeout }])  xb.sleep(ms)  xb.scroll([direction,] distance)
+  xb.mouse(action, x, y)   xb.screenshot([output | { path, fullPage, base64 }])
+  xb.setViewport(width, height | { width, height, isMobile, hasTouch, deviceScaleFactor })
+  xb.fetch(url[, { method, headers, body | json, timeout }])
+    A request made from the page: its cookies, relative URLs resolved against it.
+    Gives { ok, status, statusText, url, headers, body }.
+  xb.cli('<command line>')
+    Any other command, typed as on the command line. One command returns its data and throws when it fails;
+    a chain (&& , ->) returns its steps as they are.
+  xb.help([method])     Print this list, or the lines for one method. It prints; do not wrap it in console.log.
+Playwright's names work too where they mean the same: reload, goBack, goForward, textContent, innerHTML,
+evaluate, waitForSelector, selectOption, setViewportSize.
+title, url, text and html return a string; eval returns the page value; snapshot returns the compact text the
+CLI prints (refs are written @eN, ready for a click); xb.snapshot({ structured: true }) returns its data object.`;
+
 /** 给成了数字字符串的数值参数（从页面文字里读出来的那种）转成数字，别让参数校验去拒 */
 const NUMERIC = new Set(['width', 'height', 'x', 'y', 'timeout', 'distance', 'delay']);
 
@@ -182,7 +210,11 @@ for (const [method, command] of Object.entries(METHOD_ALIASES)) {
 export interface Xb {
   /** 任何一条 xbrowser 命令行，写法和命令行里一样；用 && , -> 串起来的链返回它的步骤 */
   cli(...args: unknown[]): Promise<unknown>;
-  [method: string]: (...args: unknown[]) => Promise<unknown>;
+  /** 在页面里发请求（带着它的 cookie 和 Service Worker，相对地址按页面解析）：`xb.fetch(url, { method, headers, body | json, timeout })` */
+  fetch(...args: unknown[]): Promise<unknown>;
+  /** 把方法的用法打到 stderr：`xb.help()` 全部，`xb.help('click')` 只看这一个 */
+  help(...args: unknown[]): undefined;
+  [method: string]: (...args: unknown[]) => unknown;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -270,6 +302,7 @@ export function commandParams(command: string, args: unknown[]): Record<string, 
   }
 
   if (command !== 'eval' && values.length > positionalLimit(command)) throw shapeError(command);
+  for (const key of BRIDGE_ONLY_OPTIONS) delete params[key];
 
   if ((command === 'goto' || command === 'open') && typeof params.url === 'string') params.url = normalizeGotoUrl(params.url);
   if (NORMALIZED_SELECTOR.has(command) && typeof params.selector === 'string') params.selector = normalizeSelector(params.selector);
@@ -282,7 +315,13 @@ export function commandParams(command: string, args: unknown[]): Record<string, 
   return params;
 }
 
-function unwrap(command: string, data: unknown): unknown {
+function unwrap(command: string, data: unknown, structured = false): unknown {
+  // snapshot 默认给命令行打印的那份紧凑文本：引用写成 @eN，可以直接拿去点。targets 里每个引用的 nodeToken、
+  // docToken 是给失效判断用的，模型用不上——一份 7 个可操作元素的页面，整份对象 1,584 字符，紧凑文本 219 个
+  if (command === 'snapshot') {
+    if (structured) return data;
+    return isPlainObject(data) && typeof data.compact === 'string' ? data.compact : data;
+  }
   const key = UNWRAP[command];
   if (key && isPlainObject(data) && key in data) return data[key];
   return data;
@@ -334,16 +373,20 @@ interface DaemonReply {
 
 /**
  * 脚本里用的 `xb`。每调一次方法发一条命令；哪一步没成功就抛，脚本想接着走自己接。
+ * `drain`：脚本跑完时还在路上的调用都等完，把其中第一个没成功的交回来——脚本忘了 await 的那种
+ * （`xb.click('#a'); return await xb.title();`）不该变成一段没人接的拒绝，也不该悄悄丢掉。
  */
-export function createXb(config: CodeConfig, budget: Budget): Xb {
-  const call = async (method: 'exec' | 'chain', params: Record<string, unknown>): Promise<DaemonReply> => {
+export function createXbWithDrain(config: CodeConfig, budget: Budget): { xb: Xb; drain: () => Promise<unknown> } {
+  const inFlight = new Set<Promise<unknown>>();
+  const call = async (method: 'exec' | 'chain', params: Record<string, unknown>, waitMs = 0): Promise<DaemonReply> => {
     const limit = hitLimit(budget);
     if (limit) throw new CodeLimitError(limit);
     budget.steps += 1;
 
+    // 命令自己设了多长的等待（wait 的 timeout、xb.fetch 的超时），RPC 就至少等这么久
     const own = isPlainObject(params.params) && typeof params.params.timeout === 'number' && Number.isFinite(params.params.timeout)
       ? params.params.timeout + 5_000
-      : 0;
+      : waitMs;
     // 第一步可能带着浏览器冷启动：下限和单命令、链的转发一样；命令自己设了更长的等待、脚本还剩很多时间，也等得起
     const timeoutMs = Math.max(withLaunchTimeout(120_000), own, budget.deadline - Date.now());
     const reply = await httpPostRpc<DaemonReply>(config.port, JSON.stringify({ method, params }), timeoutMs);
@@ -356,6 +399,28 @@ export function createXb(config: CodeConfig, budget: Budget): Xb {
     if (Array.isArray(result?.steps) && result.steps.length > 1) budget.steps += result.steps.length - 1;
     return result;
   };
+  /** 发出去的调用都记着：脚本没 await 它也等到底，失败由 drain 交回脚本 */
+  const tracked = <T>(work: Promise<T>): Promise<T> => {
+    const watched = work.then(
+      (value) => {
+        inFlight.delete(watched);
+        return value;
+      },
+      (err: unknown) => {
+        inFlight.delete(watched);
+        throw err;
+      },
+    );
+    inFlight.add(watched);
+    // 挂一个空的接法：没被 await 的调用失败时，不该变成一段没人接的拒绝把进程带崩；要交回去的错由 drain 给
+    watched.catch(() => undefined);
+    return watched;
+  };
+  const drain = async (): Promise<unknown> => {
+    const settled = await Promise.allSettled([...inFlight]);
+    const failed = settled.find((item) => item.status === 'rejected');
+    return failed && failed.status === 'rejected' ? failed.reason : undefined;
+  };
 
   const rpcParams = (extra: Record<string, unknown>): Record<string, unknown> => ({
     ...extra,
@@ -364,14 +429,82 @@ export function createXb(config: CodeConfig, budget: Budget): Xb {
     ...(Object.keys(config.env).length > 0 ? { env: config.env } : {}),
   });
 
-  const step = async (command: string, args: unknown[]): Promise<unknown> => {
+  /** 交给脚本的那个 promise：参数写错、没发出去就失败的调用也算在路上的，drain 一并接住 */
+  const handled = <T>(start: () => Promise<T>): Promise<T> => {
+    const launched = Promise.resolve().then(start);
+    return tracked(launched);
+  };
+
+  const step = async (command: string, args: unknown[], waitMs = 0): Promise<unknown> => {
     const cmdParams = commandParams(command, args);
-    const result = await call('exec', rpcParams({ command, params: cmdParams }));
+    // 桥接层自己的开关（structured）在发出去之前摘掉，这里先读出来
+    const structured = command === 'snapshot' && args.some((arg) => isPlainObject(arg) && arg.structured === true);
+    const result = await tracked(call('exec', rpcParams({ command, params: cmdParams }), waitMs));
     if (!result.success) {
       throw new CodeStepError(command, cmdParams, `${command} failed: ${result.message || 'Command failed'}`, result.tips);
     }
     collectWarnings(budget, result.tips);
-    return unwrap(command, result.data);
+    return unwrap(command, result.data, structured);
+  };
+
+  /** 在页面里 fetch：带 cookie、相对地址按页面解析。返回 { ok, status, statusText, url, headers, body } */
+  const fetchInPage = async (...args: unknown[]): Promise<unknown> => {
+    const url = args[0];
+    if (typeof url !== 'string' || !url.trim()) {
+      throw new TypeError('code: xb.fetch takes a URL, like xb.fetch("/api/items")');
+    }
+    const options = isPlainObject(args[1]) ? args[1] : {};
+    if (!isPlainObject(options.headers ?? {}) || (options.body !== undefined && typeof options.body !== 'string')) {
+      throw new TypeError('code: xb.fetch options are { method, headers (an object), body (a string) or json, timeout }. To send JSON pass json: { … }');
+    }
+    const timeout = typeof options.timeout === 'number' && Number.isFinite(options.timeout) && options.timeout > 0
+      ? options.timeout
+      : FETCH_TIMEOUT_MS;
+    const method = typeof options.method === 'string' && options.method.trim() ? options.method.toUpperCase() : 'GET';
+    const body = Object.hasOwn(options, 'json') ? JSON.stringify(options.json) : options.body;
+    const headers = isPlainObject(options.headers) ? options.headers : undefined;
+    const script = `(async () => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ${timeout});
+  try {
+    const response = await fetch(${JSON.stringify(url)}, {
+      method: ${JSON.stringify(method)},
+      ${headers ? `headers: ${JSON.stringify(headers)},` : ''}
+      ${body === undefined ? '' : `body: ${JSON.stringify(body)},`}
+      credentials: "include",
+      signal: controller.signal,
+    });
+    const text = await response.text();
+    return {
+      ok: response.ok,
+      status: response.status,
+      statusText: response.statusText,
+      url: response.url,
+      headers: Object.fromEntries(response.headers),
+      body: text.length > ${FETCH_BODY_CAP} ? text.slice(0, ${FETCH_BODY_CAP}) : text,
+      truncated: text.length > ${FETCH_BODY_CAP},
+    };
+  } catch (err) {
+    return { ok: false, error: err && err.name === "AbortError" ? ${JSON.stringify(`code: the request did not answer within ${timeout} ms`)} : String((err && err.message) || err) };
+  } finally {
+    clearTimeout(timer);
+  }
+})()`;
+    return step('eval', [script], timeout + 5_000);
+  };
+
+  /** 打到 stderr、自己不返回东西：不用 console.log 包它 */
+  const help = (...args: unknown[]): undefined => {
+    const name = args[0];
+    if (args.length === 0) {
+      console.error(CODE_METHODS);
+      return undefined;
+    }
+    if (typeof name !== 'string') throw new TypeError("code: xb.help takes a method name, like xb.help('click')");
+    const lines = CODE_METHODS.split('\n').filter((line) => line.includes(`xb.${name}(`));
+    console.error(lines.length > 0 ? lines.join('\n') : `code: there is no xb.${name}.
+${CODE_METHODS}`);
+    return undefined;
   };
 
   const cli = async (...args: unknown[]): Promise<unknown> => {
@@ -379,7 +512,7 @@ export function createXb(config: CodeConfig, budget: Budget): Xb {
     if (typeof line !== 'string' || !line.trim()) {
       throw new TypeError("code: xb.cli takes a command line, like xb.cli('tab list')");
     }
-    const result = await call('chain', rpcParams({ chain: line }));
+    const result = await tracked(call('chain', rpcParams({ chain: line })));
     const steps = Array.isArray(result.steps) ? result.steps : [];
     // 一条命令：就是一步，没成功照抛，返回值和同名简写方法一样。一条链：一串步骤，结果原样给脚本，不替它判断成败
     if (looksLikeChain(line)) return result;
@@ -397,7 +530,11 @@ export function createXb(config: CodeConfig, budget: Budget): Xb {
   };
 
   const known = [...METHODS.keys()].sort().join(', ');
-  return new Proxy({ cli } as Xb, {
+  const xb: Xb = new Proxy({
+    cli: (...args: unknown[]) => handled(() => cli(...args)),
+    fetch: (...args: unknown[]) => handled(() => fetchInPage(...args)),
+    help,
+  } as Xb, {
     get(target, name) {
       if (typeof name !== 'string') return undefined;
       const own = (target as Record<string, unknown>)[name];
@@ -410,9 +547,14 @@ export function createXb(config: CodeConfig, budget: Budget): Xb {
           throw new TypeError(`code: there is no xb.${name}. Shorthands: ${known}. For any other command use xb.cli('<command line>')`);
         };
       }
-      return (...args: unknown[]): Promise<unknown> => step(command, args);
+      return (...args: unknown[]): Promise<unknown> => handled(() => step(command, args));
     },
   });
+  return { xb, drain };
+}
+
+export function createXb(config: CodeConfig, budget: Budget): Xb {
+  return createXbWithDrain(config, budget).xb;
 }
 
 interface ScriptConsole {
@@ -447,13 +589,25 @@ function syntaxErrorAt(script: string): string | undefined {
   return undefined;
 }
 
+/** 只在页面里才有的全局名。脚本跑在 Node 里，模型顺手写了 `document.title` 会得到一句「document is not defined」——给它指路 */
+const PAGE_ONLY_GLOBALS = new Set([
+  'document', 'window', 'location', 'localStorage', 'sessionStorage', 'innerWidth', 'innerHeight', 'scrollX', 'scrollY', 'frames',
+]);
+
+function pageContextHint(message: string): string {
+  const match = /^([A-Za-z_$][\w$]*) is not defined\.?$/i.exec(message.trim());
+  if (!match || !PAGE_ONLY_GLOBALS.has(match[1])) return message;
+  return `${message}. "${match[1]}" exists only inside the page. Put that code in xb.eval(() => …), which runs in the page, `
+    + 'and return what you need from it. Example: xb.eval(() => document.title).';
+}
+
 function failureOf(err: unknown): CodeFailure {
   if (err instanceof CodeStepError) {
     return { message: err.message, step: { command: err.command, params: err.params }, tips: err.tips };
   }
   if (err instanceof CodeLimitError || err instanceof CodeRpcError) return { message: err.message };
   const error = err instanceof Error ? err : new Error(String(err));
-  return { message: error.message, location: locate(error) };
+  return { message: pageContextHint(error.message), location: locate(error) };
 }
 
 /**
@@ -506,8 +660,20 @@ export function runCodeScript(config: CodeConfig, script: string): Promise<CodeR
       error: (...args: unknown[]) => console.error(...args),
       debug: (...args: unknown[]) => console.error(...args),
     };
-    fn(createXb(config, budget), logger).then(
-      (value) => {
+    const { xb, drain } = createXbWithDrain(config, budget);
+    fn(xb, logger).then(
+      async (value) => {
+        // 脚本没 await 的调用（忘了，或者故意不等）：等它们跑完；其中有没成功的，就是脚本的失败
+        const unawaited = await drain();
+        if (unawaited !== undefined) {
+          const failure = failureOf(unawaited);
+          finish({
+            ok: false,
+            error: { ...failure, message: `${failure.message} — from an xb call the script did not await. Write await in front of it, or return its promise` },
+            steps: budget.steps,
+          });
+          return;
+        }
         if (budget.stopReason) {
           finish({ ok: false, error: { message: budget.stopReason }, steps: budget.steps });
           return;
@@ -529,6 +695,6 @@ export function runCodeScript(config: CodeConfig, script: string): Promise<CodeR
         finish({ ok: true, ...(json === undefined ? {} : { value: JSON.parse(json) }), steps: budget.steps });
       },
       (err: unknown) => finish({ ok: false, error: failureOf(err), steps: budget.steps }),
-    );
+    ).catch((err: unknown) => finish({ ok: false, error: failureOf(err), steps: budget.steps }));
   });
 }

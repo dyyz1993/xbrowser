@@ -428,7 +428,8 @@ export const TOOLS: McpTool[] = [
   {
     name: 'browser_wait_for',
     description:
-      'Wait for something: time (seconds), text to appear, or textGone to disappear. Exactly one.',
+      'Wait for something: text to appear, textGone to disappear, or time (seconds). Exactly one. '
+      + 'Prefer a condition over a fixed time: a fixed wait is a guess that tells you nothing.',
     inputSchema: {
       type: 'object',
       properties: {
