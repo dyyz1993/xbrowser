@@ -69,11 +69,11 @@ describe('chrome-bridge plugin', () => {
     (globalThis as unknown as { __fsRead: string }).__fsRead = 'THROW';
   });
 
-  it('registers all seven commands', () => {
+  it('registers the built-in commands (incl. janitor, #623)', () => {
     const { site, xcli } = makeMock();
     chromeBridge(xcli as never);
     expect(xcli.createSite).toHaveBeenCalledWith(expect.objectContaining({ name: 'chrome-bridge' }));
-    for (const name of ['serve', 'status', 'revive', 'exec', 'cdp', 'task', 'open', 'acceptance']) {
+    for (const name of ['serve', 'status', 'janitor', 'revive', 'exec', 'cdp', 'task', 'open', 'acceptance']) {
       expect(site.command).toHaveBeenCalledWith(name, expect.anything());
     }
   });

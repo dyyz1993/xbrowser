@@ -12,7 +12,9 @@ import type { XCLIAPI } from '@dyyz1993/xcli-core';
 import { ok, fail } from '@dyyz1993/xcli-core';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { bridgeHttpBase, bridgeHttpPort } from '../shared/bridge-endpoint.js';
+import { classifyBridgeServers, killPid, readIdentityPid } from './janitor-core.js';
 
 // 端点来自所有 bridge 相关代码共用的 bridge-endpoint（XBROWSER_BRIDGE_HTTP 开关）。
 // WS 端口 = HTTP 端口 - 1，与 server.mjs 的约定一致。
@@ -306,6 +308,62 @@ export default function (xcli: XCLIAPI): void {
       const r = await fetchBridgeStatus();
       if (!r) return fail('bridge 未启动：先跑 xbrowser chrome-bridge serve');
       return ok(r);
+    },
+  });
+
+  site.command('janitor', {
+    description: '清理 chrome-bridge 服务的孤儿进程（#623）：只碰「命令行=bridge/server.mjs 全路径」的进程，且只杀没有任何监听端口（或只绑了单端口的半死实例）的孤儿；现役桥（双端口/身份文件指向）一定保留。其它叫 server.mjs 的进程（MCP 服务等）绝不动。默认只报告，加 --kill 才动手',
+    result: z.object({
+      active: z.array(z.number()),
+      orphans: z.array(z.number()),
+      killed: z.array(z.number()),
+      unrelatedCount: z.number(),
+      note: z.string().optional(),
+    }),
+    scope: 'project',
+    parameters: z.object({
+      kill: z.boolean().optional().default(false).describe('默认只报告（dry-run）；true 才真的 SIGTERM 孤儿'),
+    }),
+    examples: [
+      { cmd: 'xbrowser chrome-bridge janitor', description: '报告现役与孤儿' },
+      { cmd: 'xbrowser chrome-bridge janitor --kill', description: '终止孤儿（现役一定保留）' },
+    ],
+    handler: async (params) => {
+      const pids = execFileSync('pgrep', ['-f', 'bridge[/]server\\.mjs'], { encoding: 'utf8' })
+        .split('\n').map((s) => s.trim()).filter(Boolean);
+      const procs: Array<{ pid: number; cmdline: string; listen: string[] }> = [];
+      for (const pidStr of pids) {
+        const pid = Number(pidStr);
+        if (!Number.isFinite(pid) || pid === process.pid) continue;
+        let cmdline = '';
+        try { cmdline = execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }).trim(); } catch { continue; }
+        let listen: string[] = [];
+        try {
+          listen = execFileSync('lsof', ['-nP', '-p', String(pid)], { encoding: 'utf8' })
+            .split('\n').filter((l) => l.includes('LISTEN'))
+            .map((l) => (l.split(/\s+/)[8] || '').trim()).filter(Boolean);
+        } catch { /* lsof 失败按无监听处理（分类会判成孤儿，等下一轮再杀） */ }
+        procs.push({ pid, cmdline, listen });
+      }
+      const identityPid = readIdentityPid();
+      const { active, orphans, unrelatedCount } = classifyBridgeServers(
+        procs, { ws: BRIDGE_PORT, http: BRIDGE_PORT + 1 }, identityPid);
+      const killed: number[] = [];
+      if (params.kill) {
+        for (const o of orphans) {
+          try { killPid(o.pid); killed.push(o.pid); } catch { /* 已经退出了 */ }
+        }
+      }
+      const note = orphans.length === 0
+        ? '没有孤儿，现役桥运行中'
+        : params.kill ? `孤儿已终止 ${killed.length} 个` : `发现孤儿 ${orphans.length} 个；确认后加 --kill 终止（现役一定保留）`;
+      return ok({
+        active: active.map((p) => p.pid),
+        orphans: orphans.map((p) => p.pid),
+        killed,
+        unrelatedCount,
+        note,
+      });
     },
   });
 

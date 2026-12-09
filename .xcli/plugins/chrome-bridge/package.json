@@ -41,6 +41,7 @@
     "commands": [
       "serve",
       "status",
+      "janitor",
       "exec",
       "open",
       "tabs",
