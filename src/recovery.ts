@@ -14,6 +14,7 @@ import { WSServer } from './websocket-server.js';
 import { HumanInteractionManager } from './human-interaction.js';
 import { buildViewerUrl } from './utils/viewer-url.js';
 import type { Page } from './browser-shim.js';
+import { pref } from './utils/prefs.js';
 
 export interface RecoveryConfig {
   enabled: boolean;
@@ -24,10 +25,10 @@ export interface RecoveryConfig {
  * Get the current recovery configuration from environment variables.
  */
 export function getRecoveryConfig(): RecoveryConfig {
-  const val = process.env.XBROWSER_RECOVERY?.toLowerCase();
+  const val = pref('XBROWSER_RECOVERY')?.toLowerCase();
   return {
     enabled: val === 'true' || val === '1' || val === 'yes',
-    timeout: Math.max(10, parseInt(process.env.XBROWSER_RECOVERY_TIMEOUT || '120', 10)),
+    timeout: Math.max(10, parseInt(pref('XBROWSER_RECOVERY_TIMEOUT') || '120', 10)),
   };
 }
 

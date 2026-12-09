@@ -222,6 +222,22 @@ describe('a cloud session that did not get a login, in the --json envelope', () 
 
 // ── RPC 载荷：只有设置了的路由选项才随行 ──
 describe('--cloud on the RPC payload', () => {
+  it('carries the command-level switches the CLI has set, and nothing else', () => {
+    process.env.XBROWSER_STEALTH = 'off';
+    process.env.XBROWSER_CLOUD_API_KEY = 'not-a-switch';
+    try {
+      expect(buildExecRpcParams('title', {}, 'work', {})).toEqual({
+        command: 'title',
+        params: {},
+        session: 'work',
+        env: { XBROWSER_STEALTH: 'off' },
+      });
+    } finally {
+      delete process.env.XBROWSER_STEALTH;
+      delete process.env.XBROWSER_CLOUD_API_KEY;
+    }
+  });
+
   it('travels only when set, like the other routing options', () => {
     expect(buildExecRpcParams('title', {}, 'work', {})).toEqual({ command: 'title', params: {}, session: 'work' });
     expect(buildExecRpcParams('title', {}, 'work', { cloud: true })).toEqual({

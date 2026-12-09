@@ -51,6 +51,7 @@ import type {
   ExecutionResult,
   HookOutput,
 } from './executor/types.js';
+import { pref } from './utils/prefs.js';
 
 export { getPluginStorage, setWSServer } from './executor/foundation.js';
 export type { ChainExecutionResult, ChainStepResult, ExecutionResult, HookOutput };
@@ -671,7 +672,7 @@ export async function executeCommand(
     // Guard against infinite recursion: only attempt recovery once per
     // original invocation. The retried command carries _recoveryAttempted=true
     // so a second failure short-circuits to the normal error path.
-    if (session?.page && process.env.XBROWSER_RECOVERY && !extraOpts?._recoveryAttempted) {
+    if (session?.page && pref('XBROWSER_RECOVERY') && !extraOpts?._recoveryAttempted) {
       try {
         const { attemptRecovery } = await import('./recovery.js');
         const recovery = await attemptRecovery(

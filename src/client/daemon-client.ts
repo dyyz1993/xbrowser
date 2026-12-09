@@ -1,4 +1,5 @@
 import type { ExecutionResult } from '../executor.js';
+import { forwardedEnv } from '../utils/prefs.js';
 import { errMsg } from '../utils/error.js';
 import { withLaunchTimeout } from '../utils/launch-timeout.js';
 import { startDaemonProcess, stopDaemonProcess } from '../daemon/daemon.js';
@@ -309,6 +310,9 @@ export function buildExecRpcParams(
   if (routing.bridge) rpcParams.bridge = true;
   if (routing.headed) rpcParams.headed = true;
   if (routing.cloud) rpcParams.cloud = true;
+  // 单条命令前缀里的行为开关（XBROWSER_STEALTH=off …）随命令走：daemon 暖着时读不到 CLI 的环境
+  const env = forwardedEnv();
+  if (Object.keys(env).length > 0) rpcParams.env = env;
   return rpcParams;
 }
 
@@ -360,6 +364,8 @@ export async function forwardChain(
   if (cdpEndpoint) params.cdpEndpoint = cdpEndpoint;
   if (headed) params.headed = true;
   if (cloud) params.cloud = true;
+  const env = forwardedEnv();
+  if (Object.keys(env).length > 0) params.env = env;
   try {
     return await rpcCall('chain', params, withLaunchTimeout(120_000));
   } catch (e) {
@@ -368,7 +374,7 @@ export async function forwardChain(
 }
 
 export async function forwardManagedRun(chain: string, session: string, fileMode = false): Promise<import('../executor.js').ChainExecutionResult> {
-  return rpcCall('session:run', { chain, session, fileMode }, 20 * 60_000);
+  return rpcCall('session:run', { chain, session, fileMode, env: forwardedEnv() }, 20 * 60_000);
 }
 
 export async function forwardSessionState(action: 'save' | 'restore', session: string): Promise<unknown> {

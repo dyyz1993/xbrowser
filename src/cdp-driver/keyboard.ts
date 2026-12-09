@@ -7,6 +7,7 @@
 import type { XBKeyboard } from './types.js';
 import type { CDPConnection } from './connection.js';
 import { DEFAULT_STEALTH_CONFIG as STEALTH_CFG, typingDelay, rand as stealthRand } from './stealth.js';
+import { pref } from '../utils/prefs.js';
 
 export class XBKeyboardImpl implements XBKeyboard {
   private conn: CDPConnection;
@@ -42,7 +43,7 @@ export class XBKeyboardImpl implements XBKeyboard {
     // 按下→字符之间同样保持 keyPressDuration：d17 检测器统计的是页面全部
     // key 事件序列，rawKeyDown→char 连发仍算超快动作。
     if (mapping.text) {
-      if (process.env.XBROWSER_STEALTH !== 'off') {
+      if (pref('XBROWSER_STEALTH') !== 'off') {
         await sleep(stealthRand(...STEALTH_CFG.keyPressDuration));
       }
       await this.dispatchKeyEvent({
@@ -55,7 +56,7 @@ export class XBKeyboardImpl implements XBKeyboard {
     else {
       // 人类按键持续 50-110ms；零延迟的 down→up 连发是键盘行为检测的
       // "超快动作"特征（d17 攻防：36/38 动作 <30ms 被标记）
-      if (process.env.XBROWSER_STEALTH !== 'off') {
+      if (pref('XBROWSER_STEALTH') !== 'off') {
         await sleep(stealthRand(...STEALTH_CFG.keyPressDuration));
       }
     }
@@ -104,7 +105,7 @@ export class XBKeyboardImpl implements XBKeyboard {
 
   async type(text: string, opts: { delay?: number; stealth?: boolean } = {}): Promise<void> {
     // 默认启用 stealth 三层节奏（fast/normal/pause 分布，d17 验证 CV>0.5）
-    const stealth = opts.stealth ?? process.env.XBROWSER_STEALTH !== 'off';
+    const stealth = opts.stealth ?? pref('XBROWSER_STEALTH') !== 'off';
     const fixedDelay = opts.delay ?? 0;
 
     for (const char of text) {
@@ -202,7 +203,7 @@ export class XBKeyboardImpl implements XBKeyboard {
       downParams.nativeVirtualKeyCode = mapping.keyCode;
     }
     await this.dispatchKeyEvent(downParams);
-    if (process.env.XBROWSER_STEALTH !== 'off') {
+    if (pref('XBROWSER_STEALTH') !== 'off') {
       await sleep(stealthRand(...STEALTH_CFG.keyPressDuration));
     }
     await this.dispatchKeyEvent({
@@ -227,7 +228,7 @@ export class XBKeyboardImpl implements XBKeyboard {
     const bits = MODBIT[modifier] ?? 0;
     await this.dispatchKeyEvent({ type: 'rawKeyDown', key: m.key, code: m.code, ...(m.keyCode ? { windowsVirtualKeyCode: m.keyCode } : {}), modifiers: bits });
     await this.dispatchKeyEvent({ type: 'keyDown', key: k.key, code: k.code, ...(k.keyCode ? { windowsVirtualKeyCode: k.keyCode } : {}), modifiers: bits });
-    if (process.env.XBROWSER_STEALTH !== 'off') {
+    if (pref('XBROWSER_STEALTH') !== 'off') {
       await sleep(stealthRand(...STEALTH_CFG.keyPressDuration));
     }
     await this.dispatchKeyEvent({ type: 'keyUp', key: k.key, code: k.code, ...(k.keyCode ? { windowsVirtualKeyCode: k.keyCode } : {}), modifiers: bits });

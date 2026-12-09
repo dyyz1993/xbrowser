@@ -163,7 +163,19 @@ describe('tryFastPath (#582)', () => {
       command: 'click',
       error: 'Element not found: #nope',
     });
+    // 没设行为开关就不带 env 字段
+    expect(rpcRequests[0].params).not.toHaveProperty('env');
     expect(err).not.toHaveBeenCalled();
+
+    // 单条命令前缀里的行为开关随请求走：daemon 暖着时它读不到 CLI 的环境
+    process.env.XBROWSER_STEALTH = 'off';
+    try {
+      const hitOff = await tryFastPath(['--session', 'fast-s', 'click', '#go', '--json']);
+      expect(hitOff).toBe('fast:daemon:click');
+    } finally {
+      delete process.env.XBROWSER_STEALTH;
+    }
+    expect(rpcRequests[2].params).toMatchObject({ command: 'click', env: { XBROWSER_STEALTH: 'off' } });
   });
 
   it('returns null when daemon is not running so full router starts it', async () => {

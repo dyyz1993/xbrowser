@@ -99,6 +99,11 @@ XBROWSER_STEALTH=off xbrowser "goto https://example.com && click #btn"
 
 关闭后：不注入 init script、点击为直线轨迹、输入为固定间隔。**仅推荐在无反检测的内部页面使用。**
 
+前缀只作用于跟在它后面的那一条命令（命令链算一条），daemon 已经在跑的时候也一样；下一条不带前缀的命令回到默认。
+`XBROWSER_NEW_TAB_WAIT`、`XBROWSER_FILL_VERIFY_MS`、`XBROWSER_FILL_TYPE`、`XBROWSER_CHAIN_PACE`、`XBROWSER_HUMANIZE_CDP`、
+`XBROWSER_SCREENSHOT_QUALITY`、`XBROWSER_RECOVERY`、`XBROWSER_RECOVERY_TIMEOUT` 是同样的规矩：CLI 把它们随命令发给 daemon
+（名单在 `src/utils/prefs.ts`）。别的 `XBROWSER_*` 是进程级的——端口、极云浏览器的密钥、通道地址——只在 daemon 启动时读。
+
 ### 最佳实践
 
 ```bash

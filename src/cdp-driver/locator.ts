@@ -21,13 +21,14 @@ import type { ParsedRoleSelector } from './selector-utils.js';
 import { waitForActionable, scrollIntoView } from './actionability.js';
 import { queryJS, queryAllJS, parseRoleSelector } from './selector-utils.js';
 import { probeEditor } from './editor-profile.js';
+import { pref } from '../utils/prefs.js';
 
 /**
  * `XBROWSER_STEALTH=off` 关掉拟人化。mouse / keyboard 只在调用方没传 `stealth` 时才看这个环境变量，
  * 所以这里要跟着它传。文档承诺 `XBROWSER_STEALTH=off xbrowser click "#btn"` 是普通点击
  * （docs/stealth.md），以前这里写死了 `stealth: true`，开关够不到 click / fill（#583）。
  */
-const humanized = (): boolean => process.env.XBROWSER_STEALTH !== 'off';
+const humanized = (): boolean => pref('XBROWSER_STEALTH') !== 'off';
 
 /**
  * 显式要求对普通 `<input>`/`<textarea>` 也启用逐字拟人节奏（如强风控站检测击键节奏 CV / 退格率）。
@@ -35,9 +36,9 @@ const humanized = (): boolean => process.env.XBROWSER_STEALTH !== 'off';
  * 普通输入框的短/中文本走真实 CDP 键盘流（isTrusted: true）不额外睡 25–1200ms/字（#583）。
  */
 const explicitHumanTyping = (): boolean =>
-  process.env.XBROWSER_STEALTH === 'on'
-  || process.env.XBROWSER_STEALTH === 'human'
-  || process.env.XBROWSER_STEALTH === 'strict';
+  pref('XBROWSER_STEALTH') === 'on'
+  || pref('XBROWSER_STEALTH') === 'human'
+  || pref('XBROWSER_STEALTH') === 'strict';
 
 export class XBLocatorImpl implements XBLocator {
   protected page: XBPageImpl;
@@ -136,7 +137,7 @@ export class XBLocatorImpl implements XBLocator {
       (expr) => this.page.evaluate(expr),
       this._q(this.selector),
     );
-    const verifyMs = parseInt(process.env.XBROWSER_FILL_VERIFY_MS ?? '600', 10) || 600;
+    const verifyMs = parseInt(pref('XBROWSER_FILL_VERIFY_MS') ?? '600', 10) || 600;
     const readValue = (): Promise<string> => this.page.evaluate<string>(
       `(function(){ const el = ${this._q(this.selector)}; if (!el) return ''; const v = el.value !== undefined ? el.value : el.textContent; return v || ''; })()`,
     );
@@ -159,9 +160,9 @@ export class XBLocatorImpl implements XBLocator {
     // 继续保留逐字拟人节奏（与 ≥40 字符粘贴阈值）。
     const pasteThreshold = explicitHumanTyping() ? 40 : 200;
     const canFastPath =
-      process.env.XBROWSER_STEALTH !== 'off' &&
+      pref('XBROWSER_STEALTH') !== 'off' &&
       value.length >= pasteThreshold &&
-      process.env.XBROWSER_FILL_TYPE !== 'type' &&
+      pref('XBROWSER_FILL_TYPE') !== 'type' &&
       !profile.controlled; // 已知受控家族直接跳过粘贴（省一轮假成功+验证）
 
     // 长文本粘贴路径（d56）：大段正文走 OS 剪贴板 + 平台粘贴组合键（原生粘贴管线）。
