@@ -52,18 +52,28 @@ const PNG_SIGNATURE = '89504e470d0a1a0a';
 
 type Target = { tag: string; role: string; name: string; checked?: boolean };
 
+// 自托管 runner 忙的时候（实测负载 20 以上、几十个别的 Chrome 在跑），一个 Chrome 30 秒开不了调试端口：
+// 2026-12-09 PR #633 的 e2e 两次都挂在第一条 createSession。和 m5-human-gate 一样给启动 60 秒，
+// 钩子跟着放宽——这个文件里有五处各自起会话。
+vi.setConfig({ hookTimeout: 120_000 });
+
 let fixture: FixtureServer;
 let screenshotDir: string;
+let prevLaunchTimeout: string | undefined;
 
 beforeAll(async () => {
   fixture = await startE2eFixture();
   screenshotDir = mkdtempSync(join(tmpdir(), 'xbrowser-e2e-'));
+  prevLaunchTimeout = process.env.XBROWSER_LAUNCH_TIMEOUT;
+  process.env.XBROWSER_LAUNCH_TIMEOUT ??= '60000';
 });
 
 afterAll(async () => {
   await destroyBrowser();
   resetForTesting();
   await fixture?.close();
+  if (prevLaunchTimeout === undefined) delete process.env.XBROWSER_LAUNCH_TIMEOUT;
+  else process.env.XBROWSER_LAUNCH_TIMEOUT = prevLaunchTimeout;
   if (screenshotDir) rmSync(screenshotDir, { recursive: true, force: true });
 });
 
