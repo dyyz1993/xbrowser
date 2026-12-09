@@ -159,7 +159,10 @@ export function toReachableWsEndpoint(rawEndpoint: string, manager: string): { w
   return { wsEndpoint, machinePort };
 }
 
-/** Create a cloud session. Only the options that are set are sent — the manager rejects unknown fields. */
+/**
+ * Create a cloud session. Only the options that are set are sent — the manager rejects unknown fields.
+ * A bypass that the manager does not keep refuses the session (it is released first).
+ */
 export async function createCloudSession(
   cfg: CloudConfig,
   options: CloudCreateOptions = {},
@@ -177,8 +180,55 @@ export async function createCloudSession(
   if (typeof created.id !== 'string' || !created.id || typeof created.browserWSEndpoint !== 'string') {
     throw new Error('极云浏览器 manager did not return a session id and browserWSEndpoint');
   }
+  if (bypass.length > 0) {
+    // A manager that predates proxyBypass on this route takes the request and says nothing
+    // (measured 2026-12-05): its browser then goes through `proxy` for the bypassed hosts
+    // too, and a login carried into it is seen from the proxy's exit. Read back what it
+    // kept, and refuse the session rather than run it that way.
+    const refusal = bypassRefusal(await readKeptProxyBypass(cfg, created.id, fetchImpl), body.proxyBypass as string);
+    if (refusal) {
+      await releaseCloudSession(cfg, created.id, fetchImpl).catch(() => false);
+      throw new Error(refusal);
+    }
+  }
   const { wsEndpoint, machinePort } = toReachableWsEndpoint(created.browserWSEndpoint, cfg.manager);
   return { id: created.id, wsEndpoint, machinePort, manager: cfg.manager, createdAt: new Date().toISOString() };
+}
+
+/** What the manager says it kept of a session's `proxyBypass`. `unknown` is neither kept nor dropped. */
+type KeptProxyBypass = { kind: 'unknown' } | { kind: 'none' } | { kind: 'value'; value: string };
+
+/**
+ * The `proxyBypass` the manager kept for a session. The create reply carries no
+ * options; the session detail does (measured 2026-12-09). `unknown` when nothing
+ * could be read — no detail, no options, or the read itself failed — so that a
+ * manager with another shape is never taken for one that dropped the field.
+ */
+async function readKeptProxyBypass(cfg: CloudConfig, id: string, fetchImpl: CloudFetch): Promise<KeptProxyBypass> {
+  try {
+    const { data } = await call(cfg, 'GET', `/api/sessions/${encodeURIComponent(id)}`, undefined, fetchImpl, 20_000);
+    const options = (data as { options?: unknown } | null)?.options;
+    if (!options || typeof options !== 'object') return { kind: 'unknown' };
+    const value = (options as Record<string, unknown>)['proxyBypass'];
+    return typeof value === 'string' && value.trim() !== '' ? { kind: 'value', value } : { kind: 'none' };
+  } catch {
+    return { kind: 'unknown' };
+  }
+}
+
+/** The message to refuse the session with, or `undefined` when the manager kept the bypass that was sent. */
+function bypassRefusal(kept: KeptProxyBypass, sent: string): string | undefined {
+  if (kept.kind === 'unknown') return undefined;
+  if (kept.kind === 'none') {
+    return (
+      '极云浏览器 manager dropped proxyBypass: it would send the bypassed hosts through proxy as well. ' +
+      'Its REST API predates proxyBypass (playwright-user-sys 39173de) — upgrade it, or unset cloud.proxyBypass'
+    );
+  }
+  // the manager may echo the list in another order or case: the same hosts are the same bypass
+  const hosts = (list: string): string => list.split(',').map((host) => host.trim().toLowerCase()).filter(Boolean).sort().join(',');
+  if (hosts(kept.value) === hosts(sent)) return undefined;
+  return `极云浏览器 manager kept another proxyBypass than the one sent (${kept.value} for ${sent})`;
 }
 
 /**

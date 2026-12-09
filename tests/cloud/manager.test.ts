@@ -201,6 +201,83 @@ describe('createCloudSession', () => {
     expect(empty.calls[0].body).not.toHaveProperty('proxyBypass');
   });
 
+  it('reads the bypass back from the session detail, and reads nothing when no bypass was sent', async () => {
+    const created = { id: 's', browserWSEndpoint: 'ws://x:8083?sessionId=s' };
+    const proxied = fetchSteps(
+      { status: 201, body: { success: true, data: created } },
+      { status: 200, body: { success: true, data: { id: 's', options: { proxy: 'http://192.0.2.4:7890' } } } },
+    );
+    await createCloudSession(CFG, { proxy: 'http://192.0.2.4:7890' }, proxied.impl);
+    // the manager may echo the list in another order or case: the same hosts are the same bypass
+    const split = fetchSteps(
+      { status: 201, body: { success: true, data: created } },
+      {
+        status: 200,
+        body: { success: true, data: { id: 's', options: { proxy: 'http://192.0.2.4:7890', proxyBypass: 'Juejin.cn, xiaohongshu.com' } } },
+      },
+    );
+    const info = await createCloudSession(CFG, { proxy: 'http://192.0.2.4:7890', proxyBypass: ['xiaohongshu.com', 'juejin.cn'] }, split.impl);
+
+    expect(proxied.calls.map((c) => c.method)).toEqual(['POST']);
+    expect(split.calls.map((c) => `${c.method} ${c.url}`)).toEqual(['POST http://192.0.2.10:3011/api/sessions', 'GET http://192.0.2.10:3011/api/sessions/s']);
+    expect(info.id).toBe('s');
+  });
+
+  it('refuses the session and releases it when the manager dropped the bypass', async () => {
+    const created = { id: 's', browserWSEndpoint: 'ws://x:8083?sessionId=s' };
+    const f = fetchSteps(
+      { status: 201, body: { success: true, data: created } },
+      // what a manager older than proxyBypass on this route keeps: the proxy, without the bypass
+      {
+        status: 200,
+        body: { success: true, data: { id: 's', options: { proxy: 'http://192.0.2.4:7890', viewport: { width: 1920, height: 1080 } } } },
+      },
+      { status: 200, body: { success: true, data: {} } },
+    );
+    await expect(createCloudSession(CFG, { proxy: 'http://192.0.2.4:7890', proxyBypass: ['xiaohongshu.com'] }, f.impl)).rejects.toThrow(
+      /dropped proxyBypass.*unset cloud\.proxyBypass/,
+    );
+    expect(f.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'POST http://192.0.2.10:3011/api/sessions',
+      'GET http://192.0.2.10:3011/api/sessions/s',
+      'POST http://192.0.2.10:3011/api/sessions/s/release',
+    ]);
+  });
+
+  it('still refuses, with the same message, when the refused session cannot be released', async () => {
+    const f = fetchSteps(
+      { status: 201, body: { success: true, data: { id: 's', browserWSEndpoint: 'ws://x:8083?sessionId=s' } } },
+      { status: 200, body: { success: true, data: { id: 's', options: {} } } },
+      new Error('release ECONNRESET'),
+    );
+    await expect(createCloudSession(CFG, { proxyBypass: ['xiaohongshu.com'] }, f.impl)).rejects.toThrow(/dropped proxyBypass/);
+  });
+
+  it('refuses a manager that kept another bypass than the one sent', async () => {
+    const f = fetchSteps(
+      { status: 201, body: { success: true, data: { id: 's', browserWSEndpoint: 'ws://x:8083?sessionId=s' } } },
+      { status: 200, body: { success: true, data: { id: 's', options: { proxyBypass: 'example.com' } } } },
+      { status: 200, body: { success: true, data: {} } },
+    );
+    await expect(createCloudSession(CFG, { proxyBypass: ['xiaohongshu.com'] }, f.impl)).rejects.toThrow(
+      /another proxyBypass.*example\.com.*xiaohongshu\.com/,
+    );
+  });
+
+  it('keeps the session when the detail says nothing either way', async () => {
+    const created = { id: 's', browserWSEndpoint: 'ws://x:8083?sessionId=s' };
+    const shapes: Step[] = [
+      { status: 200, body: { success: true, data: { id: 's' } } }, // no options
+      { status: 200, body: { success: true, data: created } }, // a detail that answers like the create reply
+      { status: 500, body: { success: false, message: 'boom' } }, // the detail itself fails
+      new Error('detail ECONNRESET'),
+    ];
+    for (const shape of shapes) {
+      const f = fetchSteps({ status: 201, body: { success: true, data: created } }, shape);
+      await expect(createCloudSession(CFG, { proxyBypass: ['xiaohongshu.com'] }, f.impl)).resolves.toMatchObject({ id: 's' });
+    }
+  });
+
   it('turns the manager refusals into messages a caller can act on', async () => {
     const cases: Array<[Step, RegExp]> = [
       [{ status: 401, body: { success: false, message: '无效的 API Key' } }, /rejected the API key.*无效的 API Key/],
