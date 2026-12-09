@@ -2,6 +2,17 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；由 `npm run lint:changelog` 约束（版本条目齐全、格式、去重、降序）。
 
+## [1.48.0] - 2026-12-09
+
+### Added
+
+- **云端浏览器按站点分流代理 `cloud.proxyBypass`**：`xbrowser config set cloud.proxyBypass xiaohongshu.com,juejin.cn`（逗号分隔的字符串或列表；每项是主机名，含子域名，可带端口）让极云浏览器对这些域名直连、其余照旧走 `cloud.proxy`——Chrome 是规则分流（国外走代理、国内直连）时，搬过去的国内站登录态不再从代理出口被使用。建完会话会读回 manager 实际保留的选项：不支持该字段的旧版 manager（`playwright-user-sys` `39173de` 之前，会静默丢弃）会被拒绝并释放会话，而不是带着「全部流量走代理」的浏览器继续；读回不到任何信息时不拒绝。（#537 / PR #541）
+- **`xbrowser chrome-bridge janitor [--kill]`**（插件 `chrome-bridge` 1.3.0）：把本机的 bridge 服务进程分为现役 / 孤儿 / 隔离实例 / 无关四类，默认只报告，`--kill` 才对孤儿发 SIGTERM；识别锚定完整路径段 `/bridge/server.mjs`，其它 `server.mjs`（例如 ZCode 插件的 stdio MCP 服务）一律不动。bridge 服务在双端口都监听成功后写身份文件 `~/.xbrowser/chrome-bridge-server.json`，任一端口起不来就干净退出，不再留下「WS 起了、HTTP 没起」的半死实例。（#623 / PR #624）
+
+### Changed
+
+- **桥插件可在插件市场安装**：`chrome-bridge`、`login-bridge` 补齐上架所需的三件套（`CHANGELOG.md` / `MARKET_DESCRIPTION.md` / `LICENSE`）与命令、权限声明，此后随发版流水线上架；npm 用户 `xbrowser plugin install chrome-bridge` 与 `xbrowser plugin install login-bridge`（扩展在后者）即可得到桥命令与扩展。两者的访问面都是 `high`，非终端下要加 `--yes`。（PR #622）
+
 ## [1.47.0] - 2026-12-09
 
 ### Added
