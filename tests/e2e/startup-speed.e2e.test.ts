@@ -126,4 +126,30 @@ maybeDescribe('#582 warm daemon commands hit the zero-xcli-core fast path', () =
       if (existsSync(shotPath)) unlinkSync(shotPath);
     }
   }, 60_000);
+
+  // 近 30 天调用最多的两条慢路径内置命令（mouse 2,011 次、set-viewport 690 次）。右边的字符串是完整路由
+  // 在未改动的 master 上打印的原样输出（stdout 逐字抄录）。
+  it('set-viewport and mouse run via the fast path and print what the full router prints', async () => {
+    const sv = await runCli([...sess, 'set-viewport', '--width', '375', '--height', '667'], { XBROWSER_STARTUP_TIMING: '1' });
+    expect(sv.out).toBe('width: 375\nheight: 667\n');
+    expect(sv.err).toContain('path=fast:daemon:set-viewport');
+    // 真的生效了
+    expect(JSON.parse((await runCli([...sess, 'eval', 'window.innerWidth', '--json'])).out).data.result).toBe(375);
+
+    expect((await runCli([...sess, 'set-viewport', '--width=800', '--height=600', '--device-scale-factor', '2', '--is-mobile', '--has-touch'])).out)
+      .toBe('width: 800\nheight: 600\ndeviceScaleFactor: 2\nisMobile: true\nhasTouch: true\n');
+    expect((await runCli([...sess, 'set-viewport', '1280', '720'])).out).toBe('width: 1280\nheight: 720\n');
+
+    const mv = await runCli([...sess, 'mouse', 'move', '--x', '10', '--y', '20'], { XBROWSER_STARTUP_TIMING: '1' });
+    expect(mv.out).toBe('action: move\nx: 10\ny: 20\n');
+    expect(mv.err).toContain('path=fast:daemon:mouse');
+    expect((await runCli([...sess, 'mouse', 'wheel', '--x', '100', '--y', '100', '--delta-y', '300'])).out).toBe('action: wheel\nx: 100\ny: 100\n');
+    expect(JSON.parse((await runCli([...sess, 'mouse', 'click', '--x', '5', '--y', '5', '--button', 'right', '--steps', '3', '--json'])).out))
+      .toEqual({ success: true, command: 'mouse', data: { action: 'click', x: 5, y: 5 }, error: null, meta: { duration: expect.any(Number) } });
+
+    // 缺参数的交给完整路由：用法和报错都在，退出码 1
+    const bad = await runCli([...sess, 'set-viewport', '--width', 'abc', '--height', '600']);
+    expect(bad.code).toBe(1);
+    expect(bad.err).toContain('Usage: xbrowser set-viewport <width> <height>');
+  }, 60_000);
 });
