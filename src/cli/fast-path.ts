@@ -20,6 +20,8 @@ import { join } from 'node:path';
 import { version as cliVersion, buildId as cliBuildId } from '../version.js';
 import { wantsColor } from './color.js';
 import { markStartupPhase } from './startup-timing.js';
+import { launchTimeoutFromEnv } from '../utils/launch-timeout.js';
+import type { ChainExecutionResult } from '../executor.js';
 import { normalizeSelector } from '../utils/selector.js';
 
 interface TipLike {
@@ -761,6 +763,130 @@ function printTextModeWarnTips(tips: Array<string | TipLike> | undefined): void 
   }
 }
 
+/** `src/executor.ts` 里 isChainInput 的同构副本（那边在执行器里，薄入口导不进来）；tests 里有逐例对照 */
+const CHAIN_INPUT_RE = /\s&&\s|\|\|\s|\s;\s|;\s|\s,\s|\s\+\s|\s->\s/;
+
+export interface FastChain {
+  chain: string;
+  sessionName: string;
+}
+
+/**
+ * 一条带引号的命令链：`xbrowser "goto x && title"`。daemon 暖着时整条转给 daemon 跑（它的 chain RPC）。
+ * 只接能无歧义处理的形状——除 `--session` 外只有一个位置参数，且它是一条链；别的（`--json`、`--full`、
+ * `--cdp`、`--bridge`…，或 shell 把操作符拆成了独立的词）返回 null，退回完整路由。
+ */
+export function parseFastChain(argv: string[]): FastChain | null {
+  if (process.env.XBROWSER_FAST_CHAIN === 'off') return null;
+  // 这几个会改路由（连别的浏览器、极云、隐藏有头），只有完整路由懂
+  if (process.env.XBROWSER_CDP || process.env.XBROWSER_BRIDGE === '1' || process.env.XBROWSER_CLOUD === '1' || process.env.XBROWSER_HEADED === '1') return null;
+  let sessionName = process.env.XBROWSER_SESSION || 'default';
+  const positional: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token === '--session') {
+      const value = argv[++i];
+      if (value === undefined) return null;
+      sessionName = value;
+    } else if (token.startsWith('--session=')) {
+      const value = token.slice('--session='.length);
+      if (!value) return null;
+      sessionName = value;
+    } else if (token.startsWith('-')) {
+      return null;
+    } else {
+      positional.push(token);
+    }
+  }
+  if (positional.length !== 1) return null;
+  const chain = positional[0];
+  // 和 router 认链的条件一致：一个带空格的词、以字母开头、里面有链操作符
+  if (!/\s/.test(chain) || !/^[a-zA-Z]/.test(chain) || !CHAIN_INPUT_RE.test(chain)) return null;
+  return { chain, sessionName };
+}
+
+/**
+ * 打印一条链（文本模式）。格式与 `chain-output.ts` 的 printChainResult 相同：那边为了截断逻辑静态导入了
+ * xcli-core，薄入口导不得，所以返回值都小的链在这里按同一格式打印；有大到可能要截断的返回值，才去加载
+ * 那边的原函数——两边在同一条链上必须逐字一致（tests/e2e/fast-chain.e2e.test.ts 拿同一条链对过）。
+ */
+export async function printFastChain(result: ChainExecutionResult): Promise<'light' | 'full'> {
+  // 截断的上限是渲染后的字符数；JSON 长度过了上限的一半就不冒这个险
+  const light = result.steps.every((step) => step.success !== true || dataSize(step.data) <= resolveMaxChars() / 2);
+  if (!light) {
+    const { printChainResult } = await import('./chain-output.js');
+    printChainResult(result);
+    return 'full';
+  }
+  for (const step of result.steps) {
+    if (step.success) {
+      console.log(`[OK] ${step.raw}`);
+      if (step.data && typeof step.data === 'object') {
+        const d = step.data as Record<string, unknown>;
+        if ('success' in d && 'data' in d) {
+          const inner = d.data as Record<string, unknown> | undefined;
+          if (inner && typeof inner === 'object') {
+            for (const [k, v] of Object.entries(inner)) {
+              if (k !== 'ok') console.log(`     ${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`);
+            }
+          }
+        } else {
+          for (const [k, v] of Object.entries(d)) {
+            if (k !== 'ok') console.log(`     ${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`);
+          }
+        }
+      }
+      for (const tip of step.tips ?? []) {
+        const text = typeof tip === 'string' ? tip : (tip as { message?: string }).message;
+        if (text) console.log(`  💡 ${text}`);
+      }
+    } else {
+      console.error(`[FAIL] ${step.raw}: ${step.message}`);
+    }
+  }
+  if (result.stoppedReason) console.error(`Stopped: ${result.stoppedReason}`);
+  return 'light';
+}
+
+function dataSize(data: unknown): number {
+  if (data === undefined) return 0;
+  const json = JSON.stringify(data);
+  return json === undefined ? 0 : json.length;
+}
+
+/**
+ * 一条命令链，daemon 暖着时走这里：CLI 进程只剩启动和一次 RPC。以前链要加载完整路由（xcli-core、执行器、
+ * 全部命令的注册表）再逐步转发，每个进程约 0.8 秒 CPU——批量模式下这条链本身只跑零点几秒的时候，它是大头。
+ * daemon 冷着返回 null，照旧由完整路由把 daemon 拉起来。
+ */
+async function runFastChain(parsed: FastChain): Promise<string | null> {
+  markStartupPhase('parse');
+  const daemonPort = parseInt(process.env.XBROWSER_DAEMON_PORT || '9224', 10);
+  const ready = await isWarmDaemonReady(daemonPort);
+  markStartupPhase('daemon-health');
+  if (!ready) return null;
+
+  const rpcParams: Record<string, unknown> = { chain: parsed.chain, session: parsed.sessionName };
+  // 命令级的行为开关随链走，和单命令的转发一致
+  const env = forwardedEnv();
+  if (Object.keys(env).length > 0) rpcParams.env = env;
+  // 链的第一步可能带着浏览器冷启动，链本身也可能很长：和慢路径 forwardChain 用同一个下限
+  const reply = await httpPostRpc<ChainExecutionResult>(daemonPort, JSON.stringify({ method: 'chain', params: rpcParams }), Math.max(120_000, launchTimeoutFromEnv()));
+  markStartupPhase('daemon-rpc');
+
+  // daemon 没答上：和慢路径 forwardChain 失败时同一个形状（一条没跑的链 + 停下的原因）
+  const result: ChainExecutionResult = reply.ok
+    ? reply.data
+    : { success: false, steps: [], totalDuration: 0, stoppedReason: reply.error };
+  await printFastChain(result);
+  if (!result.success) {
+    console.error('Command failed');
+    process.exitCode = 1;
+  }
+  markStartupPhase('output');
+  return 'fast:daemon:chain';
+}
+
 /**
  * 尝试走快路径。命中返回路径名（用于启动计时日志），未命中返回 `null` 退回完整 `router.ts`。
  */
@@ -786,6 +912,10 @@ export async function tryFastPath(argv: string[]): Promise<string | null> {
     }
     return null;
   }
+
+  // 带引号的命令链：整条转给暖着的 daemon
+  const fastChain = parseFastChain(argv);
+  if (fastChain) return runFastChain(fastChain);
 
   const parsed = parseFastBrowserCommand(argv);
   if (!parsed) return null;
