@@ -535,7 +535,7 @@ claude mcp add xbrowser -- xbrowser mcp
 # 或手动配置（stdio）：command: xbrowser, args: ["mcp"]
 ```
 
-7 个工具：`browser_navigate` / `browser_act` / `browser_read` / `browser_snapshot`（accessibility tree，token 友好）/ `browser_screenshot` / `browser_network` / `browser_replay`（自愈回放）。协议冒烟：`node scripts/mcp-smoke.mjs`。
+8 个工具：`browser_navigate` / `browser_act` / `browser_read` / `browser_snapshot`（每个元素一行的清单，token 友好）/ `browser_screenshot` / `browser_network` / `browser_replay`（自愈回放）/ `browser_batch`（一次调用跑多步）。协议冒烟：`node scripts/mcp-smoke.mjs`。
 
 ## 插件系统
 

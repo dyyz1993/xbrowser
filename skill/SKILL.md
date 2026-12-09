@@ -316,8 +316,9 @@ xbrowser preview --session s1  # Preview specific session
 
 ### MCP Server (`xbrowser mcp`)
 
-`claude mcp add xbrowser -- xbrowser mcp` exposes both Playwright-named tools (`browser_click`, `browser_type`, `browser_evaluate`, `browser_tabs`, …) and xbrowser's original tools (`browser_navigate`, `browser_act`, `browser_read`, `browser_snapshot`, `browser_screenshot`, `browser_network`, `browser_replay`). Every browser tool accepts `session` (default `mcp`) and `bridge` (boolean):
+`claude mcp add xbrowser -- xbrowser mcp` exposes both Playwright-named tools (`browser_click`, `browser_type`, `browser_evaluate`, `browser_tabs`, …) and xbrowser's original tools (`browser_navigate`, `browser_act`, `browser_read`, `browser_snapshot`, `browser_screenshot`, `browser_network`, `browser_replay`, `browser_batch`). Every browser tool accepts `session` (default `mcp`) and `bridge` (boolean):
 
+- **Several steps in one call**: `browser_batch` takes `{ steps: [{ command, args }] }`, runs them in order and stops at the first failure; every step reports whether it succeeded and only the last one carries data. Use it whenever the next steps do not depend on reading the page in between — a round trip to the model costs seconds, a batched step costs milliseconds.
 - **Managed browser (default)**: omit `bridge` to auto-launch a headless browser.
 - **User's own Chrome (all logins)**: pass `bridge: true` on the first call (sticky on that session, same as CLI `--bridge`), or opt in globally with `xbrowser config set mcp.defaultChannel bridge` / `XBROWSER_MCP_CHANNEL=bridge` (override per call with `bridge: false`).
 - **Existing `--cdp` session**: pass `session` matching a session already created via CLI `--cdp`.
