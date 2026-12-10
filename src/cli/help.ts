@@ -12,6 +12,7 @@ Usage:
   xbrowser -e cmd1 -e cmd2             Execute multiple -e commands
   xbrowser code '<script>'             Run a script: loops and conditions in one call (see Script below)
   xbrowser goto <url> --session work --bridge   Same commands, in your own Chrome (its logins, in a background tab group)
+  xbrowser skill                    Agent guide for this version: read it first, or xbrowser skill <reference>
 
 Commands:
   session close [--session <name>]  Close session
@@ -107,6 +108,7 @@ Commands:
   run <jobs.json> [--parallel N]    Run named headless jobs concurrently
   viewer [--name <n>]               Generate viewer URL
   overview [--port <n>]             Print the visual session overview URL (/sessions)
+  skill [name] [--list] [--json]   Print the agent guide, or one of its references
   cloud status|sessions|release|gc  极云浏览器 account: credits, live sessions, release them
   console-panel [--port <n>]       Readonly Console Facade overview
   site-memory run <workflow.json> [--cold]  Run declared workflow in a fresh headless browser

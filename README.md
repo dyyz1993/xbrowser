@@ -57,6 +57,21 @@ Want your AI agent to drive the browser instead?
 claude mcp add xbrowser -- xbrowser mcp
 ```
 
+Or hand it the guide itself — the one that matches the installed version:
+
+```bash
+xbrowser skill            # the page an agent needs on every task
+xbrowser skill --list     # its references, by name
+```
+
+Install that guide where agents look for skills:
+
+```bash
+npx skills add dyyz1993/xbrowser          # Claude Code, Codex, Cursor, … — it asks which agents
+```
+
+In Claude Code: `/plugin marketplace add dyyz1993/xbrowser`, then `/plugin install xbrowser@xbrowser`.
+
 Full guide: [快速开始](#快速开始) · More recipes: [Use Cases](#use-cases)
 
 ## Use Cases
@@ -526,6 +541,24 @@ project > browser > page > element
 ```
 Error: 需要活跃的页面，请先执行 xbrowser goto <url>
 ```
+
+## 给 Agent 的说明书（skill）
+
+说明书随 npm 包一起发，和装的版本对得上，不需要任何配置：
+
+```bash
+xbrowser skill            # 每个任务都要用的那一页：怎么干活、连哪个浏览器、一次调用做几步
+xbrowser skill --list     # 按需读的参考文件，按名字列出来
+xbrowser skill bridge     # 其中一份（用户自己的 Chrome）
+```
+
+把它装到 agent 会找的地方：
+
+```bash
+npx skills add dyyz1993/xbrowser          # Claude Code / Codex / Cursor 等，会让你选装给哪些 agent
+```
+
+Claude Code 里也可以当插件装：`/plugin marketplace add dyyz1993/xbrowser`，然后 `/plugin install xbrowser@xbrowser`。
 
 ## MCP Server（AI Agent 接入）
 

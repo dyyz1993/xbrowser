@@ -2,7 +2,7 @@
 /**
  * #582 —— 极薄 CLI 入口：顶层零重量依赖（不静态导入 router / executor / browser / xcli-core）。
  *
- * `--version`、`--help`、`config` 以及「daemon 已在运行时的常规浏览器单命令」走 `tryFastPath()`，
+ * `--version`、`--help`、`config`、`skill` 以及「daemon 已在运行时的常规浏览器单命令」走 `tryFastPath()`，
  * 不触发 ~400 KB 执行器 chunk 和 1.1 MB xcli-core 的加载；退出前也只在本进程真的拉起过浏览器
  * 时才导入 `browser.js` 做清理。其余场景懒加载完整 `router.ts`，语义保持 100% 一致。
  */

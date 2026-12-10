@@ -72,6 +72,13 @@ describe('help', () => {
     expect(help).toContain('xbrowser code --help');
   });
 
+  it('points agents at xbrowser skill: the guide that matches this version', () => {
+    showMainHelp();
+    const help = logSpy.mock.calls.map((c) => String(c[0])).join('\n');
+    expect(help).toContain('xbrowser skill                    Agent guide for this version');
+    expect(help).toContain('skill [name] [--list] [--json]   Print the agent guide, or one of its references');
+  });
+
   it('should include global flags', () => {
     showMainHelp();
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('--json'));
