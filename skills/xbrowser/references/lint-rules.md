@@ -2,7 +2,7 @@
 
 All code quality rules enforced by pre-commit hooks and standalone lint scripts.
 
-**Related**: [../SKILL.md](../SKILL.md) for project overview, [plugin-convention.md](plugin-convention.md) for plugin dev guide.
+**Related**: [../SKILL.md](../SKILL.md) for project overview, [plugin-development.md](plugin-development.md) for plugin dev guide.
 
 ## Contents
 
@@ -279,7 +279,7 @@ const site = api.createSite({
 });
 ```
 
-See [plugin-convention.md](plugin-convention.md#loginconfig-for-website-plugins) for full details.
+See [plugin-development.md](plugin-development.md#login-configuration) for full details.
 
 ---
 

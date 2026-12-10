@@ -1,7 +1,7 @@
 /**
  * 通用文件上传 helper（CDP 模式安全）
  *
- * 按 5 种 pattern 顺序尝试，详见 `skill/file-upload/SKILL.md`：
+ * 按 5 种 pattern 顺序尝试，详见 `skills/xbrowser/file-upload/SKILL.md`：
  *   1. filechooser 事件
  *   2. page.setInputFiles
  *   3. Locator.setInputFiles

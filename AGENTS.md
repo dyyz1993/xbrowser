@@ -36,7 +36,7 @@ npx vitest run tests/cli/session-routes.test.ts  # 快速跑单个测试
 
 - **第一原则：所有自动化脚本 → 插件**。任何 `*.ts`/`*.mjs`/`*.cjs` 调研脚本、爬虫、数据采集、发布工具，都应放在 `.xcli/plugins/<name>/` 下，作为站点插件或扩展命令插件存在，**不要**散落在仓库根目录或 `scripts/` 中。
   - 执行方式（2026-11-27 起）：`scripts/` 在 git 里只保留 `release/` 与白名单工具（`arena-round.sh` / `check-editors.ts` / `check-logins.ts` / `inline-stealth.mjs` / `mcp-smoke.mjs`），其余路径被 `.gitignore` 整体忽略；`lint:architecture`（pre-commit + CI）拒绝新增的已跟踪 `scripts/` 文件、`src/` 下的 `.mjs/.cjs/.js` 脚本，以及「已跟踪却被 .gitignore 忽略」的文件。一次性脚本留在本地即可，要长期用就做成插件命令。
-- **skill / 知识 / 模板** 全部放 `.opencode/skills/<name>/`，与全局 skills 解耦。
+- **对外发布的 agent skill** 放 `skills/xbrowser/`（标准位置：目录名 = front matter 的 `name`；`npx skills add dyyz1993/xbrowser` 和 Claude 插件市场都认它）。`SKILL.md` 只放每个任务都要用的内容，其余进 `skills/xbrowser/references/` 并在它的「Read on demand」表里挂一行——上手说明每一轮都随上下文重发，2026-12-10 实测从 9,450 token 拆到 3,330，让模型真做 4 个任务 token 少了约三分之二。内部的技巧 / 知识 / 模板放 `.opencode/` 下，与全局 skills 解耦。
 - **临时编辑脚本、debug 脚本、recordings、capture 产物** 全部放 `output/` 或 `.xcli/storage/`，**不要**进 git。
 - **禁止把数据/报告/HTML 输出** 提交进 git（ctrip-report.html、stats-*.png、douyin_works_sample.json 等）。
 
@@ -58,7 +58,7 @@ npx vitest run tests/cli/session-routes.test.ts  # 快速跑单个测试
 | `tests/` | 单元/E2E 测试 |
 | `lint-scripts/` | lint 规则（Plugin Contract 校验、参数检查） |
 | `docs/` | 用户文档（`quickstart.md` / `plugin-guide.md` / `recording.md` / `captcha-interaction.md` …） |
-| `skill/` | 项目 skill 目录（SKILL.md + references） |
+| `skills/xbrowser/` | 给 agent 的 skill：`SKILL.md` + `references/`（`xbrowser skill` 打印的就是它） |
 | `.opencode/ui-automator/` | 内部技巧库（patterns / selectors / specs / troubleshooting） |
 | `output/` | 临时输出（截图、JSON、HTML） |
 | `recordings/` | 录制文件 |
@@ -1614,7 +1614,7 @@ await page.setInputFiles('input[type="file"]', {
 });
 ```
 
-完整决策树（5 种 pattern）见 `skill/file-upload/SKILL.md`。
+完整决策树（5 种 pattern）见 `skills/xbrowser/file-upload/SKILL.md`。
 
 **chrome-bridge 通道**：用一等命令 `setFiles`（内部编排 `Runtime.evaluate(returnByValue:false)` 拿 objectId → `DOM.setFileInputFiles` → 回读 fileCount；objectId 失效自动重取）。evaluate 里对 `input[type=file]` 的合成点击会被 file-input 守卫规则拦截（403 指引 `setFileInputFiles`）——那才是正解，真实点击只会弹系统文件对话框。
 
@@ -1884,7 +1884,7 @@ xbrowser plugin schema <plugin> <cmd>       # 看插件 schema
 | SEO 插件 | `docs/seo-plugins.md` |
 | Plugin Contract | `docs/plugin-contract-audit.md` |
 | xcli-core PR | `docs/xcli-core-hook-pr.md` |
-| xbrowser skill | `skill/SKILL.md` |
+| xbrowser skill | `skills/xbrowser/SKILL.md` |
 | UI 自动化技巧 | `.opencode/ui-automator/README.md` |
 | 平台推广模式 | `.opencode/ui-automator/plugins/platform-promotion-guide.md` |
 

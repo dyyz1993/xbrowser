@@ -240,7 +240,7 @@ xbrowser session close --session work                        # closes the tab gr
 
 Notes:
 
-- Every tab group title is `任务名 · 状态` and is refreshed automatically (see SKILL.md). Use
+- Every tab group title is `任务名 · 状态` and is refreshed automatically (see [bridge.md](bridge.md)). Use
   `xbrowser chrome-bridge task --action status --name work --status "…" [--state …]` for phases / hand-off.
 - Trusted input (clicks, raw key events) needs a visible page; `fill` works in background tabs.
   Check with `xbrowser chrome-bridge input-health`.
