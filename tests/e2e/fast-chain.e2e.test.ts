@@ -134,4 +134,23 @@ maybeDescribe('a quoted chain goes to the warm daemon as a whole', () => {
     expect(parsed).toMatchObject({ success: true, command: 'chain' });
     expect(parsed.data.steps).toHaveLength(5);
   }, 60_000);
+
+  it('prints a snapshot step as its compact text on both roads — the text the single command prints', async () => {
+    // 快照头里带着观察计数（obs-N）：快路在 daemon 里数、慢路在 CLI 进程里数，起点不同，比较前先抹平
+    const norm = (text: string): string => text.replace(/obs-\d+/g, 'obs-N');
+    const chain = `goto ${pageUrl} && snapshot`;
+    const fast = await runCli([...sess, chain]);
+    const full = await runCli([...sess, chain], { XBROWSER_FAST_CHAIN: 'off' });
+    expect(fast.code, `stdout:\n${fast.out}\nstderr:\n${fast.err}`).toBe(0);
+    expect(full.code).toBe(0);
+    expect(norm(fast.out)).toBe(norm(full.out));
+
+    const single = await runCli([...sess, 'snapshot']);
+    expect(single.code).toBe(0);
+    expect(fast.out).toContain(`[OK] goto ${pageUrl}`);
+    // [OK] snapshot 之后就是单条命令打印的那一段，一个字不差
+    expect(norm(fast.out)).toContain(`[OK] snapshot\n${norm(single.out)}`);
+    expect(fast.out).toContain('@e1 [button] "go"');
+    expect(fast.out).not.toContain('targets:');
+  }, 60_000);
 });

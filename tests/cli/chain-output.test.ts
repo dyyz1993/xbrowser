@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { printChainResult, printChainResultBrief, printChainResultJsonLines } from '../../src/cli/chain-output.js';
 import type { ChainExecutionResult } from '../../src/executor.js';
 
@@ -86,6 +89,79 @@ describe('printChainResult', () => {
     };
     printChainResult(result);
     expect(errorSpy).toHaveBeenCalledWith('Stopped: error');
+  });
+});
+
+describe('a snapshot step in text mode', () => {
+  let logSpy: ReturnType<typeof vi.spyOn>;
+  let outDir: string;
+
+  const COMPACT = 'Page: X\nURL: http://x.test/\nScreen: abc (obs-1)\n\n@e1 [button] "Go"\n@e2 [textbox editable]';
+  /** What `snapshot` returns: the header and the verbose list beside the compact text */
+  const snapshot = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+    url: 'http://x.test/',
+    title: 'X',
+    screenHash: 'abc',
+    observationId: 'obs-1',
+    docToken: 'd1',
+    root: { ref: 'root', children: ['e1', 'e2'] },
+    total: 2,
+    targets: [{ ref: 'e1', role: 'button', name: 'Go' }, { ref: 'e2', role: 'textbox' }],
+    compact: COMPACT,
+    ...extra,
+  });
+  const runOf = (data: unknown, raw = 'snapshot'): ChainExecutionResult => ({
+    success: true,
+    steps: [{ command: 'snapshot', raw, success: true, data, duration: 3 }],
+    totalDuration: 3,
+  });
+
+  beforeEach(() => {
+    logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    outDir = join(tmpdir(), `xbrowser-chain-snapshot-${process.pid}-${Date.now()}`);
+  });
+
+  afterEach(() => {
+    logSpy.mockRestore();
+    delete process.env.XBROWSER_OUTPUT_DIR;
+    delete process.env.XBROWSER_OUTPUT_MAX_CHARS;
+    rmSync(outDir, { recursive: true, force: true });
+  });
+
+  it('prints the compact text, not the verbose list beside it — as the single command does', () => {
+    printChainResult(runOf(snapshot()));
+    expect(written(logSpy)).toEqual(['[OK] snapshot', COMPACT]);
+  });
+
+  it('keeps what the compact text does not carry, with the compact text that holds the refs', () => {
+    printChainResult(runOf(snapshot({ outline: '# main', text: 'hello' }), 'snapshot --type all'));
+    expect(written(logSpy)).toEqual([
+      '[OK] snapshot --type all',
+      `     compact: ${COMPACT}`,
+      '     outline: # main',
+      '     text: hello',
+    ]);
+  });
+
+  it('prints everything for snapshot --verbose', () => {
+    printChainResult(runOf(snapshot({ verbose: true }), 'snapshot --verbose'));
+    const lines = written(logSpy);
+    expect(lines).toContain('     title: X');
+    expect(lines.some((line) => line.startsWith('     targets: '))).toBe(true);
+    expect(lines).toContain(`     compact: ${COMPACT}`);
+  });
+
+  it('prints a compact text that had to be cut, with the notice beside it', () => {
+    process.env.XBROWSER_OUTPUT_DIR = outDir;
+    process.env.XBROWSER_OUTPUT_MAX_CHARS = '600';
+    const long = '@e1 [button] "Go"\n'.repeat(100);
+    printChainResult(runOf(snapshot({ compact: long })));
+    const lines = written(logSpy);
+    const text = lines[1] ?? '';
+    expect(text).toContain('@e1 [button] "Go"');
+    expect(text).toContain('已截断：原文 1800 字符');
+    expect(text.length).toBeLessThan(600);
+    expect(lines.some((line) => line.includes('💡') && line.includes('输出已截断'))).toBe(true);
   });
 });
 
