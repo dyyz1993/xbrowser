@@ -399,6 +399,12 @@ async function installNetworkCapture(page: Page, sessionName: string): Promise<v
   });
 }
 
+/** 正在创建的会话（名字 → 那一次创建）。同一个会话、连到同一个浏览器，并发到达的命令共用这一次 */
+const sessionCreations = new Map<string, { routing: string; promise: Promise<ManagedSession> }>();
+
+/** 创建会话时决定「连到哪个浏览器」的几项：这几项一样，两次创建要的就是同一个会话 */
+const routingOf = (options?: BrowserLaunchOptions): string => JSON.stringify([options?.cdpEndpoint ?? null, options?.headed ?? false, options?.cloud ?? false]);
+
 export async function createSession(
   name: string,
   url?: string,
@@ -407,7 +413,15 @@ export async function createSession(
   overrides: { carryLogins?: CreateSessionDependencies['carryLogins'] } = {},
 ): Promise<ManagedSession> {
   markBrowserUsed();
-  return createSessionImpl(name, url, options, {
+  const inFlight = sessionCreations.get(name);
+  if (inFlight && inFlight.routing === routingOf(options)) {
+    // 会话还不存在时并发到达的命令（一段脚本就是会话头几条命令时就是这样），以前各建各的：每条都起一个浏览器，
+    // 后建的把先建的顶掉，先到的命令手里的上下文被关掉——并行的四条 tab new 回的下标全是 1，读到的标题全一样
+    //（2026-12-10 基准机实测）。共用这一次创建；后来者的 url 不另开页，它自己的命令会导航
+    logSessionEvent('join_session_creation', `name="${name}" — its creation is in flight; waiting for that one`);
+    return inFlight.promise;
+  }
+  const promise = createSessionImpl(name, url, options, {
     closeSessionByName,
     installNetworkCapture,
     registerSession,
@@ -419,6 +433,13 @@ export async function createSession(
       return domains.length > 0 ? syncCloudLogins(context, domains) : [];
     }),
   });
+  const entry = { routing: routingOf(options), promise };
+  sessionCreations.set(name, entry);
+  const forget = (): void => {
+    if (sessionCreations.get(name) === entry) sessionCreations.delete(name);
+  };
+  promise.then(forget, forget);
+  return promise;
 }
 
 /**
@@ -590,6 +611,7 @@ export async function destroyBrowser(): Promise<void> {
  */
 export function resetForTesting(): void {
   sessions.clear();
+  sessionCreations.clear();
   sharedState.browser = null;
   sharedState.idleTimer = null;
   setSharedCdpProxy(null);

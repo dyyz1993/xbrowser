@@ -373,7 +373,10 @@ export async function executeCommand(
   } else if (command.scope !== 'project') {
     // Auto-create session for all browser/page/element scope commands
     // No need for explicit session creation — sessions are auto-created via --session
-    session = await createSession(sessionName, params.url as string | undefined, {
+    // `tab new <url>` 自己会导航它开的那张页：这个地址别再去导航会话的初始页（同一个地址会加载两遍，
+    // 共用这次创建的命令都要多等它一遍；初始页也不是空白页了）
+    const opensItsOwnTab = commandName === 'tab' && (params as { subcommand?: unknown }).subcommand === 'new';
+    session = await createSession(sessionName, opensItsOwnTab ? undefined : params.url as string | undefined, {
       cdpEndpoint: extraOpts?.cdpEndpoint,
       headed: extraOpts?.headed,
       // --cloud 优先于 --headed：仅在设置时带上，未设置时调用形状不变

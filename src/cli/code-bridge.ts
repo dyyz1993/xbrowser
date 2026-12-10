@@ -429,13 +429,66 @@ export function createXbWithDrain(config: CodeConfig, budget: Budget): { xb: Xb;
   return bindPage(config, budget, {}) as { xb: Xb; drain: () => Promise<unknown> };
 }
 
+/**
+ * 标签页的账：让关标签页和别的带着标签页下标的命令错开。
+ *
+ * 句柄记的是标签页在会话里的位置。关掉一个，它后面的各前移一位——所以一条命令发出之后、执行之前如果有关闭落地，
+ * 它带的下标就过期了，会打到别的页上；一串错位之后，剩下的关闭会撞上「只剩最后一个标签页」。
+ * 模型第一次就会写「每个页面开 → 读 → 关」并行，2026-12-10 在基准机上三个回合三次如此。
+ *
+ * 两头都等：`settle` 让命令先等排队的关闭做完；`hold` 把发出去的命令记上；`enqueue` 把关闭排在已排队的关闭之后、
+ * 在路上的命令落地之后。「查」和「记」之间不 await，同一轮里先后到达的命令和关闭撞不上。
+ */
+interface TabLedger {
+  settle(): Promise<void>;
+  hold<T>(work: Promise<T>): Promise<T>;
+  enqueue<T>(work: () => Promise<T>): Promise<T>;
+}
+
+function createTabLedger(): TabLedger {
+  const inFlight = new Set<Promise<unknown>>();
+  let queued = 0;
+  let chain: Promise<unknown> = Promise.resolve();
+  return {
+    async settle(): Promise<void> {
+      while (queued > 0) await chain;
+    },
+    hold<T>(work: Promise<T>): Promise<T> {
+      inFlight.add(work);
+      work.then(() => inFlight.delete(work), () => inFlight.delete(work));
+      return work;
+    },
+    enqueue<T>(work: () => Promise<T>): Promise<T> {
+      queued += 1;
+      const turn = chain.then(async () => {
+        try {
+          while (inFlight.size > 0) await Promise.allSettled([...inFlight]);
+          return await work();
+        } finally {
+          queued -= 1;
+        }
+      });
+      chain = turn.catch(() => undefined);
+      return turn;
+    },
+  };
+}
+
 function bindPage(
   config: CodeConfig,
   budget: Budget,
-  binding: { page?: PageHandle; inFlight?: Set<Promise<unknown>>; close?: () => Promise<void> },
+  binding: {
+    page?: PageHandle;
+    inFlight?: Set<Promise<unknown>>;
+    close?: () => Promise<void>;
+    /** 标签页的账（会话级）：关闭和别的带下标的命令靠它错开，见 createXb 里的 tabs */
+    tabs?: TabLedger;
+  },
 ): { xb: Xb | Page; drain: () => Promise<unknown> } {
   const inFlight = binding.inFlight ?? new Set<Promise<unknown>>();
   const page = binding.page;
+  // 会话级的那份 binding 建这本账，页面句柄通过 binding.tabs 用同一本
+  const tabs = binding.tabs ?? createTabLedger();
   const call = async (method: 'exec' | 'chain', params: Record<string, unknown>, waitMs = 0): Promise<DaemonReply> => {
     const limit = hitLimit(budget);
     if (limit) throw new CodeLimitError(limit);
@@ -493,18 +546,29 @@ function bindPage(
     return tracked(launched);
   };
 
-  const step = async (command: string, args: unknown[], waitMs = 0): Promise<unknown> => {
+  const step = async (command: string, args: unknown[], waitMs = 0, tabBound = false): Promise<unknown> => {
     const cmdParams = commandParams(command, args);
     if (page) {
       if (page.closed) {
         throw new TypeError('code: this page was closed earlier in this script. Call await xb.pages() for the tabs that exist now');
       }
+      // 关掉一个标签页，它后面的句柄各前移一位：排队的关闭做完之前不发，发出去时的下标必须是此刻的
+      await tabs.settle();
+      if (page.closed) {
+        throw new TypeError('code: this page was closed earlier in this script. Call await xb.pages() for the tabs that exist now');
+      }
       // 执行器按这个下标挑标签页。越界的下标它会悄悄落到当前页，所以句柄只在核实过的范围内产生（见 xb.page）
       cmdParams._tabIndex = page.index;
+    } else if (tabBound) {
+      // 开新页、列标签页：结果里的下标同样怕中途有关闭
+      await tabs.settle();
     }
     // 桥接层自己的开关（structured）在发出去之前摘掉，这里先读出来
     const structured = command === 'snapshot' && args.some((arg) => isPlainObject(arg) && arg.structured === true);
-    const result = await tracked(call('exec', rpcParams({ command, params: cmdParams }), waitMs));
+    const sent = tracked(call('exec', rpcParams({ command, params: cmdParams }), waitMs));
+    // 带着标签页位置发出去的命令记上：之后提出的关闭要等它落地，不然它在路上时下标就过期了。
+    // 「等关闭」和「记上」之间不 await，同一轮里先后到达的命令和关闭撞不上
+    const result = await (page !== undefined || tabBound ? tabs.hold(sent) : sent);
     if (!result.success) {
       throw new CodeStepError(command, cmdParams, `${command} failed: ${result.message || 'Command failed'}`, result.tips);
     }
@@ -630,10 +694,8 @@ ${CODE_METHODS}`);
   // —— 会话级：标签页的账。这一轮里谁知道有几个标签页、发出去过哪些句柄 ——
   const handles = new Set<PageHandle>();
   let tabTotal: number | undefined;
-  // 关标签页排成一队：两个页面并行 close 时，前一个关完后面的下标会挪，后一个必须用挪过之后的下标
-  let closing: Promise<unknown> = Promise.resolve();
   const knowTabs = async (): Promise<number> => {
-    if (tabTotal === undefined) tabTotal = ((await step('tab', [{ subcommand: 'list' }])) as { total: number }).total;
+    if (tabTotal === undefined) tabTotal = ((await step('tab', [{ subcommand: 'list' }], 0, true)) as { total: number }).total;
     return tabTotal;
   };
   const makePage = (index: number): Page => {
@@ -642,23 +704,21 @@ ${CODE_METHODS}`);
     return bindPage(config, budget, {
       page: handle,
       inFlight,
-      close: () => {
-        const turn = closing.then(async () => {
-          const closed = (await step('tab', [{ subcommand: 'close', index: handle.index }])) as { closedIndex: number; total: number };
-          handle.closed = true;
-          // 关掉一个，它后面的标签页各往前挪一位：别的句柄跟着挪，免得打到别的页上去
-          for (const other of handles) {
-            if (!other.closed && other.index > closed.closedIndex) other.index -= 1;
-          }
-          tabTotal = closed.total;
-        });
-        closing = turn.catch(() => undefined);
-        return turn;
-      },
+      tabs,
+      // 排在已排队的关闭之后、在路上的命令落地之后（见 TabLedger）
+      close: () => tabs.enqueue(async () => {
+        const closed = (await step('tab', [{ subcommand: 'close', index: handle.index }])) as { closedIndex: number; total: number };
+        handle.closed = true;
+        // 关掉一个，它后面的标签页各往前挪一位：别的句柄跟着挪，免得打到别的页上去
+        for (const other of handles) {
+          if (!other.closed && other.index > closed.closedIndex) other.index -= 1;
+        }
+        tabTotal = closed.total;
+      }),
     }).xb as Page;
   };
   const pages = async (): Promise<TabInfo[]> => {
-    const list = (await step('tab', [{ subcommand: 'list' }])) as { tabs: TabInfo[]; total: number };
+    const list = (await step('tab', [{ subcommand: 'list' }], 0, true)) as { tabs: TabInfo[]; total: number };
     tabTotal = list.total;
     return Array.isArray(list.tabs) ? list.tabs : [];
   };
@@ -677,7 +737,7 @@ ${CODE_METHODS}`);
     if (url !== undefined && (typeof url !== 'string' || !url.trim())) {
       throw new TypeError('code: xb.newPage takes a URL, or nothing for a blank tab');
     }
-    const opened = (await step('tab', [{ subcommand: 'new', ...(url === undefined ? {} : { url: normalizeGotoUrl(url) }) }])) as {
+    const opened = (await step('tab', [{ subcommand: 'new', ...(url === undefined ? {} : { url: normalizeGotoUrl(url) }) }], 0, true)) as {
       index: number; url: string; title: string; total: number; warning?: string;
     };
     tabTotal = opened.total;

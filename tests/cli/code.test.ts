@@ -696,6 +696,117 @@ describe('the xb object', () => {
     expect(advertised.filter((name) => !CODE_METHOD_NAMES.includes(name))).toEqual([]);
   });
 
+  /**
+   * 时序可控的假 daemon：三个标签页 T0 / T1 / T2；`title` 过一阵才回，回的时候按那一刻的标签页给标题（执行器是在命令执行时
+   * 按下标找页面的）；`close` 也过一阵才回。`log` 记下「谁到了、谁回了」
+   */
+  async function timedTabDaemon(titleDelay: number, closeDelay: number, base = 3): Promise<string[]> {
+    const events: string[] = [];
+    const tabs = ['T0', 'T1', 'T2', 'T3', 'T4'].slice(0, base).map((title, index) => ({ index, title }));
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        if (req.url === '/health') {
+          res.end(JSON.stringify({ status: 'ok', version: '9.9.9', buildId: 'test-build' }));
+          return;
+        }
+        const call = JSON.parse(Buffer.concat(chunks).toString('utf8')) as RpcCall;
+        const command = call.params.command as string;
+        const params = (call.params.params ?? {}) as Record<string, unknown>;
+        const reply = (name: string, data: unknown): void => {
+          events.push(`${name} replied`);
+          res.end(JSON.stringify({ success: true, data, tips: [], duration: 1 }));
+        };
+        if (command === 'title') {
+          const index = Number(params._tabIndex);
+          events.push(`title tab ${index} asked`);
+          // 标题是 A 的那个页面回得快，别的回得慢：它先读完先去关，别的页面上的 title 还在路上
+          const delay = tabs[index]?.title === 'A' ? 20 : titleDelay;
+          setTimeout(() => reply(`title tab ${index}`, { title: tabs[index]?.title ?? '' }), delay);
+          return;
+        }
+        if (command === 'tab' && params.subcommand === 'list') {
+          events.push('list asked');
+          reply('list', { tabs: tabs.map((tab, i) => ({ ...tab, index: i })), total: tabs.length, activeIndex: 0 });
+          return;
+        }
+        if (command === 'tab' && params.subcommand === 'new') {
+          // 标题取地址里的字母：并行开页时谁先建好不一定，标题不能跟着创建顺序走
+          // 桥接层会把地址补成 https://…：只取主机名的第一个字母
+          const title = String(params.url ?? 'about:blank').replace(/^[a-z]+:\/\//, '').slice(0, 1).toUpperCase();
+          tabs.push({ index: tabs.length, title });
+          const opened = tabs[tabs.length - 1];
+          events.push('new asked');
+          reply('new', { index: tabs.length - 1, url: params.url, title: opened.title, total: tabs.length });
+          return;
+        }
+        if (command === 'tab' && params.subcommand === 'close') {
+          const index = Number(params.index);
+          events.push(`close ${index} asked`);
+          setTimeout(() => {
+            tabs.splice(index, 1);
+            reply(`close ${index}`, { closedIndex: index, total: tabs.length, activeIndex: 0 });
+          }, closeDelay);
+          return;
+        }
+        events.push(`${command}${params._tabIndex !== undefined ? ` tab ${params._tabIndex}` : ''} asked`);
+        reply(command, {});
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    daemon = { server, calls: [], port: (server.address() as { port: number }).port };
+    return events;
+  }
+
+  it('a close waits for a command still in flight on another page', async () => {
+    // T1 上的 title 要 60 ms 才回；10 ms 后提出了关掉 T0。关闭不能在 title 回去之前发出去：它一落地，title 带的下标就过期了
+    const events = await timedTabDaemon(60, 0);
+    const report = await runCodeScript(configFor(daemon.port), `
+      const a = await xb.page(0);
+      const b = await xb.page(1);
+      const reading = b.title();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await a.close();
+      return await reading;
+    `);
+    expect(report.value).toBe('T1');
+    expect(events.slice(events.indexOf('title tab 1 asked'))).toEqual(['title tab 1 asked', 'title tab 1 replied', 'close 0 asked', 'close 0 replied']);
+  });
+
+  it('a command asked while a close is queued waits for it, then goes with the index it has now', async () => {
+    // 关掉 T0（20 ms 后落地）的同时读 T1：T1 现在是第 0 个。不等的话它会带着旧下标 1 出门，打到 T2 上
+    const events = await timedTabDaemon(50, 20);
+    const report = await runCodeScript(configFor(daemon.port), `
+      const a = await xb.page(0);
+      const b = await xb.page(1);
+      const closing = a.close();
+      const reading = b.title();
+      return [await closing, await reading];
+    `);
+    // close() 自己不带回东西（JSON 里是 null）
+    expect(report.value).toEqual([null, 'T1']);
+    expect(events.slice(events.indexOf('close 0 asked'))).toEqual(['close 0 asked', 'close 0 replied', 'title tab 0 asked', 'title tab 0 replied']);
+  });
+
+  it('opens, reads and closes several pages at once, each on its own', async () => {
+    // 模型第一次就会这么写：每个页面「开 → 读 → 关」各自并行。A 页面的 title 回得快、B 和 C 的慢，close 立刻回：
+    // 不等的话，A 一关，B 和 C 还在路上的 title 就带着旧下标找到的页面上了
+    const events = await timedTabDaemon(80, 0);
+    const report = await runCodeScript(configFor(daemon.port), `
+      const before = (await xb.pages()).length;
+      const titles = await Promise.all(['a.test', 'b.test', 'c.test'].map(async (url) => {
+        const p = await xb.newPage(url);
+        const title = await p.title();
+        await p.close();
+        return title;
+      }));
+      return { titles, before, after: (await xb.pages()).length };
+    `);
+    expect(report.value, events.join(' → ')).toEqual({ titles: ['A', 'B', 'C'], before: 3, after: 3 });
+  });
+
   it('a page has no xb.cli, and says so', async () => {
     await tabDaemon();
     const r = await runCodeScript(configFor(daemon.port), "const p = await xb.page(0); p.cli('title');");

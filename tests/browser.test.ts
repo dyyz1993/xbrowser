@@ -174,7 +174,33 @@ describe('browser', () => {
   }
 
   describe('createSession', () => {
-    it('should create a new session with default options', async () => {
+    it('creates a session once when several commands ask for it at the same time', async () => {
+    // 会话还不存在时并发到达的命令（一段脚本就是会话头几条命令时就是这样）。以前各建各的：
+    // 每条都起一个浏览器，后建的把先建的顶掉。先都卡在起浏览器那一步，四条都到了再放行
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    mockLaunch.mockImplementation(async () => {
+      await gate;
+      return { browser: mockBrowser, wsEndpoint: 'ws://localhost:0' };
+    });
+    const asked = [createSession('raced'), createSession('raced'), createSession('raced'), createSession('raced')];
+    release();
+    const sessions = await Promise.all(asked);
+    expect(mockLaunch).toHaveBeenCalledTimes(1);
+    expect(new Set(sessions.map((session) => session.id)).size).toBe(1);
+    expect(getAllSessions()).toHaveLength(1);
+    expect(findSession('raced')?.id).toBe(sessions[0].id);
+  });
+
+  it('creates a session again once the creation before it is done', async () => {
+    // 共用的只是「正在进行的那一次」：建完之后再要同名会话，照旧是关掉旧的、建新的
+    await createSession('twice');
+    await createSession('twice');
+    expect(mockLaunch).toHaveBeenCalledTimes(2);
+    expect(getAllSessions()).toHaveLength(1);
+  });
+
+  it('should create a new session with default options', async () => {
       const session = await createSession('test-session');
 
       expect(session.name).toBe('test-session');
