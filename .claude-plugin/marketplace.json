@@ -1,0 +1,17 @@
+{
+  "name": "xbrowser",
+  "owner": {
+    "name": "dyyz1993",
+    "url": "https://github.com/dyyz1993"
+  },
+  "metadata": {
+    "description": "xbrowser: browser automation from the command line, for AI agents"
+  },
+  "plugins": [
+    {
+      "name": "xbrowser",
+      "source": "./",
+      "description": "The xbrowser agent guide (skill): how to drive a browser from the command line — chains, one-call scripts, the user's own Chrome — with its references. The CLI itself is `npm install -g @xbrowser/cli`."
+    }
+  ]
+}

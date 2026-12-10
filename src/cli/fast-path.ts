@@ -313,6 +313,17 @@ export function codeArgv(argv: string[]): string[] | null {
   return [...argv.slice(0, flags.restStart), ...argv.slice(flags.restStart + 1)];
 }
 
+/**
+ * 这次调用是不是 `xbrowser skill …`：是的话返回 `skill` 后面的参数（写在它前面的 `--json` 也算）。
+ * 说明和会话、路由都没关系，前面的其它全局旗标不看。
+ */
+export function skillArgv(argv: string[]): string[] | null {
+  const flags = parseGlobalFlags(argv);
+  if (!flags || flags.rest[0] !== 'skill') return null;
+  const leading = argv.slice(0, flags.restStart).includes('--json') ? ['--json'] : [];
+  return [...leading, ...argv.slice(flags.restStart + 1)];
+}
+
 /** cdp 和 bridge 优先；`--cloud`、`--headed` 只在没有它们时才起作用 */
 export function effectiveRouting(
   flags: Pick<GlobalFlags, 'cdpEndpoint' | 'bridge' | 'cloud' | 'headed'>,
@@ -941,6 +952,16 @@ export async function tryFastPath(argv: string[]): Promise<string | null> {
     showMainHelp();
     markStartupPhase('help');
     return 'fast:help';
+  }
+
+  // `skill`：给 agent 的用法说明，和装的版本对得上。只读随包发的文件，不碰 daemon；只有这一条实现，
+  // 所以不看 XBROWSER_FAST_PATH=off；模块按需加载，不读它的命令不为它付导入的钱
+  const skillArgs = skillArgv(argv);
+  if (skillArgs) {
+    const { runSkillCommand } = await import('./skill-command.js');
+    runSkillCommand(skillArgs);
+    markStartupPhase('skill');
+    return 'fast:skill';
   }
 
   if (argv[0] === 'config') {
