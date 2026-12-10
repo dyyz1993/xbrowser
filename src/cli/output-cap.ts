@@ -18,6 +18,12 @@ import { homedir, tmpdir } from 'os';
 import { join } from 'path';
 import { outputFormatter } from '@dyyz1993/xcli-core';
 import { getConfigValue } from '../config.js';
+import { textProjection } from './chain-step-text.js';
+
+// The projection lives in `chain-step-text.js`, which imports nothing: the thin entry and the
+// chain printers use it before the output layer is loaded. It is re-exported from here because
+// the callers of the cap always had it from here.
+export { textProjection };
 
 /** Default threshold: 8,000 rendered characters. */
 export const DEFAULT_OUTPUT_CAP = 8_000;
@@ -196,36 +202,6 @@ function cutPayload(data: unknown, stringBudget: number, file: string): CutResul
 
   return { data, droppedItems: 0 };
 }
-
-/**
- * Text mode prints the compact text a command attached, not the verbose list beside it (#581).
- *
- * `snapshot` and `observe --compact` return both `targets` (7 lines of fields per target) and
- * `compact` (1 line per target). Text mode printed both, so every target came out twice; and
- * because the verbose fields came first, 80 of them already exceeded the cap, and what got
- * cut was the compact list — the very thing the agent operates on. The projection happens
- * before anything is measured, so a default snapshot fits and nothing is cut or written to a
- * file. The verbose fields are in `--json`; a command can also opt back into the full text dump
- * with `verbose: true` in its data (`snapshot --verbose`).
- *
- * Two shapes. When the data holds nothing but what the compact text already says (the header
- * and the target count), the compact text alone is printed. When it holds more
- * (`snapshot --type all` also carries the page outline, the text and the DOM), the verbose
- * `targets` and the header fields go — the compact text repeats them — and everything else is
- * printed as before, the compact text included: it carries the refs.
- */
-export function textProjection(data: unknown): unknown {
-  if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
-  const record = data as Record<string, unknown>;
-  if (record.verbose === true || typeof record.compact !== 'string') return data;
-  const rest = Object.fromEntries(
-    Object.entries(record).filter(([key]) => key === 'compact' || !COMPACT_COVERS.has(key)),
-  );
-  return Object.keys(rest).length === 1 ? record.compact : rest;
-}
-
-/** What the compact text already carries: the header, the targets, and the selector map when asked for */
-const COMPACT_COVERS = new Set(['url', 'title', 'screenHash', 'observationId', 'docToken', 'root', 'total', 'targets', 'compact', 'selectors']);
 
 /**
  * Cap one command's output.

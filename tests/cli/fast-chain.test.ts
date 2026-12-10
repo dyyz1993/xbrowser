@@ -113,6 +113,42 @@ describe('printing a forwarded chain', () => {
     expect(fast.returned).toBe('full');
     expect(fast.out).toEqual(full.out);
   });
+
+  it('prints a snapshot step as its compact text, exactly like the full router does', async () => {
+    const compact = 'Page: X\nURL: http://x.test/\n\n@e1 [button] "Go"';
+    const run: ChainExecutionResult = {
+      success: true,
+      totalDuration: 4,
+      steps: [
+        { command: 'goto', raw: 'goto http://x.test/', success: true, data: { success: true, data: { status: 200 } }, duration: 1 },
+        {
+          command: 'snapshot', raw: 'snapshot', success: true, duration: 3,
+          data: { url: 'http://x.test/', title: 'X', total: 1, targets: [{ ref: 'e1', role: 'button', name: 'Go' }], compact },
+        },
+      ],
+    };
+    const full = await capture(async () => { printChainResult(run); });
+    const fast = await capture(() => printFastChain(run));
+    expect(fast.returned).toBe('light');
+    expect(fast.out).toEqual(['[OK] goto http://x.test/', '     status: 200', '[OK] snapshot', compact]);
+    expect(fast.out).toEqual(full.out);
+  });
+
+  it('keeps a chain with a snapshot step on the light road while its compact text is small, however big the data', async () => {
+    const compact = '@e1 [button] "Go"';
+    const targets = Array.from({ length: 200 }, (_, i) => ({ ref: `e${i}`, role: 'button', name: 'Go', selector: `#b${i}`, nodeToken: 't'.repeat(20) }));
+    expect(JSON.stringify(targets).length).toBeGreaterThan(4_000);
+    const run: ChainExecutionResult = {
+      success: true,
+      totalDuration: 3,
+      steps: [{ command: 'snapshot', raw: 'snapshot', success: true, duration: 3, data: { url: 'http://x.test/', title: 'X', total: 200, targets, compact } }],
+    };
+    const full = await capture(async () => { printChainResult(run); });
+    const fast = await capture(() => printFastChain(run));
+    expect(fast.returned).toBe('light');
+    expect(fast.out).toEqual(['[OK] snapshot', compact]);
+    expect(fast.out).toEqual(full.out);
+  });
 });
 
 describe('tryFastPath with a warm daemon', () => {
