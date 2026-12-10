@@ -408,6 +408,54 @@ maybeDescribe('xbrowser code', () => {
     expect(out.tabsLeft).toBe(2);
   }, 60_000);
 
+  it('opens, reads and closes several pages at once: a close waits for the commands still in flight on other pages', async () => {
+    // 每个页面「开 → 读 → 关」各自并行——模型第一次就会这么写。以前先读完的页面一关，别的页面上还在路上的命令
+    // 就带着旧下标打到别的页面，关到最后报 Cannot close the last remaining tab。连做三轮，每页读到的人数各是各的
+    const urls = [1, 2, 3, 4].map((n) => JSON.stringify(`${pageUrl}slow?ms=300&n=${n}`));
+    const r = await runCli([...sess, 'code', `
+      const urls = [${urls.join(', ')}];
+      const tabsBefore = (await xb.pages()).length;
+      const rounds = [];
+      for (let round = 0; round < 3; round++) {
+        rounds.push(await Promise.all(urls.map(async (url) => {
+          const p = await xb.newPage(url);
+          const n = new URL(await p.url()).searchParams.get('n');
+          await p.close();
+          return n;
+        })));
+      }
+      return { rounds, tabsBefore, tabsAfter: (await xb.pages()).length };
+    `]);
+    expect(r.code, `stdout:\n${r.out}\nstderr:\n${r.err}`).toBe(0);
+    expect(JSON.parse(r.out)).toEqual({
+      rounds: [['1', '2', '3', '4'], ['1', '2', '3', '4'], ['1', '2', '3', '4']],
+      tabsBefore: 2,
+      tabsAfter: 2,
+    });
+  }, 60_000);
+
+  it('opens, reads and closes several pages as the first thing a session does', async () => {
+    // 这段脚本就是会话的头几条命令。以前并行的第一条命令各建各的会话（每个起一个浏览器，后建的把先建的顶掉），
+    // 四个 newPage 回的下标全是 1，读到的标题全一样，关到最后报 Cannot close the last remaining tab
+    const urls = [1, 2, 3, 4].map((n) => JSON.stringify(`${pageUrl}slow?ms=300&n=${n}`));
+    try {
+      const r = await runCli(['--session', 'code-fresh', 'code', `
+        const titles = await Promise.all([${urls.join(', ')}].map(async (url) => {
+          const p = await xb.newPage(url);
+          const n = new URL(await p.url()).searchParams.get('n');
+          await p.close();
+          return n;
+        }));
+        const left = await xb.pages();
+        return { titles, left: left.map((t) => t.index + ':' + t.url) };
+      `]);
+      expect(r.code, `stdout:\n${r.out}\nstderr:\n${r.err}`).toBe(0);
+      expect(JSON.parse(r.out)).toEqual({ titles: ['1', '2', '3', '4'], left: ['0:about:blank'] });
+    } finally {
+      await runCli(['--session', 'code-fresh', 'session', 'close']).catch(() => undefined);
+    }
+  }, 60_000);
+
   it('refuses a tab index that is not there instead of acting on the current tab', async () => {
     const r = await runCli([...sess, 'code', "const t0 = await xb.title(); const p = await xb.page(9); return 'never';"]);
     expect(r.code).toBe(1);
