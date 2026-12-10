@@ -25,6 +25,7 @@ import { normalizeSelector } from '../utils/selector.js';
 import { CHAIN_INPUT_RE } from '../utils/chain-syntax.js';
 import { normalizeGotoUrl } from '../utils/url.js';
 import { daemonPort, httpPostRpc, isWarmDaemonReady } from './daemon-rpc.js';
+import { shownStepData, stepTextLines, textProjection } from './chain-step-text.js';
 
 interface TipLike {
   level?: string;
@@ -39,7 +40,6 @@ interface DaemonExecResult {
   duration?: number;
 }
 
-const COMPACT_COVERS = new Set(['url', 'title', 'screenHash', 'observationId', 'docToken', 'root', 'total', 'targets', 'compact', 'selectors']);
 const CHAIN_OPERATORS = new Set(['&&', '||', ';', ',', '->', '+']);
 const DEFAULT_OUTPUT_CAP = 8_000;
 
@@ -790,16 +790,6 @@ export function parseFastBrowserCommand(argv: string[]): ParsedFastCommand | nul
   };
 }
 
-function projectTextData(data: unknown): unknown {
-  if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
-  const rec = data as Record<string, unknown>;
-  if (rec.verbose === true || typeof rec.compact !== 'string') return data;
-  const rest = Object.fromEntries(
-    Object.entries(rec).filter(([k]) => k === 'compact' || !COMPACT_COVERS.has(k)),
-  );
-  return Object.keys(rest).length === 1 ? rec.compact : rest;
-}
-
 /** 格式化标量 / 扁平对象为与 xcli-core 一致的文本输出；遇到嵌套结构返回 `null` 交回完整渲染器。 */
 function formatSimpleText(data: unknown, useColor: boolean): string | null {
   if (typeof data === 'string') return data;
@@ -873,8 +863,9 @@ export function parseFastChain(argv: string[]): FastChain | null {
  * 那边的原函数——两边在同一条链上必须逐字一致（tests/e2e/fast-chain.e2e.test.ts 拿同一条链对过）。
  */
 export async function printFastChain(result: ChainExecutionResult): Promise<'light' | 'full'> {
-  // 截断的上限是渲染后的字符数；JSON 长度过了上限的一半就不冒这个险
-  const light = result.steps.every((step) => step.success !== true || dataSize(step.data) <= resolveMaxChars() / 2);
+  // 截断的上限是渲染后的字符数；JSON 长度过了上限的一半就不冒这个险。量的是打印出来的那一份——
+  // snapshot 的原始数据带着紧凑文本之外的字段，按它算的话每条带快照的链都要去加载完整输出层。
+  const light = result.steps.every((step) => step.success !== true || dataSize(shownStepData(step.data)) <= resolveMaxChars() / 2);
   if (!light) {
     const { printChainResult } = await import('./chain-output.js');
     printChainResult(result);
@@ -883,21 +874,7 @@ export async function printFastChain(result: ChainExecutionResult): Promise<'lig
   for (const step of result.steps) {
     if (step.success) {
       console.log(`[OK] ${step.raw}`);
-      if (step.data && typeof step.data === 'object') {
-        const d = step.data as Record<string, unknown>;
-        if ('success' in d && 'data' in d) {
-          const inner = d.data as Record<string, unknown> | undefined;
-          if (inner && typeof inner === 'object') {
-            for (const [k, v] of Object.entries(inner)) {
-              if (k !== 'ok') console.log(`     ${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`);
-            }
-          }
-        } else {
-          for (const [k, v] of Object.entries(d)) {
-            if (k !== 'ok') console.log(`     ${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`);
-          }
-        }
-      }
+      for (const line of stepTextLines(step.data)) console.log(line);
       for (const tip of step.tips ?? []) {
         const text = typeof tip === 'string' ? tip : (tip as { message?: string }).message;
         if (text) console.log(`  💡 ${text}`);
@@ -1147,7 +1124,7 @@ export async function tryFastPath(argv: string[]): Promise<string | null> {
     return `fast:daemon:${parsed.command}`;
   }
 
-  const shown = projectTextData(result.data);
+  const shown = textProjection(result.data);
   const useColor = wantsColor(process.stdout);
   const simplePlain = formatSimpleText(shown, false);
   if (simplePlain === null || (!parsed.full && simplePlain.length > maxChars)) {

@@ -1,6 +1,7 @@
 import type { ChainExecutionResult } from '../executor.js';
 import { outputEnvelope } from './output.js';
 import { capOutput, formatCapNotice, resolveOutputCap, type OutputMode } from './output-cap.js';
+import { stepTextLines } from './chain-step-text.js';
 import { tip } from '@dyyz1993/xcli-core';
 
 /**
@@ -40,23 +41,8 @@ export function printChainResult(chainResult: ChainExecutionResult): void {
     const step = rawStep.success ? cappedStep(rawStep, 'text') : rawStep;
     if (step.success) {
       console.log(`[OK] ${step.raw}`);
-      if (step.data && typeof step.data === 'object') {
-        const d = step.data as Record<string, unknown>;
-        if ('success' in d && 'data' in d) {
-          const inner = d.data as Record<string, unknown> | undefined;
-          if (inner && typeof inner === 'object') {
-            for (const [k, v] of Object.entries(inner)) {
-              if (k !== 'ok')
-                console.log(`     ${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`);
-            }
-          }
-        } else {
-          for (const [k, v] of Object.entries(d)) {
-            if (k !== 'ok')
-              console.log(`     ${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`);
-          }
-        }
-      }
+      // 紧凑文本原样打印（snapshot 的那份，或超上限截断后剩下的那份），其余按字段逐行
+      for (const line of stepTextLines(step.data)) console.log(line);
       if (step.tips?.length) {
         for (const tip of step.tips) {
           const text = typeof tip === 'string' ? tip : (tip as { message?: string }).message;

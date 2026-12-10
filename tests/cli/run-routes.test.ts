@@ -154,4 +154,23 @@ describe('run-routes', () => {
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('title: My Page'));
     logSpy.mockRestore();
   });
+
+  it('should print a snapshot step as its compact text, not the verbose list beside it', async () => {
+    const compact = 'Page: X\nURL: http://x.test/\n\n@e1 [button] "Go"';
+    mockReadCommandFile.mockReturnValue(['snapshot']);
+    mockExecuteChain.mockResolvedValue({
+      success: true,
+      steps: [{
+        success: true, command: 'snapshot', raw: 'snapshot',
+        data: { url: 'http://x.test/', title: 'X', total: 1, targets: [{ ref: 'e1', role: 'button' }], compact },
+      }],
+      stoppedReason: null,
+    });
+    const logSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    await handleRun('cmd.txt');
+    const written = logSpy.mock.calls.map((c) => String(c[0])).join('');
+    expect(written).toContain(`[OK] snapshot\n${compact}\n`);
+    expect(written).not.toContain('targets:');
+    logSpy.mockRestore();
+  });
 });

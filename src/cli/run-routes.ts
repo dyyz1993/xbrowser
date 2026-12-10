@@ -3,6 +3,7 @@ import { errMsg } from '../utils/error.js';
 import { executeChain } from '../executor.js';
 import { outputEnvelope, outputError } from './output.js';
 import { cappedChain } from './chain-output.js';
+import { stepTextLines } from './chain-step-text.js';
 import { readFileSync } from 'node:fs';
 import { z } from 'zod/v4';
 import { forwardManagedRun } from '../client/daemon-client.js';
@@ -107,13 +108,7 @@ export async function handleRun(
     const step = shown.steps[index];
     if (step.success) {
       process.stdout.write(`[OK] ${step.raw}\n`);
-      if (step.data && typeof step.data === 'object') {
-        const d = step.data as Record<string, unknown>;
-        for (const [k, v] of Object.entries(d)) {
-          if (k !== 'ok')
-            process.stdout.write(`     ${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}\n`);
-        }
-      }
+      for (const line of stepTextLines(step.data)) process.stdout.write(`${line}\n`);
       // Cut on this step: say where the full text went (run prints no other tips)
       if (step.data !== rawStep.data && step.tips?.length) {
         const notice = step.tips[step.tips.length - 1];
