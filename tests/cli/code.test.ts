@@ -13,6 +13,7 @@ vi.mock('../../src/client/daemon-client.js', () => ({ ensureDaemonRunning }));
 
 import { codeArgv, parseFastBrowserCommand, tryFastPath } from '../../src/cli/fast-path.js';
 import {
+  CODE_METHOD_NAMES,
   CodeLimitError,
   commandParams,
   createXb,
@@ -20,6 +21,7 @@ import {
   type Budget,
   type CodeConfig,
 } from '../../src/cli/code-bridge.js';
+import { CODE_METHODS } from '../../src/cli/code-bridge.js';
 import { parseFastCode, runFastCode } from '../../src/cli/code.js';
 
 // `xbrowser code`：一段脚本里的循环和判断只占模型一次往返。这里全程用假 daemon、假脚本进程，不起浏览器。
@@ -668,6 +670,30 @@ describe('the xb object', () => {
     expect(execParams().filter((p) => p.command === 'tab').map((p) => p.params)).toEqual([
       { subcommand: 'list' }, { subcommand: 'new', url: 'https://c.test' }, { subcommand: 'close', index: 1 }, { subcommand: 'list' },
     ]);
+  });
+
+  it('scrolls the way its help says: xb.scroll is a method, on the session and on a page', async () => {
+    await tabDaemon();
+    const report = await runCodeScript(configFor(daemon.port), `
+      await xb.scroll(800);
+      await xb.scroll('up', 300);
+      const a = await xb.page(1);
+      await a.scroll('left', 100);
+      return 'done';
+    `);
+    expect(report.value).toBe('done');
+    expect(execParams().filter((c) => c.command === 'scroll').map((c) => c.params)).toEqual([
+      { direction: 'down', distance: 800 },
+      { direction: 'up', distance: 300 },
+      { direction: 'left', distance: 100, _tabIndex: 1 },
+    ]);
+  });
+
+  it('lists only methods that exist: every xb.<name> in the help text can be called', () => {
+    const advertised = [...new Set([...CODE_METHODS.matchAll(/xb\.([A-Za-z]+)\(/g)].map((m) => m[1]))];
+    expect(advertised.length).toBeGreaterThan(10);
+    expect(advertised).toContain('scroll');
+    expect(advertised.filter((name) => !CODE_METHOD_NAMES.includes(name))).toEqual([]);
   });
 
   it('a page has no xb.cli, and says so', async () => {

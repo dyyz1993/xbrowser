@@ -356,6 +356,32 @@ maybeDescribe('xbrowser code', () => {
     expect(JSON.parse(r.out)).toEqual({ titles: ['Code Page', 'Code Page Two', 'Code Page'], typed: ['two', 'three'], cookie: 'sid=e2e-123', indexAfterClose: 1, tabs: ['Code Page', 'Code Page'] });
   }, 60_000);
 
+  it('scrolls with xb.scroll, the way its help says', async () => {
+    // 会话级的 scroll 打在当前页上；页面句柄上的打在它自己的标签页上。页面本身不高，先把正文撑高
+    const r = await runCli([...sess, 'code', `
+      await xb.goto(${JSON.stringify(pageUrl)});
+      await xb.eval('document.body.style.minHeight = "6000px"');
+      const before = await xb.eval('window.scrollY');
+      await xb.scroll(1500);
+      const down = await xb.eval('window.scrollY');
+      await xb.scroll('up', 500);
+      const up = await xb.eval('window.scrollY');
+      const p = await xb.page(0);
+      await p.eval('document.body.style.minHeight = "6000px"');
+      const onPageBefore = await p.eval('window.scrollY');
+      await p.scroll(300);
+      return { before, down, up, onPageBefore, onPage: await p.eval('window.scrollY') };
+    `]);
+    expect(r.code, `stdout:\n${r.out}\nstderr:\n${r.err}`).toBe(0);
+    const out = JSON.parse(r.out);
+    expect(out, `stdout:\n${r.out}\nstderr:\n${r.err}`).toMatchObject({ before: 0, onPageBefore: 0 });
+    expect(out.down).toBeGreaterThan(1000);
+    expect(out.up).toBeLessThan(out.down);
+    // 句柄上的滚动打在它自己那一页上（那一页不是当前页）
+    expect(out.onPage).toBeGreaterThan(0);
+    expect(out.onPage).toBeLessThanOrEqual(400);
+  }, 60_000);
+
   it('opens and reads pages in parallel: two slow pages take about the time of one', async () => {
     // 每个页面用不同的地址：同一个地址的第二个请求会被浏览器的缓存锁排到第一个后面，量不出并行
     const slowA = JSON.stringify(`${pageUrl}slow?ms=1200&n=1`);

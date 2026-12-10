@@ -122,6 +122,8 @@ const POSITIONAL: Record<string, string[]> = {
   'set-viewport': ['width', 'height'],
   mouse: ['action', 'x', 'y'],
   waitForTimeout: ['timeout'],
+  // 两个位置参数的读法在下面的 switch 里（给一个数字就是「向下滚这么多」）；这里登记的只是「有这个方法」
+  scroll: ['direction', 'distance'],
 };
 
 /** 不收位置参数的方法 */
@@ -211,6 +213,12 @@ for (const command of [...Object.keys(POSITIONAL), ...NO_ARGS, ...OBJECT_ONLY]) 
 for (const [method, command] of Object.entries(METHOD_ALIASES)) {
   METHODS.set(method, command);
 }
+
+/**
+ * `xb` 上能调的全部方法名。帮助文本里写的每一个都必须在这里：`xb.scroll` 曾经由参数转换、帮助文本、
+ * 文档三处都写着，模型照着写第一次就错——只是没登记进上面那几张表。
+ */
+export const CODE_METHOD_NAMES: readonly string[] = [...new Set([...METHODS.keys(), 'cli', 'fetch', 'help', 'pages', 'page', 'newPage'])].sort();
 
 export interface Xb {
   /** 任何一条 xbrowser 命令行，写法和命令行里一样；用 && , -> 串起来的链返回它的步骤 */
