@@ -2,6 +2,31 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；由 `npm run lint:changelog` 约束（版本条目齐全、格式、去重、降序）。
 
+## [1.49.0] - 2026-12-10
+
+### Added
+
+- **`xbrowser code`：一段脚本，循环和判断只占一次往返**（#636 #638 #639）。命令链没有「看一眼页面再决定」的分支；`xbrowser code <<'EOF' … EOF` 里每调一次 `xb` 就是一条命令（`xb.goto` / `xb.click` / `xb.eval` / `xb.snapshot()` …），别的命令走 `xb.cli('<命令行>')`。`xb.snapshot()` 默认给命令行打印的那份紧凑文本（GitHub 首页 23,363 → 3,606 字符）；`xb.fetch` 在页面里发请求、带着 cookie；`xb.help('click')` 在脚本里打用法；`xb.newPage(url)` / `xb.page(i)` 给出页面句柄，放进 `Promise.all` 并行读几个站（实测 4 个各慢 800 ms 的页面 2,365 ms，串行 4,951 ms）。stdout 只有返回值，脚本里的 `console.log` 和一行概要走 stderr；`--timeout`（默认 5 分钟）和 `--max-steps`（默认 1000）拦住跑飞的脚本。它不是沙箱，权限等于自己跑一个 `node`。
+- **拟人化三档，写一次进配置**（#631）：`xbrowser config set stealth.mode on|fast|off`。`fast` 是新的：反检测垫片留着、不要人的节奏（一次点击约 490 → 17 ms）；`off` 连垫片也不要，给内部页面和测试。优先级：随命令发的值 > 环境变量 > 配置。`XBROWSER_STEALTH=on` 现在就是默认档，逐字拟人的严格档改名 `human` / `strict`。
+- **MCP：`browser_snapshot` 默认给紧凑清单，新增 `browser_batch`**（#629）。一张 16 个控件的页面从 7,125 字符降到 629（每个元素一行，`@e1 [link] "Home"`）；`format: "targets"` 仍给每个选择器的 JSON。`browser_batch` 把 `{ steps: [{ command, args }] }` 按顺序一次跑完、首败即停——一步的中位开销只有几十毫秒，一次模型往返是几秒。
+- **`xbrowser skill`：打印和装的版本对得上的说明书**（#646 #647）。说明书挪到 `skills/xbrowser/`（标准位置：`npx skills add dyyz1993/xbrowser` 和 Claude 插件市场 `/plugin marketplace add dyyz1993/xbrowser` 都认它），随 npm 包一起发。`xbrowser skill` 打全文（去掉 front matter），`skill --list` 列出参考文件，`skill <名字>` 取一份，`--json` 给信封；只读文件，不碰 daemon。`SKILL.md` 从 468 行 / 9,450 token 拆成 152 行 / 3,330 token，其余原样挪进 `references/` 按需读：让 GLM-5.3-Flash 真做 4 个任务 × 3 次，token 从 427,939 降到 183,461（少 57%），24 集全部做对。`xbrowser --help` 的第一屏指向它。
+
+### Changed
+
+- **更快**（#626 #632 #633）：带引号的命令链整条转给已经在跑的 daemon，链进程的 CPU 从 800 ms 降到 120 ms；`mouse` 和 `set-viewport` 进薄入口；内置命令不再每步扫一遍插件；`fill` 一次调用做完，不再先清空再填。
+- **选择器引擎认 Playwright 的一小截**（#640）：`A:has-text("T")`、`A:text-is("T")`、`A >> nth=N`、`css=A`、不带名字的 `role=button`。文本可能晚加载，首选仍是 class / id / data-testid 或快照给的 `@eN`。
+
+### Fixed
+
+- 一条命令前缀上的开关（`XBROWSER_STEALTH=off xbrowser click …`）能到达已经在跑的 daemon（#630）。
+- 点开了新标签页之后，原页面落到后台，每次鼠标移动不再等 5 秒；`click` 会报出它开的新标签页（#627）。
+- 命令链里的 `snapshot` 打印紧凑文本，和单条命令一致（单独跑 2,326 字符，放进链里曾是 15,762）；超过上限时，截断后的文本现在会打印（#641）。
+- 不带地址开一个标签页不再空等一秒：`title()` 读到空标题会再读 20 次（1,240 → 220 ms）（#642）。
+- `xb.scroll` 能调了：帮助、文档、参数转换里都有它，只是没登记成方法（#644）。
+- 多个页面并行「开 → 读 → 关」必败：会话还不存在时并发到达的命令各建各的会话，四条并行的 `tab new` 回的下标全是 1。同名会话的并发创建现在共用一次，关闭和在路上的命令也错开了（#645）。
+- 输出被 `| head` 提前关掉时，CLI 不再带着 `EPIPE` 堆栈退出（#637）。
+- 打 tag 之后重新自动建 GitHub Release：自 v1.35.0 起每次发版这一步都被跳过（#628）。
+
 ## [1.48.0] - 2026-12-09
 
 ### Added
