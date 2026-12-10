@@ -2,7 +2,7 @@
 
 Complete reference for creating xbrowser plugins — from minimal to full-featured.
 
-**Related**: [../SKILL.md](../SKILL.md) for overview, [plugin-testing.md](plugin-testing.md) for tests, [plugin-publishing.md](plugin-publishing.md) for publishing.
+**Related**: [../SKILL.md](../SKILL.md) for overview, [plugin-testing.md](plugin-testing.md) for tests, [docs/plugin-guide.md](../../../docs/plugin-guide.md#发布插件) for publishing.
 
 ## Contents
 
@@ -90,7 +90,7 @@ result: mediaCommandDownloadSchema(),
 - 切换模式后必须读回模式状态
 - 不新增 `songs[]`、`clips[]`、`audioUrl` 或裸 `url` 作为任务顶层字段
 
-完整文档：[../../docs/media-plugin-template.md](../../docs/media-plugin-template.md)。
+完整文档：[../../docs/media-plugin-template.md](../../../docs/media-plugin-template.md)。
 
 ---
 
