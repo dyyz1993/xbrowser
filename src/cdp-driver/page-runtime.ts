@@ -59,8 +59,16 @@ export class RuntimeEvaluationService {
     let title = '';
     for (let attempt = 0; attempt < 20; attempt++) {
       try {
-        title = await this.evaluate<string>('document.title');
-        if (title) return title;
+        // 标题为空分两种：文档还在加载，标题在后面才出现；或者这是一张空白页（about:blank），标题根本不会有。
+        // 以前不分，一律读满 20 次：不带地址开一个标签页要 1.2 秒，其中读标题 1,080 ms（2026-12-10 基准机实测），
+        // `tab list` 给每个标签页读一次，几张空白页就是几秒。
+        const state = await this.evaluate<{ title: string; blank: boolean }>(
+          '({ title: document.title, blank: location.href === "about:blank" || location.href === "about:srcdoc" || location.href === "" })',
+        );
+        if (state.title) return state.title;
+        // 空白页不会有标题，不再等
+        if (state.blank) return '';
+        title = state.title;
       } catch {
         // Execution context may not be ready yet.
       }
