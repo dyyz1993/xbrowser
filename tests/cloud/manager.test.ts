@@ -69,7 +69,7 @@ type MachineAnswer = (url: string, init?: RequestInit) => Response | Promise<Res
  * is — answered by `machine`. Without it no machine can be reached.
  */
 function machines(impl: CloudFetch, machine: MachineAnswer = () => { throw new Error('unreachable'); }): CloudFetch {
-  return (input, init) => (input.startsWith(CFG.manager) ? impl(input, init) : machine(input, init));
+  return async (input, init) => (input.startsWith(CFG.manager) ? impl(input, init) : machine(input, init));
 }
 
 describe('resolveCloudConfig', () => {
