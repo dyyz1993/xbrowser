@@ -24,7 +24,13 @@ vi.mock('../../src/config.js', () => ({ getConfigValue: mockGetConfigValue }));
 const KEY = 'sk-test-0123456789abcdef';
 const CFG = { manager: 'http://192.0.2.10:3011', apiKey: KEY };
 
-type Step = { status: number; body: unknown } | Error;
+type Reply = { status: number; body: unknown };
+type Step = Reply | Error;
+
+/** The response a queued step stands for. */
+function reply(step: Reply): Response {
+  return new Response(JSON.stringify(step.body), { status: step.status, headers: { 'Content-Type': 'application/json' } });
+}
 
 /** The error `fn` throws — the test fails if it does not throw. */
 function captureError(fn: () => unknown): Error {
@@ -50,9 +56,20 @@ function fetchSteps(...steps: Step[]): { impl: CloudFetch; calls: Array<{ url: s
     const next = queue.shift();
     if (!next) throw new Error('unexpected extra fetch');
     if (next instanceof Error) throw next;
-    return new Response(JSON.stringify(next.body), { status: next.status, headers: { 'Content-Type': 'application/json' } });
+    return reply(next);
   };
   return { impl, calls };
+}
+
+/** What one machine answers; the URL starts with the machine's own address. */
+type MachineAnswer = (url: string, init?: RequestInit) => Response | Promise<Response>;
+
+/**
+ * The same stand-in, with the calls that do not go to the manager — the machines asked where a session
+ * is — answered by `machine`. Without it no machine can be reached.
+ */
+function machines(impl: CloudFetch, machine: MachineAnswer = () => { throw new Error('unreachable'); }): CloudFetch {
+  return (input, init) => (input.startsWith(CFG.manager) ? impl(input, init) : machine(input, init));
 }
 
 describe('resolveCloudConfig', () => {
@@ -167,7 +184,7 @@ describe('createCloudSession', () => {
   it('sends only what is set, with the default viewport, authenticated, and returns a reachable endpoint', async () => {
     const created = { id: 'sess-1', status: 'created', browserWSEndpoint: 'ws://192.168.224.9:8082?sessionId=sess-1' };
     const f = fetchSteps({ status: 201, body: { success: true, data: created } });
-    const info = await createCloudSession(CFG, { timezone: 'Asia/Shanghai' }, f.impl);
+    const info = await createCloudSession(CFG, { timezone: 'Asia/Shanghai' }, machines(f.impl));
 
     expect(f.calls).toHaveLength(1);
     expect(f.calls[0]).toMatchObject({
@@ -207,7 +224,7 @@ describe('createCloudSession', () => {
       { status: 201, body: { success: true, data: created } },
       { status: 200, body: { success: true, data: { id: 's', options: { proxy: 'http://192.0.2.4:7890' } } } },
     );
-    await createCloudSession(CFG, { proxy: 'http://192.0.2.4:7890' }, proxied.impl);
+    await createCloudSession(CFG, { proxy: 'http://192.0.2.4:7890' }, machines(proxied.impl));
     // the manager may echo the list in another order or case: the same hosts are the same bypass
     const split = fetchSteps(
       { status: 201, body: { success: true, data: created } },
@@ -216,7 +233,11 @@ describe('createCloudSession', () => {
         body: { success: true, data: { id: 's', options: { proxy: 'http://192.0.2.4:7890', proxyBypass: 'Juejin.cn, xiaohongshu.com' } } },
       },
     );
-    const info = await createCloudSession(CFG, { proxy: 'http://192.0.2.4:7890', proxyBypass: ['xiaohongshu.com', 'juejin.cn'] }, split.impl);
+    const info = await createCloudSession(
+      CFG,
+      { proxy: 'http://192.0.2.4:7890', proxyBypass: ['xiaohongshu.com', 'juejin.cn'] },
+      machines(split.impl),
+    );
 
     expect(proxied.calls.map((c) => c.method)).toEqual(['POST']);
     expect(split.calls.map((c) => `${c.method} ${c.url}`)).toEqual(['POST http://192.0.2.10:3011/api/sessions', 'GET http://192.0.2.10:3011/api/sessions/s']);
@@ -304,6 +325,94 @@ describe('createCloudSession', () => {
   it('refuses a reply without a session to use', async () => {
     const f = fetchSteps({ status: 201, body: { success: true, data: { id: 'x' } } });
     await expect(createCloudSession(CFG, {}, f.impl)).rejects.toThrow(/did not return a session id/);
+  });
+});
+
+describe('createCloudSession: the address the session is at', () => {
+  // a machine on the LAN, named by its own address (nas-1, 2026-12-19)
+  const LAN_MACHINE = 'ws://192.168.0.33:8082?sessionId=s';
+  // a machine on the manager's own host, named by its docker address
+  const DOCKER_MACHINE = 'ws://192.168.224.9:8082?sessionId=s';
+  const MANAGER_HOST = 'ws://192.0.2.10:8082?sessionId=s';
+  const created = (browserWSEndpoint: string): Step => ({ status: 201, body: { success: true, data: { id: 's', browserWSEndpoint } } });
+  // what a machine's HTTP side answers to /json/version: the browser for its own session, nothing for any other
+  const holds: Reply = { status: 200, body: { Browser: 'Chrome/159.0.8154.107' } };
+  const notHere: Reply = { status: 404, body: { error: 'session_not_found', message: '会话不存在或已结束，请重新创建会话' } };
+
+  it('takes the endpoint as the manager returned it when that machine holds the session', async () => {
+    const f = fetchSteps(created(LAN_MACHINE));
+    const asked: string[] = [];
+    const info = await createCloudSession(
+      CFG,
+      {},
+      machines(f.impl, (url) => {
+        asked.push(url);
+        return reply(url.startsWith('http://192.168.0.33:8082/') ? holds : notHere);
+      }),
+    );
+
+    expect(info.wsEndpoint).toBe(LAN_MACHINE);
+    expect(info.machinePort).toBe(8082);
+    // nothing in the two addresses tells which one holds the session: both are asked
+    expect(asked.sort()).toEqual(['http://192.0.2.10:8082/json/version?sessionId=s', 'http://192.168.0.33:8082/json/version?sessionId=s']);
+  });
+
+  it('still swaps in the manager host for a machine there that is named by its docker address', async () => {
+    const f = fetchSteps(created(DOCKER_MACHINE));
+    const info = await createCloudSession(CFG, {}, machines(f.impl, (url) => reply(url.startsWith('http://192.0.2.10:8082/') ? holds : notHere)));
+
+    expect(info.wsEndpoint).toBe(MANAGER_HOST);
+  });
+
+  it('does not wait for an address that never answers once another machine has the session', async () => {
+    const f = fetchSteps(created(DOCKER_MACHINE));
+    let giveUp: () => void = () => { throw new Error('nothing is hanging'); };
+    const hanging = new Promise<Response>((_resolve, reject) => { giveUp = () => reject(new Error('connect ETIMEDOUT')); });
+    const info = await createCloudSession(CFG, {}, machines(f.impl, (url) => (url.startsWith('http://192.0.2.10:8082/') ? reply(holds) : hanging)));
+
+    expect(info.wsEndpoint).toBe(MANAGER_HOST);
+    giveUp();
+  });
+
+  it('carries the API key to the manager only', async () => {
+    const f = fetchSteps(created(LAN_MACHINE));
+    const machineHeaders: Array<Record<string, string> | undefined> = [];
+    await createCloudSession(
+      CFG,
+      {},
+      machines(f.impl, (_url, init) => {
+        machineHeaders.push(init?.headers as Record<string, string> | undefined);
+        return reply(holds);
+      }),
+    );
+
+    expect(f.calls[0].headers['X-API-Key']).toBe(KEY);
+    expect(machineHeaders).toHaveLength(2);
+    expect(machineHeaders.every((headers) => headers === undefined || !('X-API-Key' in headers))).toBe(true);
+  });
+
+  it('keeps to the rewrite when no machine answers, whether they say the session is not there or cannot be reached', async () => {
+    const notThere = fetchSteps(created(LAN_MACHINE));
+    expect((await createCloudSession(CFG, {}, machines(notThere.impl, () => reply(notHere)))).wsEndpoint).toBe(MANAGER_HOST);
+
+    const unreachable = fetchSteps(created(LAN_MACHINE));
+    expect((await createCloudSession(CFG, {}, machines(unreachable.impl))).wsEndpoint).toBe(MANAGER_HOST);
+  });
+
+  it('asks nothing when the endpoint already names the manager host', async () => {
+    const f = fetchSteps(created(MANAGER_HOST));
+    let asked = 0;
+    const info = await createCloudSession(
+      CFG,
+      {},
+      machines(f.impl, () => {
+        asked += 1;
+        return reply(holds);
+      }),
+    );
+
+    expect(info.wsEndpoint).toBe(MANAGER_HOST);
+    expect(asked).toBe(0);
   });
 });
 
