@@ -2,6 +2,13 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；由 `npm run lint:changelog` 约束（版本条目齐全、格式、去重、降序）。
 
+## [1.49.2] - 2026-12-19
+
+### Fixed
+
+- **注入页面的脚本不再留命名标记**（#654，#653）。以前打开任何页面，`window` 上都有 17 个 `__xb*` 全局——`Object.getOwnPropertyNames(window)` 一行就能认出这是 xbrowser；`navigator` 实例上多一个 `userAgent`，`performance` 实例上多一个 `timeOrigin`，`navigator.userAgentData`、AudioBuffer、iframe 的 `speechSynthesis`、document 上还挂着 `__xbUA` / `__xb_audio_<ch>` / `__xbP` / `__ocRaw`。现在都没有了：UA 和 UAData 的清洗只在真有 Headless 标记时才装、只动原型；对象上的「已处理」记在闭包里；压制脚本和提示用的 DOM 扫描不再往页面挂任何东西。无头 UA 的清洗、UA-CH、竞技场都不变。
+- 已知还剩的：录制器运行时页面上仍有 12 个 `__xb_*`（#655）；被 stub 替换的函数 `toString` 不像原生、`navigator.getBattery` 落在实例上（#656）。
+
 ## [1.49.1] - 2026-12-19
 
 ### Fixed
