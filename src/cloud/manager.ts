@@ -142,8 +142,12 @@ function errMsg(err: unknown): string {
 }
 
 /**
- * The endpoint the manager returns points at the docker network address of the
- * machine container; from anywhere else it has to be the manager's own host.
+ * The endpoint with the manager's host in place of the one the manager returned.
+ *
+ * A machine on the manager's own host is named by its docker network address,
+ * which only that host can route to; from anywhere else it has to be the
+ * manager's own host. This is the rewrite for that case — whether it applies
+ * to a given session is `sessionWsEndpoint`'s to say.
  */
 export function toReachableWsEndpoint(rawEndpoint: string, manager: string): { wsEndpoint: string; machinePort: number } {
   const raw = new URL(rawEndpoint);
@@ -157,6 +161,65 @@ export function toReachableWsEndpoint(rawEndpoint: string, manager: string): { w
     ? `ws://${new URL(manager).hostname}:${raw.port}${rawEndpoint.slice(`ws${authority}`.length)}`
     : rawEndpoint;
   return { wsEndpoint, machinePort };
+}
+
+/** How long a machine gets to say whether it holds a session; on a LAN that takes a few milliseconds */
+const MACHINE_ASK_TIMEOUT_MS = 1_500;
+
+/**
+ * Whether the machine at `wsEndpoint` holds the session named in its query
+ * string: the machine's HTTP side answers `/json/version` for that session and
+ * "Session not found" for any other (measured 2026-12-19). The API key is the
+ * manager's and is not sent. Anything but an OK answer — another machine,
+ * nothing listening, no answer in time — counts as no.
+ */
+async function machineHoldsSession(wsEndpoint: string, fetchImpl: CloudFetch, timeoutMs: number): Promise<boolean> {
+  const url = new URL(wsEndpoint);
+  url.protocol = 'http:';
+  url.pathname = '/json/version';
+  try {
+    const response = await fetchImpl(url.toString(), { signal: AbortSignal.timeout(timeoutMs) });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The address to open for a session the manager has just created.
+ *
+ * The manager names the machine that got the session in `browserWSEndpoint`,
+ * and it has more than one machine (2026-12-19: `nas-1`, `machine-2`,
+ * `xyz-mac-1`). A machine on the manager's own host is named by its docker
+ * address and needs the rewrite; a machine elsewhere on the LAN is named by
+ * its own address and has to be taken as it is — rewriting that one sends the
+ * connection to whatever listens on that port at the manager's (measured
+ * 2026-12-19: a session on `nas-1`, `ws://192.168.0.33:8082?sessionId=…`, was
+ * opened at `192.168.0.29:8082` and answered 410 `session_not_found`; the port
+ * is not even a machine there).
+ *
+ * The two addresses do not say which of them it is, so both machines are
+ * asked at once and the first one that holds the session wins; an address
+ * that never answers is not waited for. When neither does, the rewrite stands
+ * — what was used before — and the connection error says the rest.
+ */
+export async function sessionWsEndpoint(
+  rawEndpoint: string,
+  manager: string,
+  fetchImpl: CloudFetch = defaultFetch,
+  timeoutMs: number = MACHINE_ASK_TIMEOUT_MS,
+): Promise<string> {
+  const { wsEndpoint: rewritten } = toReachableWsEndpoint(rawEndpoint, manager);
+  if (rewritten === rawEndpoint) return rawEndpoint;
+  return new Promise<string>((resolve) => {
+    let waiting = 2;
+    const answered = (endpoint: string, holds: boolean): void => {
+      if (holds) resolve(endpoint);
+      else if (--waiting === 0) resolve(rewritten);
+    };
+    void machineHoldsSession(rawEndpoint, fetchImpl, timeoutMs).then((holds) => answered(rawEndpoint, holds));
+    void machineHoldsSession(rewritten, fetchImpl, timeoutMs).then((holds) => answered(rewritten, holds));
+  });
 }
 
 /**
@@ -191,7 +254,8 @@ export async function createCloudSession(
       throw new Error(refusal);
     }
   }
-  const { wsEndpoint, machinePort } = toReachableWsEndpoint(created.browserWSEndpoint, cfg.manager);
+  const { machinePort } = toReachableWsEndpoint(created.browserWSEndpoint, cfg.manager);
+  const wsEndpoint = await sessionWsEndpoint(created.browserWSEndpoint, cfg.manager, fetchImpl);
   return { id: created.id, wsEndpoint, machinePort, manager: cfg.manager, createdAt: new Date().toISOString() };
 }
 
