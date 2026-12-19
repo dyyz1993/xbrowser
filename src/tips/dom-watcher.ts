@@ -1,13 +1,15 @@
 import type { Page } from '../browser-shim.js';
 import type { DetectedElement, TipCategory } from './types.js';
 
-const DOM_WATCHER_SCRIPT = `
-(function() {
-  if (window.__xbrowserDomWatcher) return;
-  window.__xbrowserDomWatcher = true;
-
-  window.__xbrowserDetectedElements = [];
-
+/**
+ * One scan of the DOM for popup-like elements, as an expression that evaluates to the list.
+ *
+ * Self-contained on purpose. It used to install itself as an init script and keep three
+ * `window.__xbrowser*` globals — a flag, the last results and a scan function — which named the tool
+ * to every page it ran in (#653). Nothing needs to live on between two scans, so nothing is stored.
+ */
+export function buildOverlayScanScript(): string {
+  return `(function() {
   function getSelector(el) {
     if (el.id) return '#' + CSS.escape(el.id);
     if (el.getAttribute('aria-label')) {
@@ -72,47 +74,25 @@ const DOM_WATCHER_SCRIPT = `
     };
   }
 
-  function scanAndReport() {
-    const results = [];
-    document.querySelectorAll('*').forEach(el => {
-      if (isPopupLike(el)) results.push(extractElement(el));
-    });
-    window.__xbrowserDetectedElements = results;
-  }
-
-  window.__xbrowserScanOverlays = function() {
-    scanAndReport();
-    return window.__xbrowserDetectedElements;
-  };
-})();
-`;
+  const results = [];
+  document.querySelectorAll('*').forEach(el => {
+    if (isPopupLike(el)) results.push(extractElement(el));
+  });
+  return results;
+})()`;
+}
 
 export class DomWatcher {
   private page: Page;
-  private injected = false;
 
   constructor(page: Page) {
     this.page = page;
   }
 
-  async inject(): Promise<void> {
-    if (this.injected) return;
-    try {
-      await this.page.evaluate(DOM_WATCHER_SCRIPT);
-      await this.page.addInitScript(DOM_WATCHER_SCRIPT);
-      this.injected = true;
-    } catch {
-      // page may not be ready
-    }
-  }
-
   async scanOverlays(): Promise<DetectedElement[]> {
     try {
-      if (!this.injected) await this.inject();
-      const result = await this.page.evaluate(
-        'window.__xbrowserScanOverlays ? window.__xbrowserScanOverlays() : []'
-      ) as DetectedElement[];
-      return result || [];
+      const result = await this.page.evaluate(buildOverlayScanScript()) as DetectedElement[];
+      return Array.isArray(result) ? result : [];
     } catch {
       return [];
     }

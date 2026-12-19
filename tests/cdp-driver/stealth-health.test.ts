@@ -45,6 +45,12 @@ describe('stealth init script health', () => {
       ['TextMetrics 原型层（S172）', 'TextMetrics.prototype,"width"'],
       ['timeOrigin 偏移伪装（S173）', '_toff'],
       ['timeOrigin 原型层（S173）', 'Performance.prototype,"timeOrigin"'],
+      // #653：UA 清洗只在真有 Headless 标记时才装，且只动原型（行为断言在 stealth-no-markers.test.ts）
+      ['UA 清洗有条件（#653）', 'if(fixUA(_rawUA)!==_rawUA){'],
+      ['UA 清洗在原型层（#653）', 'Object.defineProperty(Navigator.prototype,"userAgent",{get:_nuag,'],
+      ['UAData 清洗有条件（#653）', 'if(_uad&&_uad.brands&&hasHeadless(_uad.brands)){'],
+      ['UAData 清洗在原型层（#653）', 'Object.defineProperty(_uadp,"brands",{get:_nbW,'],
+      ['UAData 高熵清洗在原型层（#653）', 'Object.defineProperty(_uadp,"getHighEntropyValues",{value:_ghevW,'],
     ];
     for (const [name, anchor] of anchors) {
       expect(script, `缺失伪装段: ${name}`).toContain(anchor);
