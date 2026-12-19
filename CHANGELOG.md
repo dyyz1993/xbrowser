@@ -2,6 +2,12 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；由 `npm run lint:changelog` 约束（版本条目齐全、格式、去重、降序）。
 
+## [1.49.1] - 2026-12-19
+
+### Fixed
+
+- `--cloud` 建得出会话却握不上手（`Unexpected server response: 410`，有时是 `400`）。极云浏览器 manager 现在把会话分给多台 machine；会话落在别的 machine 上时，端点的主机被无条件改写成 manager 的主机，连到了那台主机上同一个端口的别的服务。现在原样端点与改写端点各问一次哪个 machine 持有这个会话，连答有的那个；两边都不答时维持原来的改写（#651）。
+
 ## [1.49.0] - 2026-12-10
 
 ### Added
