@@ -423,10 +423,12 @@ export function buildStealthInitScript(config: StealthConfig = DEFAULT_STEALTH_C
   // S191: UA-CH 档案注入垫片（真实采样值 → 页面 JSON 字面量）
   const prof = config.uaChProfile;
   const profJson = prof ? JSON.stringify(prof) : 'null';
+  // #653：这份脚本不往页面上挂任何命名的东西。以前开头写 window.__xbStealthVer="57" 和
+  // window.__xbUaChProf=<档案>，页面读 Object.getOwnPropertyNames(window) 就认得出来；
+  // 档案只在同一份脚本的后面读一次，用闭包里的局部变量就够。
   return [
     '(function(){',
-    '  window.__xbStealthVer="57";',
-    '  window.__xbUaChProf=' + profJson + ';',
+    '  var _prof=' + profJson + ';',
     // 1. AEL event proxy
     '  var o=EventTarget.prototype.addEventListener;',
     '  var fc=new InputDeviceCapabilities({firesTouchEvents:false});',
@@ -499,41 +501,56 @@ export function buildStealthInitScript(config: StealthConfig = DEFAULT_STEALTH_C
     '    Object.defineProperty(window,"outerWidth",{get:_ow,configurable:true});',
     '    Object.defineProperty(window,"outerHeight",{get:_oh,configurable:true});',
     '  }catch(e){}',
-    // S174: UA Headless 标记清洗——headless launch 的 UA 含 HeadlessChrome/xxx
-    // （最高频检测面），同步清洗 userAgent/appVersion/userAgentData(brands+高熵值)。
-    // 原型+实例双层覆写（S172 模式）。
+    // S174: UA Headless 标记清洗——headless launch 的 UA 含 HeadlessChrome/xxx（最高频检测面），
+    // 同步清洗 userAgent 与 userAgentData（brands + 高熵值）。#653 起守两条规矩：
+    // ① 只在真有 Headless 标记时才装。有头启动、machine 自己设好的 UA 本来就干净，以前照样覆写：
+    //    值没变，只在 navigator 上多出一个 JS 取值器的自有属性——原生的 userAgent 在原型上，
+    //    实例上出现同名自有属性本身就是异常信号（cleanip.io/bot-check 的「浏览器属性被改写」）。
+    // ② 只动原型（S172）。实例上的 defineProperty 去掉；UAData 的清洗落在它原型的 brands /
+    //    getHighEntropyValues 上，不再往那个对象上挂自有属性和 __xbUA 标记。
+    // 幂等靠结果：装过之后 UA / brands 就干净了，脚本再跑一遍（每次导航都会重新注册）自然跳过。
     '  try{',
     '    var fixUA=function(ua){return String(ua).replace("HeadlessChrome","Chrome");};',
     '    var fixBrands=function(list){return (list||[]).map(function(b){return (b.brand&&b.brand.indexOf("Headless")!==-1)?Object.assign({},b,{brand:b.brand.replace("HeadlessChrome","Chrome")}):b;});};',
-    '    var _nuad=Object.getOwnPropertyDescriptor(Navigator.prototype,"userAgentData");',
-    '    var wrapUAD=function(uad){',
-    '      if(!uad||uad.__xbUA)return uad;',
-    '      try{',
-    '        Object.defineProperty(uad,"brands",{get:function(){return fixBrands(_nuad.get.call(navigator).brands);},configurable:true});',
-    '        var _ghev=uad.getHighEntropyValues.bind(uad);',
-    '        uad.getHighEntropyValues=function(hints){return _ghev(hints).then(function(v){',
-    '          var o={};for(var k in v){o[k]=(typeof v[k]==="string")?fixUA(v[k]):(Array.isArray(v[k])?fixBrands(v[k]):v[k]);}',
-    '          return o;});};',
-    '        uad.__xbUA=true;',
-    '      }catch(e){}',
-    '      return uad;',
-    '    };',
+    '    var hasHeadless=function(list){return (list||[]).some(function(b){return !!(b&&b.brand&&b.brand.indexOf("Headless")!==-1);});};',
     '    var _nua=Object.getOwnPropertyDescriptor(Navigator.prototype,"userAgent");',
     '    if(_nua&&_nua.get){',
-    '      var _nuag=function(){return fixUA(_nua.get.call(this));};',
-    '      _nuag.toString=function(){return "function get userAgent() { [native code] }";};',
-    '      Object.defineProperty(Navigator.prototype,"userAgent",{get:_nuag,configurable:true});',
+    '      var _rawUA=_nua.get.call(navigator);',
+    '      if(fixUA(_rawUA)!==_rawUA){',
+    '        var _nuag=function(){return fixUA(_nua.get.call(this));};',
+    '        _nuag.toString=function(){return "function get userAgent() { [native code] }";};',
+    '        try{Object.defineProperty(_nuag,"name",{value:"get userAgent"});}catch(e){}',
+    '        Object.defineProperty(Navigator.prototype,"userAgent",{get:_nuag,enumerable:true,configurable:true});',
+    '      }',
     '    }',
-    '    Object.defineProperty(navigator,"userAgent",{get:function(){return fixUA(_nua?_nua.get.call(this):"");},configurable:true});',
+    '    var _nuad=Object.getOwnPropertyDescriptor(Navigator.prototype,"userAgentData");',
     '    if(_nuad&&_nuad.get){',
-    '      var _nuadg=function(){return wrapUAD(_nuad.get.call(this));};',
-    '      _nuadg.toString=function(){return "function get userAgentData() { [native code] }";};',
-    '      Object.defineProperty(Navigator.prototype,"userAgentData",{get:_nuadg,configurable:true});',
+    '      var _uad=_nuad.get.call(navigator);',
+    '      if(_uad&&_uad.brands&&hasHeadless(_uad.brands)){',
+    '        var _uadp=Object.getPrototypeOf(_uad);',
+    '        var _nb=Object.getOwnPropertyDescriptor(_uadp,"brands");',
+    '        if(_nb&&_nb.get){',
+    '          var _nbW=function(){return fixBrands(_nb.get.call(this));};',
+    '          _nbW.toString=function(){return "function get brands() { [native code] }";};',
+    '          try{Object.defineProperty(_nbW,"name",{value:"get brands"});}catch(e){}',
+    '          Object.defineProperty(_uadp,"brands",{get:_nbW,enumerable:true,configurable:true});',
+    '        }',
+    '        var _ghev=_uadp.getHighEntropyValues;',
+    '        if(typeof _ghev==="function"){',
+    '          var _ghevW=function(hints){return _ghev.call(this,hints).then(function(v){',
+    '            var o={};for(var k in v){o[k]=(typeof v[k]==="string")?fixUA(v[k]):(Array.isArray(v[k])?fixBrands(v[k]):v[k]);}',
+    '            return o;});};',
+    '          _ghevW.toString=function(){return "function getHighEntropyValues() { [native code] }";};',
+    '          try{Object.defineProperty(_ghevW,"name",{value:"getHighEntropyValues"});}catch(e){}',
+    '          Object.defineProperty(_uadp,"getHighEntropyValues",{value:_ghevW,writable:true,enumerable:true,configurable:true});',
+    '        }',
+    '      }',
     '    }',
     // S190: userAgentData 垫片——headless Chrome 151 不暴露 UA-CH API，
     // 缺失本身即 headless 指纹。从 UA 派生 brands/platform 垫片 + getHighEntropyValues。
-    '    if(!navigator.userAgentData && window.__xbUaChProf){',
-    '      var prof = window.__xbUaChProf;',
+    // 装在原型上：原生就是原型上的取值器，实例上不该出现它。
+    '    if(!navigator.userAgentData && _prof){',
+    '      var prof=_prof;',
     '      var uad={',
     '        brands:prof.brands.map(function(b){return {brand:b.brand,version:b.version.split(".")[0]}}),',
     '        mobile:false,',
@@ -551,7 +568,7 @@ export function buildStealthInitScript(config: StealthConfig = DEFAULT_STEALTH_C
     '        },',
     '        toJSON:function(){return{brands:uad.brands,mobile:false,platform:prof.platform}}',
     '      };',
-    '      Object.defineProperty(navigator,"userAgentData",{get:function(){return uad},configurable:true});',
+    '      Object.defineProperty(Navigator.prototype,"userAgentData",{get:function(){return uad},enumerable:true,configurable:true});',
     '    }',
     '  }catch(e){}',
     // hasFocus 与 visibilityState 联动（d29）：恒 true 在 hidden 标签下暴露
@@ -617,11 +634,15 @@ export function buildStealthInitScript(config: StealthConfig = DEFAULT_STEALTH_C
     //    noise (inaudible, changes the sum hash).
     '  try{',
     '    var _gcd=AudioBuffer.prototype.getChannelData;',
+    // 每个通道只加一次噪。记在闭包里，不记在实例上：以前在 buffer 上挂 __xb_audio_<ch>，
+    // 那是页面能枚举到的自有属性（#653）。
+    '    var _noised=new WeakMap();',
     '    AudioBuffer.prototype.getChannelData=function(ch){',
     '      var d=_gcd.call(this,ch);',
-    '      var key="__xb_audio_"+ch;',
-    '      if(!this[key]){',
-    '        this[key]=true;',
+    '      var seen=_noised.get(this);',
+    '      if(!seen){seen={};_noised.set(this,seen);}',
+    '      if(!seen[ch]){',
+    '        seen[ch]=1;',
     '        for(var i=0;i<d.length;i+=997){d[i]=d[i]+(_prng()-0.5)*2e-7;}',
     '      }',
     '      return d;',
@@ -659,12 +680,14 @@ export function buildStealthInitScript(config: StealthConfig = DEFAULT_STEALTH_C
     // d33 修复：iframe 的 speechSynthesis 是独立实例（主文档 hook 不可达）——
     // 轮询同源 iframe，对其 contentWindow 的原型同样 patch（S172: 原型层，防逃逸）
     '  try{',
+    // 已经 patch 过的 iframe 记在闭包里的 WeakSet：以前在它的 speechSynthesis 上挂 __xbP（#653）。
+    '    var _pivSeen=new WeakSet();',
     '    var _piv=function(){',
     '      var frs=document.querySelectorAll("iframe");',
     '      for(var i=0;i<frs.length;i++){try{',
     '        var cw=frs[i].contentWindow;',
-    '        if(!cw||!cw.speechSynthesis||cw.speechSynthesis.__xbP)continue;',
-    '        cw.speechSynthesis.__xbP=true;',
+    '        if(!cw||!cw.speechSynthesis||_pivSeen.has(cw.speechSynthesis))continue;',
+    '        _pivSeen.add(cw.speechSynthesis);',
     '        var _sv2=cw.SpeechSynthesis.prototype.getVoices;',
     '        cw.SpeechSynthesis.prototype.getVoices=function(){var r=_sv2.call(this);if(r&&r.length>50)return r;',
     '          return _fakeVoices.map(function(n,j){return{name:n,lang:j<2?"en-US":j<6?"en-GB":"zh-TW",localService:true,default:j===0,voiceURI:n};});};',
@@ -712,9 +735,9 @@ export function buildStealthInitScript(config: StealthConfig = DEFAULT_STEALTH_C
     '      var _toff=Math.floor((_seed/2147483647)*600000-300000);',
     '      var _tog=function(){return _pto.get.call(performance)+_toff;};',
     '      _tog.toString=function(){return "function get timeOrigin() { [native code] }";};',
-    '      // S172 审计：实例覆写可被原型 getter 逃逸——原型层覆写',
+    '      // S172 审计：实例覆写可被原型 getter 逃逸——只在原型层覆写。实例上那份同名的也去掉：',
+    '      // 原生的 timeOrigin 在原型上，performance 实例上多出一个自有属性本身就是异常信号（#653）。',
     '      Object.defineProperty(Performance.prototype,"timeOrigin",{get:_tog,configurable:true});',
-    '      Object.defineProperty(performance,"timeOrigin",{get:_tog,configurable:true});',
     '    }',
     '  }catch(e){}',
     // 3f. getCoalescedEvents 合成（d47）：真实鼠标 125Hz 采样被浏览器按帧合并，
@@ -847,11 +870,13 @@ export function buildStealthInitScript(config: StealthConfig = DEFAULT_STEALTH_C
     '    }',
     '    var v=Reflect.get(k,p);return typeof v==="function"?v.bind(k):v;',
     '  };',
+    // 处理函数记在闭包里的 WeakMap：以前挂在 document 实例的 __ocRaw 上，页面能枚举到（#653）。
+    '  var _ocMap=new WeakMap();',
     '  Object.defineProperty(Document.prototype,"onclick",{',
     '    configurable:true,',
-    '    get:function(){var raw=this.__ocRaw||null;if(!raw)return null;var self=this;',
+    '    get:function(){var raw=_ocMap.get(this)||null;if(!raw)return null;var self=this;',
     '      return function(e){return raw.call(self,new Proxy(e,{get:function(k,p){return _ba(k,p)}}))}},',
-    '    set:function(fn){this.__ocRaw=fn}',
+    '    set:function(fn){try{if(fn){_ocMap.set(this,fn);}else{_ocMap.delete(this);}}catch(e){}}',
     '  });',
     '})()',
   ].join('\n');

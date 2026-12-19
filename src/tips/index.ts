@@ -12,7 +12,7 @@ function tipsDebounceMs(): number {
   return Number.isFinite(v) && v > 0 ? v : 0;
 }
 
-// 纯只读命令不会触发弹窗/遮罩，跳过 DomWatcher 注入与前后两次 DOM 扫描（#582）
+// 纯只读命令不会触发弹窗/遮罩，跳过前后两次 DOM 扫描（#582）
 const READ_ONLY_COMMANDS = new Set([
   'title',
   'url',
@@ -139,7 +139,6 @@ export class TipsManager {
     }
 
     try {
-      await this.domWatcher.inject();
       const elements = await this.domWatcher.scanOverlays();
       this.beforeSnapshot = buildSnapshot(elements);
     } catch {

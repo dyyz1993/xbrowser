@@ -3,6 +3,9 @@
  *
  * - 权限气泡：Browser.grantPermissions 自动放行 notifications/geolocation
  * - 打印对话框：init script 守卫 window.print（headful 预览会阻塞交互）
+ *
+ * 每条断言看的都是 stub 的行为。以前另有一组 window 上的「已装」标记可查，页面同样读得到，
+ * #653 起去掉了；脚本不在页面上留命名标记这件事由 stealth-no-markers.browser.test.ts 端到端守着。
  * - 下载行为：Browser.setDownloadBehavior allowAndName 静默落盘（不弹对话框）
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -66,14 +69,16 @@ describe('原生打断源压制（r29）', () => {
     }
   });
 
-  it('打印对话框：window.print 已被守卫替换', async () => {
-    const r = await page.evaluate<{ flag: boolean; type: string }>(`(function(){
-      return { flag: window.__xb_print_suppressed === true, type: typeof window.print };
+  it('打印对话框：window.print 已被守卫替换成 no-op', async () => {
+    const r = await page.evaluate<{ stubbed: boolean; type: string; called: string }>(`(function(){
+      var out = { stubbed: Function.prototype.toString.call(window.print).indexOf('[native code]') < 0, type: typeof window.print };
+      try { window.print(); out.called = 'ok'; } catch (e) { out.called = 'threw:' + e.name; }
+      return out;
     })()`);
-    expect(r.flag).toBe(true);
+    expect(r.stubbed).toBe(true);
     expect(r.type).toBe('function');
     // 守卫后的 print 可安全调用（no-op），不抛错不弹框
-    expect(() => { void 0; }).not.toThrow();
+    expect(r.called).toBe('ok');
   });
 
   it('sup-s2 FS Access API stub：showOpenFilePicker 不弹系统框且页面拿到文件', async () => {
@@ -102,8 +107,6 @@ describe('原生打断源压制（r29）', () => {
     await page.click('#up');
     await page.waitForTimeout(500);
     const log = await page.evaluate<string>(`document.getElementById('log').textContent`);
-    const stubbed = await page.evaluate<boolean>(`window.__xb_fs_stub_installed === true`);
-    expect(stubbed).toBe(true);
     expect(log).toBe('xbrowser-stub.txt:xbrowser fs access stub');
     fs.rmSync(p2, { force: true });
   });
@@ -215,8 +218,6 @@ describe('原生打断源压制（r29）', () => {
     await page.click('#t', { button: 'right' });
     await page.waitForTimeout(200);
     const log = await page.evaluate<string>(`document.getElementById('log').textContent`);
-    const guard = await page.evaluate<boolean>(`window.__xb_ctxmenu_suppressed === true`);
-    expect(guard).toBe(true);
     expect(log).toBe('defaultPrevented=true');
     fs.rmSync(p6, { force: true });
   });
@@ -268,8 +269,8 @@ describe('原生打断源压制（r29）', () => {
     // 屏幕/打断注意力，等待通知点击的流程直接挂起）。防御=no-op 包装
     // ——但 permission/requestPermission/实例方法必须保形状，页面通知
     // 流程无感继续。
-    const r = await page.evaluate<{ flag: boolean; title: string; closed: boolean; perm: string; reqPerm: string }>(`(function(){
-      var out = { flag: window.__xb_notification_suppressed === true };
+    const r = await page.evaluate<{ title: string; closed: boolean; perm: string; reqPerm: string }>(`(function(){
+      var out = {};
       try {
         var n = new Notification('xb-test-title', { body: 'b' });
         out.title = n.title;
@@ -277,7 +278,7 @@ describe('原生打断源压制（r29）', () => {
         out.closed = true;
       } catch (e) { out.title = 'threw:' + e.name; }
       out.perm = Notification.permission;
-      Notification.requestPermission().then(function(p) { window.__xb_req_perm = p; });
+      Notification.requestPermission().then(function(p) { window.reqPermResult = p; });
       out.reqPerm = 'pending';
       return out;
     })()`);
@@ -288,7 +289,6 @@ describe('原生打断源压制（r29）', () => {
       var p = Notification.requestPermission();
       return { isFn: typeof Notification.requestPermission === 'function', thenable: !!(p && typeof p.then === 'function') };
     })()`);
-    expect(r.flag).toBe(true);
     expect(r.title).toBe('xb-test-title');
     expect(r.closed).toBe(true);
     expect(r.perm).toBe('granted');
@@ -321,8 +321,6 @@ describe('原生打断源压制（r29）', () => {
     await page.click('#go');
     await page.waitForTimeout(500);
     const log = await page.evaluate<string>(`document.getElementById('log').textContent`);
-    const stubbed = await page.evaluate<boolean>(`window.__xb_serial_stubbed === true`);
-    expect(stubbed).toBe(true);
     expect(log).toBe('catch:NotFoundError');
     fs.rmSync(p7, { force: true });
   });
@@ -351,8 +349,6 @@ describe('原生打断源压制（r29）', () => {
     await page.click('#go');
     await page.waitForTimeout(500);
     const log = await page.evaluate<string>(`document.getElementById('ulog').textContent`);
-    const stubbed = await page.evaluate<boolean>(`window.__xb_usb_stubbed === true`);
-    expect(stubbed).toBe(true);
     expect(log).toBe('catch:NotFoundError');
     fs.rmSync(p8, { force: true });
   });
@@ -380,8 +376,6 @@ describe('原生打断源压制（r29）', () => {
     await page.click('#go');
     await page.waitForTimeout(500);
     const log = await page.evaluate<string>(`document.getElementById('blog').textContent`);
-    const stubbed = await page.evaluate<boolean>(`window.__xb_ble_stubbed === true`);
-    expect(stubbed).toBe(true);
     expect(log).toBe('catch:NotFoundError');
     fs.rmSync(p9, { force: true });
   });
@@ -409,8 +403,6 @@ describe('原生打断源压制（r29）', () => {
     await page.click('#go');
     await page.waitForTimeout(500);
     const log = await page.evaluate<string>(`document.getElementById('hlog').textContent`);
-    const stubbed = await page.evaluate<boolean>(`window.__xb_hid_stubbed === true`);
-    expect(stubbed).toBe(true);
     expect(log).toBe('catch:NotFoundError');
     fs.rmSync(p10, { force: true });
   });
@@ -443,8 +435,6 @@ describe('原生打断源压制（r29）', () => {
     await page.click('#go');
     await page.waitForTimeout(700);
     const log = await page.evaluate<string>(`document.getElementById('wlog').textContent`);
-    const stubbed = await page.evaluate<boolean>(`window.__xb_wakelock_stubbed === true`);
-    expect(stubbed).toBe(true);
     expect(log).toBe('lock:releasable');
     fs.rmSync(p11, { force: true });
   });
@@ -474,8 +464,6 @@ describe('原生打断源压制（r29）', () => {
     await page.click('#go');
     await page.waitForTimeout(500);
     const log = await page.evaluate<string>(`document.getElementById('ilog').textContent`);
-    const stubbed = await page.evaluate<boolean>(`window.__xb_idle_stubbed === true`);
-    expect(stubbed).toBe(true);
     expect(log).toBe('catch:NotAllowedError');
     fs.rmSync(p12, { force: true });
   });
@@ -508,8 +496,6 @@ describe('原生打断源压制（r29）', () => {
     await page.click('#go');
     await page.waitForTimeout(500);
     const log = await page.evaluate<string>(`document.getElementById('plog').textContent`);
-    const stubbed = await page.evaluate<boolean>(`window.__xb_pay_stubbed === true`);
-    expect(stubbed).toBe(true);
     expect(log).toBe('catch:NotAllowedError');
     fs.rmSync(p13, { force: true });
   });
