@@ -72,6 +72,105 @@ interface TwitterApiCredentials {
   accessTokenSecret: string;
 }
 
+/** 接受推文链接或纯数字 ID；带域名的输入只认 x.com / twitter.com。 */
+function parseTweetUrl(value: string): string {
+  const trimmed = value.trim();
+  const match = trimmed.match(/status\/(\d+)/) ?? trimmed.match(/^(\d+)$/);
+  const tweetId = match?.[1];
+  if (!tweetId) throw new Error('无法从输入解析推文 ID，请给推文链接或推文 ID');
+  const host = /^\d+$/.test(trimmed) ? '' : trimmed.match(/^(?:https?:\/\/)?([^/?#]+)/)?.[1]?.toLowerCase() ?? '';
+  if (host && !/(^|\.)(x|twitter)\.com$/.test(host)) throw new Error('只支持 X/Twitter 推文链接');
+  return tweetId;
+}
+
+function resolveYtdlp(explicit?: string): string {
+  if (explicit) return explicit;
+  const candidates = [
+    path.join(process.env.HOME ?? '', '.local', 'bin', 'yt-dlp'),
+    ...(process.env.PATH ?? '').split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, 'yt-dlp')),
+  ];
+  return candidates.find((candidate) => {
+    try {
+      return fs.statSync(candidate).isFile();
+    } catch {
+      return false;
+    }
+  }) ?? 'yt-dlp';
+}
+
+function resolveOutputBase(output: string | undefined, tweetId: string): string {
+  if (!output) return path.join('output', 'twitter', tweetId);
+  const trimmed = output.trim();
+  if (trimmed.endsWith('/') || trimmed.endsWith(path.sep)) return path.join(trimmed, tweetId);
+  return trimmed.replace(/\.(mp4|mkv|webm|mov)$/i, '');
+}
+
+function runYtdlp(ytdlp: string, args: string[], timeout: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(ytdlp, args, { timeout, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' }, (error, stdout, stderr) => {
+      if (error) reject(Object.assign(error, { stderr: String(stderr ?? '') }));
+      else resolve(String(stdout ?? ''));
+    });
+    // CLI 子进程的 stdin 必须关掉：留着空管道会让子进程等到 EOF，表现像卡死
+    child.stdin?.destroy();
+  });
+}
+
+async function fetchTweetInfo(
+  ytdlp: string,
+  tweetUrl: string,
+  proxy: string | undefined,
+  timeout: number,
+): Promise<Record<string, unknown>> {
+  const stdout = await runYtdlp(ytdlp, ['--dump-single-json', '--no-playlist', ...(proxy ? ['--proxy', proxy] : []), tweetUrl], timeout);
+  try {
+    const parsed: unknown = JSON.parse(stdout.trim().split('\n').pop() ?? '');
+    if (!parsed || typeof parsed !== 'object') throw new Error('not an object');
+    return parsed as Record<string, unknown>;
+  } catch {
+    throw new Error('yt-dlp 没有返回推文信息（输出不是 JSON）');
+  }
+}
+
+async function locateDownloadedFile(outBase: string): Promise<string | null> {
+  const dir = path.dirname(outBase);
+  const prefix = `${path.basename(outBase)}.`;
+  const entries = await fs.promises.readdir(dir);
+  const hit = entries.find((name) => name.startsWith(prefix) && /\.(mp4|mkv|webm|mov)$/i.test(name));
+  return hit ? path.join(dir, hit) : null;
+}
+
+/** 清掉这次下载留下的未完成分片（.part），失败不影响结果。 */
+async function removeFiles(base: string, suffix: string): Promise<void> {
+  try {
+    const dir = path.dirname(base);
+    const prefix = `${path.basename(base)}`;
+    for (const name of await fs.promises.readdir(dir)) {
+      if (name.startsWith(prefix) && name.endsWith(suffix)) {
+        await fs.promises.rm(path.join(dir, name), { force: true });
+      }
+    }
+  } catch {
+    // 目录读不到就没有可清的
+  }
+}
+
+function downloadErrorMessage(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const errno = (error as NodeJS.ErrnoException).code;
+  if (errno === 'ENOENT') {
+    return '找不到 yt-dlp。请先安装（https://github.com/yt-dlp/yt-dlp#installation），或用 --ytdlp 指定可执行文件路径';
+  }
+  if (errno === 'ETIMEDOUT' || (error as { killed?: boolean }).killed || (error as { signal?: string }).signal === 'SIGTERM') {
+    return `下载超时。x.com 在部分网络下需要代理，可加 --proxy http://127.0.0.1:7890，或把 timeout 调大`;
+  }
+  const stderr = String((error as { stderr?: string }).stderr ?? '').trim().split('\n').filter(Boolean).slice(-3).join(' | ');
+  if (/Unable to download webpage|Timed Out|Tunnel connection|Remote end closed|SSL/.test(stderr)) {
+    return `连不上 x.com（${stderr.slice(0, 200)}）。x.com 在部分网络下需要代理，可加 --proxy http://127.0.0.1:7890`;
+  }
+  return `yt-dlp 下载失败：${stderr.slice(0, 300) || error.message}`;
+}
+
 function getTwitterApiCredentials(): TwitterApiCredentials | null {
   const credentials = {
     consumerKey: process.env.X_CONSUMER_KEY,
@@ -747,6 +846,113 @@ export default function (xcli: XCLIAPI): void {
         }, params.limit) as Array<Record<string, unknown>>;
         return ok({ query: params.query, engine: 'twitter', results, total: results.length, timestamp: Date.now() }, [`Twitter "${params.query}"，共 ${results.length} 张`]);
       } catch (error) { return fail(error instanceof Error ? error.message : '未知错误'); }
+    },
+  });
+
+  // ─── 6b. download (下载推文视频) ─────────────────
+
+  site.command('download', {
+    description: '下载 X/Twitter 推文里的视频（本机 yt-dlp 执行，不开浏览器、不需要登录态）',
+    scope: 'cli',
+    loginRequired: 'none',
+    parameters: z.object({
+      url: z.string().describe('推文链接或推文 ID，例如 https://x.com/user/status/123 或 123'),
+      output: z.string().optional().describe('保存位置：文件路径或目录（以 / 结尾）。默认 output/twitter/<推文ID>.mp4'),
+      proxy: z.string().optional().describe('代理地址，例如 http://127.0.0.1:7890。默认依次读 XBROWSER_TWITTER_PROXY、HTTPS_PROXY / https_proxy 环境变量'),
+      ytdlp: z.string().optional().describe('yt-dlp 可执行文件路径。默认依次找 ~/.local/bin/yt-dlp、PATH'),
+      timeout: z.number().optional().default(300000).describe('整体超时（毫秒）'),
+    }),
+    result: z.object({
+      tweetId: z.string().describe('推文 ID'),
+      url: z.string().describe('推文链接'),
+      file: z.string().describe('视频的本地路径'),
+      bytes: z.number().describe('文件字节数'),
+      width: z.number().nullable().describe('视频宽度'),
+      height: z.number().nullable().describe('视频高度'),
+      duration: z.number().describe('时长（秒）'),
+      title: z.string().describe('推文标题（作者 + 正文）'),
+      description: z.string().describe('推文正文'),
+      uploader: z.string().describe('作者显示名'),
+      uploaderId: z.string().describe('作者用户名'),
+      likeCount: z.number().describe('点赞数'),
+      repostCount: z.number().describe('转发数'),
+      replyCount: z.number().describe('评论数'),
+      viewCount: z.number().describe('播放数'),
+      uploadDate: z.string().nullable().describe('发布时间（ISO 8601）'),
+      thumbnail: z.string().describe('封面图地址'),
+      proxyUsed: z.boolean().describe('是否经代理下载'),
+    }),
+    examples: [
+      { cmd: 'xbrowser twitter download --url https://x.com/user/status/123', description: '下载推文视频到 output/twitter/' },
+      { cmd: 'xbrowser twitter download --url 123 --output output/twitter/demo.mp4 --proxy http://127.0.0.1:7890', description: '指定保存位置和代理' },
+    ],
+    handler: async (params) => {
+      try {
+        const tweetId = parseTweetUrl(params.url);
+        const tweetUrl = `https://x.com/i/status/${tweetId}`;
+        const ytdlp = resolveYtdlp(params.ytdlp);
+        const proxy = params.proxy ?? process.env.XBROWSER_TWITTER_PROXY ?? process.env.HTTPS_PROXY ?? process.env.https_proxy ?? undefined;
+        const timeoutMs = params.timeout ?? 300000;
+
+        const info = await fetchTweetInfo(ytdlp, tweetUrl, proxy, Math.min(timeoutMs, 60000));
+        const formats = (Array.isArray(info.formats) ? info.formats as unknown[] : []).filter((f: unknown): f is Record<string, unknown> => {
+          const item = f as Record<string, unknown>;
+          return Boolean(item.vcodec) && item.vcodec !== 'none';
+        });
+        if (formats.length === 0) {
+          return fail('这条推文没有视频（可能是纯文字、图片或已被删除）');
+        }
+
+        const outBase = resolveOutputBase(params.output, tweetId);
+        await fs.promises.mkdir(path.dirname(outBase), { recursive: true });
+        // 下到带进程号的临时名再改名：目标位置已有同名文件时 yt-dlp 会直接跳过下载并报成功，
+        // 上次的坏文件 / 别的测试留下的假文件就会被当成这次的产物
+        const tmpBase = `${outBase}.download-${process.pid}`;
+        try {
+          await runYtdlp(ytdlp, [
+            '--no-playlist', '--no-progress', '-f', 'bv*+ba/b', '--merge-output-format', 'mp4',
+            ...(proxy ? ['--proxy', proxy] : []),
+            '-o', `${tmpBase}.%(ext)s`,
+            tweetUrl,
+          ], timeoutMs);
+        } finally {
+          await removeFiles(tmpBase, '.part');
+        }
+        const tmpPath = await locateDownloadedFile(tmpBase);
+        if (!tmpPath) return fail('yt-dlp 没有报错，但没找到下载的文件');
+        const savedPath = `${outBase}${path.extname(tmpPath)}`;
+        await fs.promises.rename(tmpPath, savedPath);
+
+        const stat = await fs.promises.stat(savedPath);
+        if (stat.size === 0) return fail(`下载到的文件是空的：${savedPath}`);
+        const best = formats.reduce((a, b) =>
+          (Number(b.width) * Number(b.height) > Number(a.width) * Number(a.height)) ? b : a);
+        return ok({
+          tweetId,
+          url: `https://x.com/${String(info.uploader_id ?? 'i')}/status/${tweetId}`,
+          file: savedPath,
+          bytes: stat.size,
+          width: best.width ?? null,
+          height: best.height ?? null,
+          duration: Number(info.duration ?? 0),
+          title: String(info.title ?? ''),
+          description: String(info.description ?? ''),
+          uploader: String(info.uploader ?? ''),
+          uploaderId: String(info.uploader_id ?? ''),
+          likeCount: Number(info.like_count ?? 0),
+          repostCount: Number(info.repost_count ?? 0),
+          replyCount: Number(info.comment_count ?? 0),
+          viewCount: Number(info.view_count ?? 0),
+          uploadDate: info.timestamp ? new Date(Number(info.timestamp) * 1000).toISOString() : null,
+          thumbnail: String(info.thumbnail ?? ''),
+          proxyUsed: Boolean(proxy),
+        }, [
+          `已保存 ${savedPath}（${(stat.size / 1024 / 1024).toFixed(1)} MB）`,
+          `分辨率 ${String(best.width ?? '?')}x${String(best.height ?? '?')}，时长 ${Number(info.duration ?? 0).toFixed(1)} 秒`,
+        ]);
+      } catch (error) {
+        return fail(downloadErrorMessage(error));
+      }
     },
   });
 
