@@ -87,7 +87,7 @@ export interface PluginSettings {
    *  called (src/plugin/on-demand-install.ts). Off by default: off, nothing is asked. */
   autoInstall: boolean;
   /** Whether plugins installed from a marketplace update by themselves. Read and written here;
-   *  the updating itself is not built yet. */
+   *  the updating is `src/plugin/updater.ts`: once a day at most, quietly, before the first plugin scan. */
   autoUpdate: boolean;
 }
 

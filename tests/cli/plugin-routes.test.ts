@@ -83,6 +83,11 @@ vi.mock('../../src/utils/proxy-fetch.js', () => ({
   ensureProxyFetch: vi.fn().mockResolvedValue(undefined),
 }));
 
+// an install tells a running daemon to scan again: never this machine's real one
+vi.mock('../../src/client/daemon-client.js', () => ({
+  daemonPing: vi.fn().mockResolvedValue(null),
+}));
+
 import { handlePlugin, handleCreate, handleDaemon } from '../../src/cli/plugin-routes.js';
 
 function setupMockLoaderWithSites(sites: Record<string, unknown>[] = []) {
@@ -202,6 +207,17 @@ describe('plugin-routes', () => {
         handlePlugin(['install'], {}, 'text')
       ).rejects.toThrow();
       expect(mockOutputError).toHaveBeenCalled();
+    });
+
+    // the two steps — reload here, tell the daemon — live in src/plugin/reload-notify.ts since the
+    // update route needs them too; an install still reloads what it installed, at once
+    it('reloads the installed plugin in this process, so it can be used at once', async () => {
+      mockInstallerInstallWithMarketplaceFallback.mockResolvedValueOnce({ name: 'fresh', source: 'npm', path: '/tmp/fresh' });
+
+      await handlePlugin(['install', 'fresh'], {}, 'text');
+
+      expect(mockGetPluginLoader).toHaveBeenCalled();
+      expect(mockReloadPlugin).toHaveBeenCalledWith('fresh');
     });
   });
 

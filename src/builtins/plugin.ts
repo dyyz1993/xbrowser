@@ -38,11 +38,14 @@ function handlePluginHelp(): string {
     '  schema <name> [command] [--json]              Show plugin contract and command forms',
     '  reload <name>                                 Reload a plugin',
     '  marketplace <list|add|remove> [url] [--json]  Show or edit the marketplaces plugins are looked up on',
+    '  update [<name>...] [--all] [--yes] [--json]    Look for new versions; with names or --all, install them',
     '',
     'A plugin whose access risk is not low is not installed until you have seen',
     'its report and agreed: a terminal asks, anything else needs --yes.',
     'Plugins are looked up on the marketplaces in order (xbrowser plugin marketplace list);',
     'only a listing approved on an official one (xbrowser.dev) counts as reviewed.',
+    'Plugins installed from a marketplace update by themselves, once a day at most,',
+    'quietly; a new version that asks for more access waits for xbrowser plugin update <name> --yes.',
     '',
     'Examples:',
     '  xbrowser plugin search scraper',
@@ -55,6 +58,8 @@ function handlePluginHelp(): string {
     '  xbrowser plugin reload my-plugin',
     '  xbrowser plugin marketplace list',
     '  xbrowser plugin marketplace add https://plugins.example.net',
+    '  xbrowser plugin update',
+    '  xbrowser plugin update --all',
   ].join('\n');
 }
 
