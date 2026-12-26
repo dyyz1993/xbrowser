@@ -416,9 +416,9 @@ describe('config builtin', () => {
       expect(autoUpdate).toContain('xbrowser plugin update <name> --yes');
     });
 
-    it('help says what installing on demand is, that it is on by default, and how long it waits', () => {
+    it('help says what installing on demand is, that it is on by default, how long it waits, and shows how to turn it off', () => {
       const byCmd = new Map((configBuiltin.help.examples ?? []).map((example) => [example.cmd, example.description]));
-      const autoInstall = byCmd.get('xbrowser config set plugins.autoInstall on') ?? '';
+      const autoInstall = byCmd.get('xbrowser config set plugins.autoInstall off') ?? '';
 
       expect(autoInstall).toContain('not installed yet');
       expect(autoInstall).toContain('on by default');

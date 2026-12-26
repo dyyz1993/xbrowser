@@ -20,7 +20,7 @@ export const configBuiltin: BuiltinCommand = {
       { cmd: 'xbrowser config set cloud.manager http://192.0.2.10:3011', description: 'Point --cloud sessions at a cloud browser manager' },
       { cmd: 'xbrowser config set mcp.defaultChannel bridge', description: 'Route MCP tool calls to your Chrome via chrome-bridge by default (managed | bridge)' },
       { cmd: 'xbrowser config set plugins.autoUpdate off', description: 'Plugins installed from a marketplace are looked at for a new version at most once a day and updated silently; a new version that asks for more access waits for you: xbrowser plugin update <name> --yes (on | off)' },
-      { cmd: 'xbrowser config set plugins.autoInstall on', description: 'With it on, a plugin command that is not installed yet is fetched from a marketplace when it is called, for three seconds at most (on | off; on by default)' },
+      { cmd: 'xbrowser config set plugins.autoInstall off', description: 'A plugin command that is not installed yet is fetched from a marketplace when it is called, for three seconds at most; this turns it off (on | off; on by default)' },
       { cmd: 'xbrowser config set plugins.marketplaces https://marketplace.xbrowser.dev,https://plugins.example.net', description: 'The marketplaces plugins are looked up on, in order (xbrowser plugin marketplace add <url> appends one)' },
     ],
   },
