@@ -49,6 +49,7 @@ describe('Plugin Builtins', () => {
     expect(help).toContain('list');
     expect(help).toContain('schema');
     expect(help).toContain('reload');
+    expect(help).toContain('marketplace <list|add|remove> [url]');
   });
 });
 

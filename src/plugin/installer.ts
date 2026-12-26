@@ -18,7 +18,7 @@ import type { InstalledPlugin, InstallOptions } from './installer-types.js';
 import { PluginMetadataParser } from './metadata-parser.js';
 import { MarketplaceSourceKind } from './install-sources/marketplace.js';
 import { ensureProxyFetch } from '../utils/proxy-fetch.js';
-import { resolveNpmPackageWithFallback } from '../config.js';
+import { isOfficialMarketplace, resolveNpmPackageWithFallback } from '../config.js';
 import { ensurePluginRuntime } from './ensure-deps.js';
 import { ensureSharedDeps, githubSharedFetcher, type SharedSources } from './shared-deps.js';
 import { isBuiltinPack, listBuiltinPacks } from './builtin-packs.js';
@@ -124,7 +124,7 @@ export class PluginInstaller {
     return this.settled(await this.core.install(coreSource, coreOptions(options)));
   }
 
-  /** Install a plugin from the xbrowser marketplace by its slug. */
+  /** Install a plugin from the marketplaces by its slug: the first one that has it. */
   async installFromMarketplace(slug: string, options: InstallOptions = {}): Promise<InstalledPlugin> {
     await ensureProxyFetch();
     const listing = await this.marketplace.lookup(slug);
@@ -133,13 +133,15 @@ export class PluginInstaller {
     const plugin = await this.settled(
       await this.core.install(
         { type: 'marketplace', value: slug, slug: listing.slug, name },
-        // An approved listing was reviewed: medium risk is disclosed, not asked. High risk is never waived by it.
-        coreOptions(options, { reviewed: listing.status === 'approved' }),
+        // A listing approved on an official marketplace was reviewed: medium risk is
+        // disclosed, not asked. A third-party marketplace's `approved` is its own word, and
+        // changes nothing. High risk is never waived by either.
+        coreOptions(options, { reviewed: listing.status === 'approved' && isOfficialMarketplace(listing.marketplace) }),
       ),
       { version: listing.version, name: listing.name },
     );
-    // Counted only once the gate let the plugin through
-    this.marketplace.trackInstall(listing.slug);
+    // Counted only once the gate let the plugin through, on the marketplace it came from
+    this.marketplace.trackInstall(listing);
     return plugin;
   }
 

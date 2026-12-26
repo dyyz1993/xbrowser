@@ -94,14 +94,40 @@ describe('config builtin', () => {
     rmSync(TMP2, { recursive: true, force: true });
   });
 
-  it('config list shows empty when no config', async () => {
-    const { configBuiltin } = await import('../../src/builtins/config.js');
+  /** `run` with what it printed and the exit codes it asked for; `process.exit` throws instead of ending the process. */
+  async function capture(run: () => Promise<void>): Promise<{ logs: string[]; errors: string[]; exits: number[] }> {
     const logs: string[] = [];
+    const errors: string[] = [];
+    const exits: number[] = [];
     const origLog = console.log;
+    const origErr = console.error;
     console.log = (...args: unknown[]) => logs.push(args.join(' '));
-    await configBuiltin.execute(['list'], {}, { cwd: process.cwd() });
-    console.log = origLog;
-    expect(logs[0]).toContain('empty');
+    console.error = (...args: unknown[]) => errors.push(args.join(' '));
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+      exits.push(code ?? -1);
+      throw new Error('exit');
+    }) as never);
+    try {
+      await run().catch((e: unknown) => {
+        if (!(e instanceof Error && e.message === 'exit')) throw e;
+      });
+    } finally {
+      console.log = origLog;
+      console.error = origErr;
+      exitSpy.mockRestore();
+    }
+    return { logs, errors, exits };
+  }
+
+  it('config list shows the plugin settings a fresh install effectively has, each marked (default)', async () => {
+    const { configBuiltin } = await import('../../src/builtins/config.js');
+
+    const { logs } = await capture(() => configBuiltin.execute(['list'], {}, { cwd: process.cwd() }));
+
+    expect(logs.join('\n')).not.toContain('Configuration is empty');
+    expect(logs).toContain('  plugins.autoInstall = false (default)');
+    expect(logs).toContain('  plugins.autoUpdate = true (default)');
+    expect(logs).toContain('  plugins.marketplaces = https://marketplace.xbrowser.dev (default)');
   });
 
   it('config set persists and config get retrieves', async () => {
@@ -255,5 +281,113 @@ describe('config builtin', () => {
     console.error = origErr;
     exitSpy.mockRestore();
     expect(errors.some(e => e.includes('Usage'))).toBe(true);
+  });
+
+  describe('the plugin settings', () => {
+    const DEFAULT = 'https://marketplace.xbrowser.dev';
+    let configBuiltin: typeof import('../../src/builtins/config.js').configBuiltin;
+    let getConfigValue: typeof import('../../src/config.js').getConfigValue;
+
+    const run = (...args: string[]): () => Promise<void> => () => configBuiltin.execute(args, {}, { cwd: process.cwd() });
+    const get = async (key: string): Promise<string> => (await capture(run('get', key))).logs.join('\n');
+
+    beforeEach(async () => {
+      delete process.env.XBROWSER_MARKETPLACE_URL;
+      ({ configBuiltin } = await import('../../src/builtins/config.js'));
+      ({ getConfigValue } = await import('../../src/config.js'));
+    });
+
+    afterEach(() => {
+      delete process.env.XBROWSER_MARKETPLACE_URL;
+    });
+
+    it('config get prints the effective value, the default when nothing was set', async () => {
+      expect(await get('plugins.autoUpdate')).toBe('true');
+      expect(await get('plugins.autoInstall')).toBe('false');
+      expect(await get('plugins.marketplaces')).toBe(DEFAULT);
+    });
+
+    it('config get shows the marketplace the environment names: that is the one in effect', async () => {
+      process.env.XBROWSER_MARKETPLACE_URL = 'https://env.example.com';
+
+      expect(await get('plugins.marketplaces')).toBe('https://env.example.com');
+    });
+
+    it('config set stores the switches as real booleans, from on/off/true/false/1/0/yes/no in any case', async () => {
+      const words: Array<[string, boolean]> = [['on', true], ['off', false], ['TRUE', true], ['0', false], ['Yes', true], ['no', false], ['1', true]];
+      for (const [given, stored] of words) {
+        await capture(run('set', 'plugins.autoUpdate', given));
+        expect(getConfigValue('plugins.autoUpdate')).toBe(stored);
+      }
+      await capture(run('set', 'plugins.autoInstall', 'on'));
+      expect(getConfigValue('plugins.autoInstall')).toBe(true);
+    });
+
+    it('config set refuses a switch value it cannot read, exits 1, and leaves the setting as it was', async () => {
+      await capture(run('set', 'plugins.autoUpdate', 'off'));
+
+      const { errors, exits } = await capture(run('set', 'plugins.autoUpdate', 'maybe'));
+
+      expect(exits).toEqual([1]);
+      expect(errors.join('\n')).toContain('Invalid value for plugins.autoUpdate: "maybe"');
+      expect(errors.join('\n')).toContain('on, off, true, false, 1, 0, yes, no');
+      expect(getConfigValue('plugins.autoUpdate')).toBe(false);
+    });
+
+    it('config set plugins.marketplaces takes a comma-separated list or a JSON array, and stores an array', async () => {
+      await capture(run('set', 'plugins.marketplaces', `${DEFAULT}, https://mirror.example.net/`));
+      expect(getConfigValue('plugins.marketplaces')).toEqual([DEFAULT, 'https://mirror.example.net']);
+
+      await capture(run('set', 'plugins.marketplaces', '["https://a.example.com","https://b.example.com"]'));
+      expect(getConfigValue('plugins.marketplaces')).toEqual(['https://a.example.com', 'https://b.example.com']);
+    });
+
+    it('config set plugins.marketplaces refuses an address that is not a marketplace URL, exits 1, and stores nothing', async () => {
+      await capture(run('set', 'plugins.marketplaces', 'https://good.example.com'));
+
+      const { errors, exits } = await capture(run('set', 'plugins.marketplaces', 'https://good.example.com,ftp://files.example.com'));
+
+      expect(exits).toEqual([1]);
+      expect(errors.join('\n')).toContain('ftp://files.example.com');
+      expect(getConfigValue('plugins.marketplaces')).toEqual(['https://good.example.com']);
+    });
+
+    it('config set plugins.marketplaces refuses a list with nothing in it', async () => {
+      for (const given of ['', ' , ', '[]']) {
+        const { errors, exits } = await capture(run('set', 'plugins.marketplaces', given));
+        expect(exits).toEqual([1]);
+        expect(errors.join('\n')).toContain('at least one');
+      }
+      expect(getConfigValue('plugins.marketplaces')).toBeUndefined();
+    });
+
+    it('config list shows a setting the user made as it is, once, without (default)', async () => {
+      await capture(run('set', 'plugins.autoUpdate', 'off'));
+      await capture(run('set', 'plugins.marketplaces', 'https://a.example.com'));
+
+      const { logs } = await capture(run('list'));
+
+      expect(logs).toContain('  plugins.autoUpdate = false');
+      expect(logs).toContain('  plugins.marketplaces = https://a.example.com');
+      expect(logs).toContain('  plugins.autoInstall = false (default)');
+      expect(logs.filter((line) => line.includes('plugins.autoUpdate'))).toHaveLength(1);
+      expect(logs.filter((line) => line.includes('plugins.marketplaces'))).toHaveLength(1);
+    });
+
+    it('accepts any key under plugins.*, and names the namespace when it refuses one', async () => {
+      await capture(run('set', 'plugins.futureSetting', 'x'));
+      expect(getConfigValue('plugins.futureSetting')).toBe('x');
+
+      const { errors } = await capture(run('set', 'hello', 'world'));
+
+      expect(errors.join('\n')).toContain('plugins.*');
+    });
+
+    it('help shows how to switch updates off and how to add a marketplace', () => {
+      const cmds = (configBuiltin.help.examples ?? []).map((example) => example.cmd);
+
+      expect(cmds).toContain('xbrowser config set plugins.autoUpdate off');
+      expect(cmds).toContain(`xbrowser config set plugins.marketplaces ${DEFAULT},https://plugins.example.net`);
+    });
   });
 });

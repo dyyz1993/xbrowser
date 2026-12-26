@@ -12,12 +12,15 @@
  *  - Search must not probe the login state of installed sites: that was ~10s of
  *    a 14s search, and the result was never printed.
  *  - A failing source is reported in `errors`, never swallowed.
+ *  - Every marketplace that is configured is asked. A plugin several of them
+ *    have is one entry with a source for each; a failing one is reported by its
+ *    address and costs the others nothing.
  */
 import { PluginInstaller } from './installer.js';
 import { listBuiltinPacks } from './builtin-packs.js';
 import { NPMSearcher } from './npm-search.js';
 import type { NPMPluginSearchResult, SearchOptions } from './types.js';
-import { NPM_REGISTRY_URL, getMarketplaceUrl, resolveNpmPackageWithFallback } from '../config.js';
+import { NPM_REGISTRY_URL, getMarketplaceUrls, isOfficialMarketplace, resolveNpmPackageWithFallback } from '../config.js';
 import { ensureProxyFetch } from '../utils/proxy-fetch.js';
 
 /** `builtin` = a pack that ships inside the package (dist/plugin-packs); it counts as available, like `local` */
@@ -34,6 +37,8 @@ export interface DiscoverySourceEntry {
   downloads?: number;
   /** marketplace review state (approved / pending / …) */
   status?: string;
+  /** marketplace only: the marketplace the listing is on */
+  marketplace?: string;
 }
 
 /** One plugin, with every listing found for it */
@@ -53,7 +58,7 @@ export interface DiscoveryEntry {
   license?: string;
   /** an installed plugin matches this key */
   installed: boolean;
-  /** every listing, in order local → marketplace → npm */
+  /** every listing, in order local → marketplace (each one, in lookup order) → npm */
   sources: DiscoverySourceEntry[];
   /** newest version among remote listings */
   latest?: string;
@@ -69,6 +74,8 @@ export interface DiscoveryEntry {
 
 export interface DiscoveryError {
   source: DiscoverySource;
+  /** marketplace only: the marketplace that failed */
+  marketplace?: string;
   message: string;
 }
 
@@ -191,6 +198,8 @@ interface Listing {
   license?: string;
   /** npm only, for ordering */
   popularity?: number;
+  /** marketplace only: the marketplace the listing is on */
+  marketplace?: string;
 }
 
 // ── local ─────────────────────────────────────────────────
@@ -284,19 +293,16 @@ function isNotFound(e: unknown, what: string): boolean {
   return e instanceof Error && e.message === `${what} returned HTTP 404`;
 }
 
-function marketplaceBaseUrl(): string {
-  return getMarketplaceUrl().replace(/\/+$/, '');
-}
-
-function fromMarketplaceItem(item: MarketplaceItem): Listing | null {
+function fromMarketplaceItem(item: MarketplaceItem, baseUrl: string): Listing | null {
   const slug = str(item.slug) ?? str(item.name);
   if (!slug) return null;
   return {
     key: pluginKey(slug),
     source: 'marketplace',
+    marketplace: baseUrl,
     name: str(item.name) ?? slug,
     version: str(item.version),
-    url: `${marketplaceBaseUrl()}/plugins/${pluginKey(slug)}`,
+    url: `${baseUrl}/plugins/${pluginKey(slug)}`,
     downloads: num(item.downloadCount),
     status: str(item.status),
     description: str(item.description),
@@ -308,7 +314,8 @@ function fromMarketplaceItem(item: MarketplaceItem): Listing | null {
   };
 }
 
-async function searchMarketplace(options: SearchOptions): Promise<Listing[]> {
+/** One marketplace's answer to a search. A failure says which marketplace it was. */
+async function searchMarketplace(baseUrl: string, options: SearchOptions): Promise<Listing[]> {
   const params = new URLSearchParams();
   if (options.query) params.set('search', options.query);
   if (options.tag) params.set('tag', options.tag);
@@ -319,18 +326,18 @@ async function searchMarketplace(options: SearchOptions): Promise<Listing[]> {
   // `marketplaceDetail`) could stick to the stable URL there too.
   params.set('_', String(Date.now()));
   const body = (await fetchJson(
-    `${marketplaceBaseUrl()}/api/plugins?${params.toString()}`,
+    `${baseUrl}/api/plugins?${params.toString()}`,
     MARKETPLACE_TIMEOUT_MS,
-    'marketplace',
+    baseUrl,
   )) as { data?: { items?: MarketplaceItem[] } };
   return (body?.data?.items ?? [])
-    .map((item) => fromMarketplaceItem(item))
+    .map((item) => fromMarketplaceItem(item, baseUrl))
     .filter((item): item is Listing => item !== null);
 }
 
 /**
- * One plugin by slug. This is the reliable marketplace lookup: its cache key is
- * the slug.
+ * One plugin by slug, on one marketplace. This is the reliable marketplace
+ * lookup: its cache key is the slug.
  *
  * The search endpoint cannot be trusted for that (2026-12-03 实测): the
  * marketplace's API cache keys `/api/plugins` on page/limit/sort/category/tag
@@ -340,20 +347,20 @@ async function searchMarketplace(options: SearchOptions): Promise<Listing[]> {
  * `juejin`'s result. `discoverPlugins` therefore looks a name up here as well,
  * and keeps only search hits that actually match the query.
  */
-async function marketplaceDetail(slug: string): Promise<Listing | null> {
+async function marketplaceDetail(baseUrl: string, slug: string): Promise<Listing | null> {
   let body: { success?: boolean; data?: MarketplaceItem | null };
   try {
     body = (await fetchJson(
-      `${marketplaceBaseUrl()}/api/plugins/${encodeURIComponent(slug)}`,
+      `${baseUrl}/api/plugins/${encodeURIComponent(slug)}`,
       MARKETPLACE_TIMEOUT_MS,
-      'marketplace',
+      baseUrl,
     )) as typeof body;
   } catch (e) {
-    if (isNotFound(e, 'marketplace')) return null;
+    if (isNotFound(e, baseUrl)) return null;
     throw e;
   }
   if (!body?.success || !body.data) return null;
-  return fromMarketplaceItem(body.data);
+  return fromMarketplaceItem(body.data, baseUrl);
 }
 
 // ── npm ───────────────────────────────────────────────────
@@ -445,7 +452,7 @@ function mergeListings(listings: Listing[]): DiscoveryEntry {
   }
   const updateAvailable = !!local?.version && !!latest && (compareVersions(latest, local.version) ?? 0) > 0;
 
-  // curated metadata wins: marketplace → npm → local
+  // curated metadata wins: marketplace → npm → local. Of several marketplaces, the first in lookup order.
   const byPriority = [...listings].sort(
     (a, b) => SOURCE_PRIORITY.indexOf(a.source) - SOURCE_PRIORITY.indexOf(b.source),
   );
@@ -464,6 +471,7 @@ function mergeListings(listings: Listing[]): DiscoveryEntry {
     installed: !!local,
     sources: listings.map((l) => ({
       source: l.source,
+      ...(l.marketplace ? { marketplace: l.marketplace } : {}),
       ...(l.version ? { version: l.version } : {}),
       ...(l.url ? { url: l.url } : {}),
       ...(l.downloads !== undefined ? { downloads: l.downloads } : {}),
@@ -477,15 +485,35 @@ function mergeListings(listings: Listing[]): DiscoveryEntry {
   };
 }
 
+/** A failed source in `errors`. A marketplace's failure names the marketplace. */
+function recordFailure(errors: DiscoveryError[], source: DiscoverySource, reason: unknown, marketplace?: string): void {
+  errors.push({
+    source,
+    ...(marketplace ? { marketplace } : {}),
+    message: reason instanceof Error ? reason.message : String(reason),
+  });
+}
+
 function settle<T>(s: PromiseSettledResult<T[]>, source: DiscoverySource, errors: DiscoveryError[]): T[] {
   if (s.status === 'fulfilled') return s.value;
-  errors.push({ source, message: s.reason instanceof Error ? s.reason.message : String(s.reason) });
+  recordFailure(errors, source, s.reason);
   return [];
 }
 
 function settleOne<T>(s: PromiseSettledResult<T | null>, source: DiscoverySource, errors: DiscoveryError[]): T | null {
   if (s.status === 'fulfilled') return s.value;
-  errors.push({ source, message: s.reason instanceof Error ? s.reason.message : String(s.reason) });
+  recordFailure(errors, source, s.reason);
+  return null;
+}
+
+/**
+ * One marketplace's settled detail lookup: the listing when it has the plugin.
+ * A 404 is "not there", not a failure; anything else is the marketplace's own
+ * line in `errors`.
+ */
+function settledDetail(s: PromiseSettledResult<Listing | null>, baseUrl: string, errors: DiscoveryError[]): Listing | null {
+  if (s.status === 'fulfilled') return s.value;
+  if (!isNotFound(s.reason, baseUrl)) recordFailure(errors, 'marketplace', s.reason, baseUrl);
   return null;
 }
 
@@ -500,6 +528,29 @@ function entryRank(listings: Listing[], query: string): number {
   return tokens(query).every((t) => haystack.includes(t)) ? 3 : -1;
 }
 
+/**
+ * One marketplace's answers to a search: its hits and its failures, which it
+ * hands back rather than throws. The direct lookup is a booster, not a second
+ * opinion: its failure is only reported when the search did not already report one.
+ */
+async function askMarketplace(
+  baseUrl: string,
+  search: SearchOptions,
+  slugLike: string,
+): Promise<{ hits: Listing[]; errors: DiscoveryError[] }> {
+  const errors: DiscoveryError[] = [];
+  const [searched, looked] = await Promise.allSettled([
+    searchMarketplace(baseUrl, search),
+    slugLike ? marketplaceDetail(baseUrl, slugLike) : Promise.resolve(null as Listing | null),
+  ]);
+  let hits: Listing[] = [];
+  if (searched.status === 'fulfilled') hits = searched.value;
+  else recordFailure(errors, 'marketplace', searched.reason, baseUrl);
+  const exact = settledDetail(looked, baseUrl, searched.status === 'rejected' ? [] : errors);
+  if (exact && !hits.some((l) => l.key === exact.key)) hits.push(exact);
+  return { hits, errors };
+}
+
 /** Search every source in parallel and merge by plugin key */
 export async function discoverPlugins(options: DiscoverOptions = {}): Promise<DiscoveryReport> {
   await ensureProxyFetch();
@@ -509,27 +560,32 @@ export async function discoverPlugins(options: DiscoverOptions = {}): Promise<Di
   const search: SearchOptions = { ...options, query, limit };
   const errors: DiscoveryError[] = [];
 
-  // A name is also looked up directly: the search cache cannot be trusted (see
-  // marketplaceDetail). Only a bare slug is worth asking for.
+  // A name is also looked up directly, on each marketplace: the search cache
+  // cannot be trusted (see marketplaceDetail). Only a bare slug is worth asking for.
   const slugLike = /^[a-z0-9][a-z0-9-]*$/.test(query) ? query : '';
-  const [localSettled, marketSettled, npmSettled, exactSettled] = await Promise.allSettled([
+  const marketplaces = wanted.has('marketplace') ? getMarketplaceUrls() : [];
+  const [localSettled, npmSettled, ...asked] = await Promise.allSettled([
     wanted.has('local') ? searchLocal(query, limit) : Promise.resolve([] as Listing[]),
-    wanted.has('marketplace') ? searchMarketplace(search) : Promise.resolve([] as Listing[]),
     wanted.has('npm') ? searchNpm(search) : Promise.resolve([] as Listing[]),
-    wanted.has('marketplace') && slugLike ? marketplaceDetail(slugLike) : Promise.resolve(null as Listing | null),
+    ...marketplaces.map((baseUrl) => askMarketplace(baseUrl, search, slugLike)),
   ]);
-  const marketHits = settle(marketSettled, 'marketplace', errors);
-  // The direct lookup is a booster, not a second opinion: its failure is only
-  // reported when the search did not already report one.
-  const exact = settleOne(exactSettled, 'marketplace', marketSettled.status === 'rejected' ? [] : errors);
-  if (exact && !marketHits.some((l) => l.key === exact.key)) marketHits.push(exact);
-  const groups = [
-    settle(localSettled, 'local', errors),
-    marketHits,
-    settle(npmSettled, 'npm', errors),
-  ];
 
-  // group by key; listings end up ordered local → marketplace → npm
+  // The failures in a readable order: each marketplace's (in lookup order), then local's, then npm's
+  const marketHits: Listing[] = [];
+  asked.forEach((answer, index) => {
+    // `askMarketplace` does not throw; a rejection here is a bug, reported like any other failure
+    if (answer.status === 'fulfilled') {
+      marketHits.push(...answer.value.hits);
+      errors.push(...answer.value.errors);
+    } else {
+      recordFailure(errors, 'marketplace', answer.reason, marketplaces[index]);
+    }
+  });
+  const localHits = settle(localSettled, 'local', errors);
+  const npmHits = settle(npmSettled, 'npm', errors);
+  const groups = [localHits, marketHits, npmHits];
+
+  // group by key; listings end up ordered local → marketplace(s) → npm
   const byKey = new Map<string, Listing[]>();
   for (const listings of groups) {
     for (const l of listings) {
@@ -552,26 +608,27 @@ export async function discoverPlugins(options: DiscoverOptions = {}): Promise<Di
   return { entries: ranked.slice(0, limit).map((r) => mergeListings(r.listings)), errors };
 }
 
-/** Everything known about one plugin, by name or slug */
+/** Everything known about one plugin, by name or slug — asked of every marketplace */
 export async function describePlugin(slug: string): Promise<{ entry: DiscoveryEntry | null; errors: DiscoveryError[] }> {
   await ensureProxyFetch();
   const key = pluginKey(slug.trim());
   const errors: DiscoveryError[] = [];
+  const marketplaces = getMarketplaceUrls();
 
-  const [localSettled, marketSettled, npmSettled] = await Promise.allSettled([
+  const [localSettled, npmSettled, ...asked] = await Promise.allSettled([
     listLocal().then((all) => all.find((l) => l.key === key) ?? null),
-    marketplaceDetail(key).catch((e: unknown) => {
-      if (isNotFound(e, 'marketplace')) return null;
-      throw e;
-    }),
     npmDetail(key),
+    ...marketplaces.map((baseUrl) => marketplaceDetail(baseUrl, key)),
   ]);
+  const marketListings = asked
+    .map((answer, index) => settledDetail(answer, marketplaces[index], errors))
+    .filter((listing): listing is Listing => listing !== null);
+  // each marketplace's failure first, in lookup order, then local's and npm's
   const local = settleOne(localSettled, 'local', errors);
-  const market = settleOne(marketSettled, 'marketplace', errors);
   const npm = settleOne(npmSettled, 'npm', errors);
-  if (!local && !market && !npm) return { entry: null, errors };
+  if (!local && marketListings.length === 0 && !npm) return { entry: null, errors };
 
-  return { entry: mergeListings([local, market, npm].filter((l): l is Listing => l !== null)), errors };
+  return { entry: mergeListings([local, ...marketListings, npm].filter((l): l is Listing => l !== null)), errors };
 }
 
 /** Installed plugins only — no network, no login probing */
@@ -587,6 +644,30 @@ function installHint(entry: DiscoveryEntry): string | undefined {
   return undefined;
 }
 
+/** The host of a marketplace address, as a person reads it; the address itself when it does not parse. */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+/** ` (third-party <host>)` for a listing that is not on an official marketplace, nothing for one that is. */
+function thirdPartyNote(marketplace: string | undefined): string {
+  if (!marketplace || isOfficialMarketplace(marketplace)) return '';
+  return ` (third-party ${hostOf(marketplace)})`;
+}
+
+/** How a source is named in a line of text: a third-party marketplace by its host, so that it is not taken for the official one. */
+function sourceName(source: DiscoverySourceEntry): string {
+  if (source.source === 'local') return 'installed';
+  if (source.source === 'marketplace' && thirdPartyNote(source.marketplace)) {
+    return `third-party marketplace ${hostOf(source.marketplace ?? '')}`;
+  }
+  return source.source;
+}
+
 export function formatSearchText(report: DiscoveryReport, query: string): string {
   if (!report.entries.length) {
     const lines = ['No plugins found.'];
@@ -596,7 +677,7 @@ export function formatSearchText(report: DiscoveryReport, query: string): string
   const lines = [`Found ${report.entries.length} plugin(s)${query ? ` for "${query}"` : ''}:\n`];
   report.entries.forEach((entry, idx) => {
     const sources = entry.sources
-      .map((s) => `${s.source === 'local' ? 'installed' : s.source}${s.version ? ` v${s.version}` : ''}`)
+      .map((s) => `${sourceName(s)}${s.version ? ` v${s.version}` : ''}`)
       .join(' · ');
     lines.push(`  ${idx + 1}. ${entry.name} [${sources}]`);
     if (entry.updateAvailable) {
@@ -622,17 +703,17 @@ export function formatSearchText(report: DiscoveryReport, query: string): string
 
 export function formatInfoText(entry: DiscoveryEntry): string {
   const local = entry.sources.find((s) => s.source === 'local');
-  const market = entry.sources.find((s) => s.source === 'marketplace');
   const npm = entry.sources.find((s) => s.source === 'npm');
   const lines = [`Name: ${entry.name}${entry.slug ? ` (slug: ${entry.slug})` : ''}`, `Key: ${entry.key}`];
   if (entry.description) lines.push(`Description: ${entry.description}`);
   if (entry.author) lines.push(`Author: ${entry.author}`);
   if (local?.version) lines.push(`Installed: v${local.version}`);
-  if (market) {
+  // one block per marketplace that has the plugin, in lookup order
+  for (const market of entry.sources.filter((s) => s.source === 'marketplace')) {
     const parts = [`v${market.version ?? '?'}`];
     if (market.status) parts.push(market.status);
     if (market.downloads !== undefined) parts.push(`${market.downloads} downloads`);
-    lines.push(`Marketplace: ${parts.join(' · ')}`);
+    lines.push(`Marketplace${thirdPartyNote(market.marketplace)}: ${parts.join(' · ')}`);
     if (market.url) lines.push(`  ${market.url}`);
   }
   if (npm) lines.push(`npm: ${entry.packageName ?? entry.name} v${npm.version ?? '?'}`);

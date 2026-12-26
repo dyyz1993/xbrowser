@@ -11,6 +11,17 @@ import { startDaemonProcess, stopDaemonProcess, getDaemonProcessStatus } from '.
 import { currentDaemonPort } from '../daemon/registry.js';
 import { outputEnvelope, outputError, outputWarnings } from './output.js';
 import { getPluginLoader as getGlobalPluginLoader } from '../utils/plugin-singleton.js';
+import {
+  PLUGIN_SETTINGS_KEYS,
+  getMarketplaceUrls,
+  getSavedMarketplaceUrls,
+  isOfficialMarketplace,
+  isSameMarketplace,
+  marketplaceEnvOverride,
+  normalizeMarketplaces,
+  setConfigValue,
+  validateMarketplaceUrl,
+} from '../config.js';
 import type { PluginCommandContract, PluginContract } from '../plugin/types.js';
 
 interface PluginRuntimeInfo {
@@ -51,6 +62,81 @@ function applyRegistryOverride(options: Record<string, unknown>): void {
   const registry = options['registry'] as string | undefined;
   if (registry && !process.env.XBROWSER_MARKETPLACE_URL) {
     process.env.XBROWSER_MARKETPLACE_URL = registry;
+  }
+}
+
+const MARKETPLACE_USAGE = 'Usage: xbrowser plugin marketplace <list|add|remove> [url] [--json]';
+
+/**
+ * `xbrowser plugin marketplace <list|add|remove> [url]` — the marketplaces
+ * plugins are looked up on, in order. `add` and `remove` rewrite
+ * `plugins.marketplaces` in the config file; what `XBROWSER_MARKETPLACE_URL`
+ * names is for this process alone, and is never written there.
+ */
+function handleMarketplace(args: string[], mode: string): void {
+  const [action, rawUrl] = args;
+  const key = PLUGIN_SETTINGS_KEYS.marketplaces;
+
+  /** Print the list in effect — and, when the environment hides the config file's, say so. */
+  const show = (data: Record<string, unknown>, command: string, note?: string): void => {
+    const inEffect = getMarketplaceUrls();
+    const env = marketplaceEnvOverride();
+    if (mode === 'json' || mode === 'yaml') {
+      outputEnvelope(
+        { success: true, data: { ...data, marketplaces: inEffect.map((url) => ({ url, official: isOfficialMarketplace(url) })), ...(env ? { overriddenByEnv: env } : {}) } },
+        { command },
+        mode,
+      );
+      return;
+    }
+    process.stdout.write('Marketplaces, in lookup order:\n');
+    for (const [index, url] of inEffect.entries()) {
+      process.stdout.write(`  ${index + 1}. ${url}${isOfficialMarketplace(url) ? ' (official)' : ' (third-party)'}\n`);
+    }
+    if (note) process.stdout.write(`${note}\n`);
+    if (env) {
+      process.stdout.write(
+        `XBROWSER_MARKETPLACE_URL is set: it is the whole list for this process. The config file lists ${getSavedMarketplaceUrls().join(', ')}\n`,
+      );
+    }
+  };
+
+  // `outputError` sets the exit code and returns: every refusal returns with it,
+  // so that nothing is written after a refused address.
+  switch (action) {
+    case 'list':
+      show({}, 'plugin marketplace list');
+      return;
+    case 'add': {
+      if (!rawUrl) return outputError(MARKETPLACE_USAGE);
+      const url = rawUrl.trim();
+      const problem = validateMarketplaceUrl(url);
+      if (problem) return outputError(`"${url}" is not a marketplace address: ${problem}`);
+      const saved = getSavedMarketplaceUrls();
+      const existing = saved.find((entry) => isSameMarketplace(entry, url));
+      if (existing) {
+        // on the list already: nothing to add, and nothing to write
+        show({ added: false }, 'plugin marketplace add', `${existing} is already on the list.`);
+        return;
+      }
+      setConfigValue(key, [...saved, normalizeMarketplaces([url])[0] ?? url]);
+      show({ added: true }, 'plugin marketplace add');
+      return;
+    }
+    case 'remove': {
+      if (!rawUrl) return outputError(MARKETPLACE_USAGE);
+      const saved = getSavedMarketplaceUrls();
+      const index = saved.findIndex((entry) => isSameMarketplace(entry, rawUrl));
+      if (index < 0) return outputError(`"${rawUrl.trim()}" is not on the list of marketplaces.`);
+      if (saved.length === 1) {
+        return outputError(`"${saved[0]}" is the last marketplace: at least one is required, so it cannot be removed.`);
+      }
+      setConfigValue(key, saved.filter((_, at) => at !== index));
+      show({ removed: saved[index] }, 'plugin marketplace remove');
+      return;
+    }
+    default:
+      outputError(MARKETPLACE_USAGE);
   }
 }
 
@@ -413,6 +499,9 @@ export async function handlePlugin(
       break;
     case 'validate':
       handlePluginValidate(subArgs, mode);
+      break;
+    case 'marketplace':
+      handleMarketplace(subArgs, mode);
       break;
     case 'publish':
     case 'register':
