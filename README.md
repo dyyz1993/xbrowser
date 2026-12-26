@@ -435,7 +435,7 @@ xbrowser 会在本地记录每次命令尝试（含敲错的命令名和参数�
 
 | 命令 | 说明 | 示例 |
 |------|------|------|
-| `plugin search <query>` | 搜索 npm 上的插件 | `xbrowser plugin search scraper` |
+| `plugin search <query>` | 搜索已装的、市场上的和 npm 上的插件 | `xbrowser plugin search scraper` |
 | `plugin search <query> --tag <tag>` | 按标签搜索 | `xbrowser plugin search ecommerce --tag scraper` |
 | `plugin search <query> --site <site>` | 按站点搜索 | `xbrowser plugin search amazon --site amazon.com` |
 | `plugin install <path>` | 安装插件 | `xbrowser plugin install xbrowser-plugin-scraper` |
@@ -448,7 +448,7 @@ xbrowser 会在本地记录每次命令尝试（含敲错的命令名和参数�
 
 **插件搜索**：
 
-使用 `xbrowser plugin search` 在 npm registry 中搜索 xbrowser 兼容插件：
+使用 `xbrowser plugin search` 搜索 xbrowser 兼容插件（已装的、市场上的和 npm 上的）：
 
 ```bash
 # 搜索所有插件
@@ -651,7 +651,7 @@ export default function (xcli: XCLIAPI): void {
 
 ### 常用插件
 
-插件不随 npm 包分发，按需安装：`xbrowser plugin install <name>`（npm 优先，未命中时回退 xbrowser.dev 市场）。几个例子：
+插件不随 npm 包分发，按需安装：`xbrowser plugin install <name>`（裸名字先问市场，市场没有再按 npm 包名装）。几个例子：
 
 | 插件 | 命令 | 说明 |
 |------|------|------|

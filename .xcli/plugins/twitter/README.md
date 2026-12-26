@@ -95,28 +95,7 @@ xbrowser --cdp 9221 twitter tweets --tweetId "1234567890"
 xbrowser --cdp 9221 twitter replies --tweetId "1234567890" --maxPages 10
 ```
 
-### 7. download - 下载推文里的视频
-
-在本机调用 yt-dlp 下载，不开浏览器、不需要登录态，也不占 X 的 API 额度。只接受 X/Twitter 的推文链接或推文 ID。
-
-**前置：** 本机装有 yt-dlp（默认找 `~/.local/bin/yt-dlp` 和 PATH，可用 `--ytdlp` 指定）。x.com 在部分网络下要走代理。
-
-**参数：**
-- `--url` - 推文链接或推文 ID（必需）
-- `--output` - 保存位置，文件路径或目录（以 `/` 结尾）。默认 `output/twitter/<推文ID>.mp4`
-- `--proxy` - 代理地址。不填时依次读环境变量 `XBROWSER_TWITTER_PROXY`、`HTTPS_PROXY` / `https_proxy`
-- `--ytdlp` - yt-dlp 可执行文件路径
-- `--timeout` - 整体超时毫秒数（默认 300000）
-
-**示例：**
-```bash
-xbrowser twitter download --url "https://x.com/hchunchun4/status/2136162208442970203"
-xbrowser twitter download --url 2136162208442970203 --output output/twitter/demo.mp4 --proxy http://127.0.0.1:7890
-```
-
-成功时返回 `file`（本地路径）、`bytes`、`width` / `height`、`duration`，以及推文的 `title`、`description`、`uploader`、`likeCount`、`repostCount`、`replyCount`、`viewCount`。推文没有视频时直接返回失败。
-
-### 8. delete - 按推文 ID 或 URL 删除自己的推文
+### 7. delete - 按推文 ID 或 URL 删除自己的推文
 
 删除前会打开目标推文并检查菜单中的“删除”选项，确认后再验证目标推文已从页面移除。
 

@@ -60,6 +60,12 @@ vi.mock('../src/cli/output.js', () => ({
   outputError: vi.fn(),
   outputResult: vi.fn(),
 }));
+// 按需安装不参与这些用例：没装的插件名一律当作「没装」，不读真实的 ~/.xbrowser、不碰市场
+vi.mock('../src/plugin/on-demand-install.js', () => ({
+  looksLikePluginName: () => false,
+  installOnDemand: async () => ({ installed: false }),
+  rememberInstallHint: () => {},
+}));
 vi.mock('../src/plugin/loader.js', () => {
   const mockLoader = {
     getCore: () => ({ loader: { getSite: vi.fn(() => null) } }),

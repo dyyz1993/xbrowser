@@ -49,6 +49,16 @@ describe('Plugin Builtins', () => {
     expect(help).toContain('list');
     expect(help).toContain('schema');
     expect(help).toContain('reload');
+    expect(help).toContain('marketplace <list|add|remove> [url]');
+  });
+
+  it('help names plugin update: how to look, how to update one, how to update everything', async () => {
+    const { handlePluginHelp } = await import('../../src/builtins/plugin.js');
+    const help = handlePluginHelp();
+    expect(help).toContain('update [<name>...] [--all] [--yes]');
+    // a look with nothing named; everything that is outdated
+    expect(help).toContain('xbrowser plugin update\n');
+    expect(help).toContain('xbrowser plugin update --all');
   });
 });
 

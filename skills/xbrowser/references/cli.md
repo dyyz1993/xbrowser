@@ -65,3 +65,29 @@ xbrowser preview --session s1  # Preview specific session
 ## Third-party plugins: look before you install
 
 `xbrowser plugin inspect <目录|插件名>` 给出插件的访问面报告：访问哪些站点、是否用你的登录态、代码用到哪些 Node 能力（shell、写文件、读凭证、联网、读 cookie……每项带 `文件:行` 证据）以及风险等级。风险不是 `low` 的远程插件，安装时终端会询问；agent 和脚本没有终端，必须加 `--yes` 才装得上——所以先 `inspect`、读报告、再决定。发布前用 `xbrowser plugin validate <目录>` 自检。MCP 侧对应 `plugin_inspect` / `plugin_validate`。
+
+## Plugins: where they come from
+
+站点插件不跟 CLI 发，从市场装（内置插件包除外）。开关都在 `plugins.*`，`xbrowser config list` 看当前值：
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `plugins.autoInstall` | off | 敲一个没装的插件的命令时，按需从市场装 |
+| `plugins.autoUpdate` | on | 从市场装的插件自己更新 |
+| `plugins.marketplaces` | the official marketplace | 查插件的市场，按顺序，可以配多个 |
+
+```bash
+xbrowser plugin search <站点>                      # 搜已装的、市场上的和 npm 上的
+xbrowser plugin install <名字>                     # 裸名字先问市场，没有再按 npm 包名装
+xbrowser plugin update                             # 只检查：哪些插件有新版本
+xbrowser plugin update <名字>                      # 才真的更新；--all 是全部
+xbrowser plugin marketplace list                   # 市场列表，按查找顺序
+xbrowser plugin marketplace add https://plugins.example.net
+xbrowser plugin marketplace remove https://plugins.example.net
+xbrowser config set plugins.autoInstall on         # 也认 off / true / false / 1 / 0 / yes / no
+```
+
+- 多个市场**按顺序查**，第一个有这个插件的市场就是来源；一个市场挂了不影响问下一个。只有**官方市场**（`xbrowser.dev` 及其子域）上 `approved` 的条目才算已审核，第三方市场的 `approved` 不算。
+- 更新时新版本要的权限比现在装着的多（访问面变大），不直接换，要加 `--yes`。
+- **按需安装**（`plugins.autoInstall` 开着时）：敲 `xbrowser <名字> <命令>`，名字不是已装的插件、也不是内置命令时，先问市场（最多 5 秒），有就装、加载进当前进程，命令照常执行，stderr 说一声装了什么。访问闸门拦下时不装：文本模式在 stderr 写一行 `插件 "<名字>" 需要你确认才能装：xbrowser plugin install <名字> --yes`；`--json` / `--yaml` 下不写 stderr，这句在那条「未知命令」的报错里。市场没列出、挂了、超时，就照常报未知命令。在终端里闸门会先问一句 `Install "<名字>" anyway? [y/N]`（和 `xbrowser plugin install` 一样）：答 y 照常装上，答 n 给这一行。
+- 按需安装只管 `xbrowser <名字> …` 这一种敲法：带引号的整条命令链和 stdin 里的命令不经过它，那种写法下先把插件装好。

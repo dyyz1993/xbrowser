@@ -1,6 +1,14 @@
 import { homedir, tmpdir } from 'os';
 import { join } from 'path';
 import { loadConfig as coreLoadConfig, saveConfig as coreSaveConfig } from '@dyyz1993/xcli-core';
+import {
+  isPluginSettingDefaultIn,
+  marketplaceEnvOverrideOf,
+  marketplaceUrlsOf,
+  pluginSettingsOf,
+  savedMarketplacesOf,
+  type PluginSettings,
+} from './config-plugins.js';
 
 function getConfigSource(): { configDir: string } {
   return { configDir: join(homedir() || tmpdir(), '.xbrowser') };
@@ -61,17 +69,52 @@ interface ConfigRoot {
   };
 }
 
-export const DEFAULT_MARKETPLACE_URL = 'https://marketplace.xbrowser.dev';
+export * from './config-plugins.js';
+
 export const DEFAULT_REGISTRY_URL = 'https://xbrowser.dev';
 export const NPM_REGISTRY_URL = 'https://registry.npmjs.org';
 export const NPM_SCOPE = '@xbrowser/';
 
+/**
+ * The marketplaces as the config file has them, the environment left out. For rewriting the list
+ * (`plugin marketplace add | remove`): what the environment adds is not the config file's to keep.
+ */
+export function getSavedMarketplaceUrls(): string[] {
+  return savedMarketplacesOf(loadConfig()).marketplaces;
+}
+
+/**
+ * The marketplaces plugins are looked up on, in order. `XBROWSER_MARKETPLACE_URL` names one for
+ * this process and is then the whole list; otherwise it is what the config file says.
+ */
+export function getMarketplaceUrls(): string[] {
+  return marketplaceUrlsOf(loadConfig(), process.env);
+}
+
+/**
+ * The marketplace `XBROWSER_MARKETPLACE_URL` names for this process — which
+ * puts the list in the config file out of play — or undefined when it names none.
+ */
+export function marketplaceEnvOverride(): string | undefined {
+  return marketplaceEnvOverrideOf(process.env);
+}
+
+/** The first marketplace, for callers that need one address: where a plugin is looked up first. */
 export function getMarketplaceUrl(): string {
-  return (
-    process.env.XBROWSER_MARKETPLACE_URL ||
-    (getConfigValue('marketplaceUrl') as string) ||
-    DEFAULT_MARKETPLACE_URL
-  );
+  return getMarketplaceUrls()[0];
+}
+
+/**
+ * Whether nothing sets the plugin setting `key` — the config file, or for the marketplaces the
+ * environment — so that the value in effect is the built-in default. `xbrowser config list` says so.
+ */
+export function isPluginSettingDefault(key: string): boolean {
+  return isPluginSettingDefaultIn(loadConfig(), process.env, key);
+}
+
+/** The plugin settings in effect: the marketplaces, and the two switches with their defaults. */
+export function getPluginSettings(): PluginSettings {
+  return pluginSettingsOf(loadConfig(), process.env);
 }
 
 export function getRegistryUrl(

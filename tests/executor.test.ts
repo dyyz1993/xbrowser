@@ -111,6 +111,26 @@ describe('Executor', () => {
     expect(result.message).toContain('Unknown command');
   });
 
+  // 按需安装被访问闸门拦下时，--json / --yaml 下提示不走 stderr，而是并进这条「未知命令」的报错里
+  it('says how to get a plugin that was not installed on demand, and says it once', async () => {
+    const { resetForTesting } = await import('../src/browser.js');
+    resetForTesting();
+    const { rememberInstallHint, takeInstallHint } = await import('../src/plugin/on-demand-install.js');
+    const { executeCommand } = await import('../src/executor.js');
+    const hint = '插件 "someplugin" 需要你确认才能装：xbrowser plugin install someplugin --yes';
+    rememberInstallHint('someplugin', hint);
+
+    const first = await executeCommand('someplugin', {});
+    expect(first.success).toBe(false);
+    expect(first.message).toContain('Unknown command: someplugin');
+    expect(first.message).toContain(hint);
+
+    const second = await executeCommand('someplugin', {});
+    expect(second.message).toContain('Unknown command: someplugin');
+    expect(second.message).not.toContain('xbrowser plugin install someplugin');
+    expect(takeInstallHint('someplugin')).toBeUndefined();
+  });
+
   it('records command failures in the mistake ledger', async () => {
     const { resetForTesting } = await import('../src/browser.js');
     resetForTesting();
@@ -638,31 +658,6 @@ describe('executeCommand cdpEndpoint forwarding', () => {
 
     expect(createSessionSpy).not.toHaveBeenCalled();
   }, 60000);
-
-  // scope: 'cli' 的命令（twitter post-api / download、bing push-url 等）在调用方进程里跑，不碰浏览器；
-  // 以前这里只放行 project，cli 命令会白起一个浏览器、还把 --url 当页面地址去导航
-  it('a cli-scope command never creates a browser session', async () => {
-    const browserModule = await import('../src/browser.js');
-    browserModule.resetForTesting();
-    const createSessionSpy = vi.spyOn(browserModule, 'createSession');
-    const { registerCommand } = await import('../src/commands/command-registry.js');
-    // 命令注册表用的是 zod（v3）的 schema 类型；文件顶部的 z 是 zod/v4
-    const z3 = (await import('zod')).z;
-    registerCommand({
-      name: 'cli-scope-probe',
-      description: 'runs without a browser',
-      scope: 'cli',
-      parameters: z3.object({ url: z3.string().optional() }),
-      handler: async (p) => ({ success: true, data: { url: p.url ?? null } }),
-    });
-    const { executeCommand } = await import('../src/executor.js');
-
-    const result = await executeCommand('cli-scope-probe', { url: 'https://example.com/not-a-page' }, 'cli-scope-probe');
-
-    expect(result.success).toBe(true);
-    expect(createSessionSpy).not.toHaveBeenCalled();
-    browserModule.resetForTesting();
-  });
 });
 
 describe('Plugin positional args (executeChain integration)', () => {

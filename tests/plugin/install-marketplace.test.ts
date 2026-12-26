@@ -17,15 +17,27 @@ import { gzipSync } from 'zlib';
 
 const mockFetch = vi.fn();
 
+const { mockMarketplaces } = vi.hoisted(() => ({
+  /** What the marketplaces are; a test points the installer at another one by changing this. */
+  mockMarketplaces: vi.fn((): string[] => ['https://xbrowser-marketplace.test']),
+}));
+
 vi.mock('@dyyz1993/xcli-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@dyyz1993/xcli-core')>();
   return { ...actual, downloadToFile: vi.fn() };
 });
 
-vi.mock('../../src/config.js', () => ({
-  getMarketplaceUrl: () => 'https://xbrowser-marketplace.test',
-  resolveNpmPackageWithFallback: async (name: string) => name,
-}));
+// The rest of the config module is the real one (`isOfficialMarketplace` in particular); only the
+// marketplaces and the npm name resolution are the tests' to decide.
+vi.mock('../../src/config.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/config.js')>();
+  return {
+    ...actual,
+    getMarketplaceUrl: () => mockMarketplaces()[0],
+    getMarketplaceUrls: mockMarketplaces,
+    resolveNpmPackageWithFallback: async (name: string) => name,
+  };
+});
 
 import { downloadToFile, PluginInvalidError } from '@dyyz1993/xcli-core';
 import { PluginInstaller } from '../../src/plugin/installer.js';
@@ -42,6 +54,8 @@ let pluginsDir: string;
 const entry = (text: string) => [{ path: 'index.ts', content: Buffer.from(text).toString('base64') }];
 const gzipped = (files: Array<{ path: string; content: string }>) => gzipSync(Buffer.from(JSON.stringify(files)));
 const urls = () => mockFetch.mock.calls.map((call: unknown[]) => String(call[0]));
+/** What `promise` came to — its value, or the error it failed with — so a test asserts on either. */
+const outcome = (promise: Promise<unknown>): Promise<unknown> => promise.then((value) => value, (error: unknown) => error);
 
 /** What the tarball endpoint hands back: written where `downloadToFile` is asked to. */
 function packageIs(buffer: Buffer): void {
@@ -82,6 +96,7 @@ const installedDirs = (): string[] =>
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'xb-market-'));
   pluginsDir = join(root, 'plugins');
+  mockMarketplaces.mockReturnValue([BASE]);
   mockFetch.mockReset();
   vi.stubGlobal('fetch', mockFetch);
   vi.mocked(downloadToFile).mockReset();
@@ -172,18 +187,21 @@ describe('marketplace source kind — bringing the files over', () => {
     expect(JSON.parse(readFileSync(join(stagingDir, 'package.json'), 'utf8'))).toMatchObject({ name: 'own', version: '0.9.0', privateField: true, xbrowser: { slug: 'own', commands: ['run'] } });
   });
 
-  it('says so when the marketplace does not know the plugin', async () => {
+  it('says so, naming the marketplace it asked, when the marketplace does not know the plugin', async () => {
     const kind = new MarketplaceSourceKind(() => BASE);
     mockFetch.mockResolvedValueOnce({ ok: false, status: 404 });
 
-    await expect(kind.lookup('nope')).rejects.toMatchObject({ code: 'PLUGIN_NOT_FOUND', message: 'Plugin "nope" not found on marketplace (HTTP 404)' });
+    await expect(kind.lookup('nope')).rejects.toMatchObject({ code: 'PLUGIN_NOT_FOUND', message: `Plugin "nope" not found on any marketplace (${BASE}: HTTP 404)` });
   });
 
   it('says so when the listing answers success: false', async () => {
     const kind = new MarketplaceSourceKind(() => BASE);
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: false }) });
 
-    await expect(kind.lookup('broken')).rejects.toMatchObject({ code: 'PLUGIN_NOT_FOUND', message: 'Failed to fetch plugin details for "broken"' });
+    await expect(kind.lookup('broken')).rejects.toMatchObject({
+      code: 'PLUGIN_NOT_FOUND',
+      message: `Plugin "broken" not found on any marketplace (${BASE}: no listing in the answer)`,
+    });
   });
 
   it('refuses a package with no entry file instead of installing a plugin that cannot work', async () => {
@@ -237,6 +255,140 @@ describe('marketplace source kind — bringing the files over', () => {
 
     expect(urls().filter((u) => u === `${BASE}/api/plugins/once`)).toHaveLength(1);
   });
+
+  describe('several marketplaces', () => {
+    const FIRST = 'https://first-marketplace.test';
+    const SECOND = 'https://third-party.test';
+    const listingOf = (slug: string, version = '1.0.0') => ({ ok: true, json: async () => ({ success: true, data: { slug, version } }) });
+    const notThere = () => ({ ok: false, status: 404 });
+
+    /** Each marketplace in `has` answers a listing for its slug; every other request is a 404 there. */
+    function eachMarketplace(has: Record<string, string>): void {
+      mockFetch.mockImplementation((url: string) => {
+        const base = [FIRST, SECOND].find((b) => String(url).startsWith(`${b}/api/plugins/`));
+        return Promise.resolve(base && has[base] ? listingOf(has[base]) : notThere());
+      });
+    }
+
+    it('asks them in order and stops at the first that has the plugin', async () => {
+      const kind = new MarketplaceSourceKind(() => [FIRST, SECOND]);
+      eachMarketplace({ [SECOND]: 'foo' });
+
+      const listing = await outcome(kind.lookup('foo'));
+
+      expect(urls()).toEqual([`${FIRST}/api/plugins/foo`, `${SECOND}/api/plugins/foo`]);
+      expect(listing).toMatchObject({ slug: 'foo', version: '1.0.0', marketplace: SECOND });
+    });
+
+    it('does not ask the next one when the first has the plugin', async () => {
+      const kind = new MarketplaceSourceKind(() => [FIRST, SECOND]);
+      eachMarketplace({ [FIRST]: 'foo' });
+
+      const listing = await outcome(kind.lookup('foo'));
+
+      expect(listing).toMatchObject({ slug: 'foo', marketplace: FIRST });
+      expect(urls()).toEqual([`${FIRST}/api/plugins/foo`]);
+    });
+
+    it('still takes a function that returns one address', async () => {
+      const kind = new MarketplaceSourceKind(() => FIRST);
+      eachMarketplace({ [FIRST]: 'foo' });
+
+      const listing = await kind.lookup('foo');
+
+      expect(listing.marketplace).toBe(FIRST);
+    });
+
+    it('names every marketplace it asked when none has the plugin', async () => {
+      const kind = new MarketplaceSourceKind(() => [FIRST, SECOND]);
+      eachMarketplace({});
+
+      await expect(kind.lookup('nope')).rejects.toMatchObject({
+        code: 'PLUGIN_NOT_FOUND',
+        message: `Plugin "nope" not found on any marketplace (${FIRST}: HTTP 404; ${SECOND}: HTTP 404)`,
+      });
+    });
+
+    it('goes on to the next one when a marketplace cannot be reached', async () => {
+      const kind = new MarketplaceSourceKind(() => [FIRST, SECOND]);
+      mockFetch.mockImplementation((url: string) =>
+        String(url).startsWith(FIRST) ? Promise.reject(new Error('fetch failed')) : Promise.resolve(listingOf('foo')),
+      );
+
+      const listing = await outcome(kind.lookup('foo'));
+
+      expect(listing).toMatchObject({ slug: 'foo', marketplace: SECOND });
+    });
+
+    it('says which marketplace failed, and why, when none has the plugin', async () => {
+      const kind = new MarketplaceSourceKind(() => [FIRST, SECOND]);
+      mockFetch.mockImplementation((url: string) =>
+        String(url).startsWith(FIRST) ? Promise.reject(new Error('fetch failed')) : Promise.resolve(notThere()),
+      );
+
+      await expect(kind.lookup('nope')).rejects.toMatchObject({
+        code: 'PLUGIN_NOT_FOUND',
+        message: `Plugin "nope" not found on any marketplace (${FIRST}: fetch failed; ${SECOND}: HTTP 404)`,
+      });
+    });
+
+    it('rethrows the abort reason as it is, and asks no further marketplace', async () => {
+      const controller = new AbortController();
+      const reason = new Error('took too long');
+      const kind = new MarketplaceSourceKind(() => [FIRST, SECOND]);
+      // honours the signal it is handed, as fetch does; without one there is nothing to abort
+      mockFetch.mockImplementation((_url: string, init?: RequestInit) => {
+        const signal = init?.signal;
+        if (!signal) return Promise.resolve(notThere());
+        return new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject((signal as AbortSignal).reason));
+        });
+      });
+
+      const pending = kind.lookup('slow', { signal: controller.signal });
+      controller.abort(reason);
+
+      await expect(pending).rejects.toBe(reason);
+      expect(urls()).toEqual([`${FIRST}/api/plugins/slow`]);
+    });
+
+    it('throws the abort reason without asking anything when the signal is aborted already', async () => {
+      const controller = new AbortController();
+      controller.abort(new Error('too late'));
+      const kind = new MarketplaceSourceKind(() => [FIRST, SECOND]);
+
+      await expect(kind.lookup('slow', { signal: controller.signal })).rejects.toThrow('too late');
+      expect(urls()).toEqual([]);
+    });
+
+    it('downloads from the marketplace the listing came from, and records that one in the package', async () => {
+      const kind = new MarketplaceSourceKind(() => [FIRST, SECOND]);
+      const stagingDir = staging();
+      // looked up first, as `installFromMarketplace` does: the first marketplace has it not
+      mockFetch.mockResolvedValueOnce(notThere());
+      mockFetch.mockResolvedValueOnce(listingOf('split', '3.0.0'));
+      await outcome(kind.lookup('split'));
+      // the package, in the tarball response itself
+      mockFetch.mockResolvedValueOnce({ ok: true, arrayBuffer: async () => gzipped(entry(PLAIN)) });
+
+      const result = await outcome(kind.acquire({ type: 'marketplace', value: 'split', slug: 'split' }, { stagingDir, workDir: workDir(), fetch, timeoutMs: 1000 } as never));
+
+      // the listing was asked of the second marketplace; the package comes from the same one
+      expect(urls()).toEqual([`${FIRST}/api/plugins/split`, `${SECOND}/api/plugins/split`, `${SECOND}/api/plugins/split/tarball`]);
+      expect(result).toMatchObject({ resolved: { slug: 'split', version: '3.0.0', marketplace: SECOND } });
+      expect(JSON.parse(readFileSync(join(stagingDir, 'package.json'), 'utf8'))._marketplace).toEqual({ slug: 'split', url: SECOND });
+    });
+
+    it('counts the install on the marketplace the listing came from, or the first when the listing does not say', () => {
+      const kind = new MarketplaceSourceKind(() => [FIRST, SECOND]);
+      const counted = vi.fn(async () => new Response());
+
+      kind.trackInstall({ slug: 'foo', marketplace: SECOND }, counted);
+      kind.trackInstall({ slug: 'bar' }, counted);
+
+      expect(counted.mock.calls.map((call: unknown[]) => call[0])).toEqual([`${SECOND}/api/plugins/foo/install`, `${FIRST}/api/plugins/bar/install`]);
+    });
+  });
 });
 
 describe('PluginInstaller.installFromMarketplace', () => {
@@ -249,10 +401,37 @@ describe('PluginInstaller.installFromMarketplace', () => {
 
     expect(result).toMatchObject({ id: 'my-plugin', name: 'my-plugin', source: 'marketplace', path: join(pluginsDir, 'my-plugin') });
     expect(result.metadata).toMatchObject({ name: 'Plugin', version: '1.2.0', commands: ['cmd1'] });
-    expect(spy).toHaveBeenCalledWith({ type: 'marketplace', value: 'my-plugin', slug: 'my-plugin', name: 'my-plugin' }, expect.objectContaining({ reviewed: true }));
+    // approved, but not on an official marketplace: the gate does not take that for a review
+    expect(spy).toHaveBeenCalledWith({ type: 'marketplace', value: 'my-plugin', slug: 'my-plugin', name: 'my-plugin' }, expect.objectContaining({ reviewed: false }));
     expect(existsSync(join(pluginsDir, 'my-plugin', 'index.ts'))).toBe(true);
     expect(JSON.parse(readFileSync(join(pluginsDir, '.installed-plugins.json'), 'utf8')).plugins[0]).toMatchObject({ name: 'my-plugin', source: { type: 'marketplace' } });
     expect(urls()).toContain(`${BASE}/api/plugins/my-plugin/install`);
+  });
+
+  it('installs from the first marketplace that has the plugin, and counts the install there', async () => {
+    const OTHER = 'https://third-party.test';
+    mockMarketplaces.mockReturnValue([BASE, OTHER]);
+    const installer = makeInstaller();
+    // not on the first marketplace; on the second: the listing, the package, the install counter
+    const seen: string[] = [];
+    mockFetch.mockImplementation((url: string) => {
+      seen.push(url);
+      if (url === `${BASE}/api/plugins/foo`) return Promise.resolve({ ok: false, status: 404 });
+      if (url === `${OTHER}/api/plugins/foo`) return Promise.resolve({ ok: true, json: async () => ({ success: true, data: { slug: 'foo', version: '2.0.0' } }) });
+      if (url === `${OTHER}/api/plugins/foo/tarball`) return Promise.resolve({ ok: true, arrayBuffer: async () => gzipped(entry(PLAIN)) });
+      if (url === `${OTHER}/api/plugins/foo/install`) return Promise.resolve({ ok: true });
+      return Promise.reject(new Error(`unexpected request: ${url}`));
+    });
+
+    const result = await outcome(installer.installFromMarketplace('foo'));
+
+    expect(result).toMatchObject({ name: 'foo', source: 'marketplace' });
+    expect(seen).toEqual([`${BASE}/api/plugins/foo`, `${OTHER}/api/plugins/foo`, `${OTHER}/api/plugins/foo/tarball`, `${OTHER}/api/plugins/foo/install`]);
+    expect(JSON.parse(readFileSync(join(pluginsDir, 'foo', 'package.json'), 'utf8'))._marketplace).toEqual({ slug: 'foo', url: OTHER });
+    // and in the manifest, under `resolved`: what "this exact plugin" means for this source
+    expect(JSON.parse(readFileSync(join(pluginsDir, '.installed-plugins.json'), 'utf8')).plugins[0]).toMatchObject({
+      name: 'foo', source: { type: 'marketplace' }, resolved: { slug: 'foo', version: '2.0.0', marketplace: OTHER },
+    });
   });
 
   it('is named after the listing’s slug', async () => {
@@ -323,13 +502,6 @@ describe('PluginInstaller.installFromMarketplace', () => {
       await expect(makeInstaller().installFromMarketplace('gated', { yes: true })).resolves.toMatchObject({ name: 'gated' });
     });
 
-    it('discloses a reviewed medium-risk package and installs it without asking', async () => {
-      listing({ slug: 'gated', status: 'approved' });
-      packageIs(gzipped(entry(MEDIUM)));
-
-      await expect(makeInstaller().installFromMarketplace('gated')).resolves.toMatchObject({ name: 'gated' });
-    });
-
     it('still refuses an unreviewed medium-risk package', async () => {
       listing({ slug: 'gated', status: 'pending' });
       packageIs(gzipped(entry(MEDIUM)));
@@ -346,6 +518,48 @@ describe('PluginInstaller.installFromMarketplace', () => {
       expect(error).toMatchObject({ code: 'PLUGIN_ACCESS_CONFIRMATION_REQUIRED', report: { risk: 'high' } });
     });
   });
+
+  describe('what counts as a reviewed listing', () => {
+    const OFFICIAL = 'https://marketplace.xbrowser.dev';
+    const THIRD_PARTY = 'https://plugins.example.net';
+
+    /** An approved listing on `base`, the only marketplace, and a medium-risk package. */
+    function approvedOn(base: string): void {
+      mockMarketplaces.mockReturnValue([base]);
+      listing({ slug: 'gated', status: 'approved' });
+      packageIs(gzipped(entry(MEDIUM)));
+    }
+
+    it('an approved listing on an official marketplace is a review: medium risk is disclosed, not asked', async () => {
+      approvedOn(OFFICIAL);
+      const installer = makeInstaller();
+      const spy = vi.spyOn(installer.core, 'install');
+
+      await expect(installer.installFromMarketplace('gated')).resolves.toMatchObject({ name: 'gated' });
+
+      expect(spy).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ reviewed: true }));
+      expect(urls().some((u) => u.startsWith(OFFICIAL))).toBe(true);
+    });
+
+    it('an approved listing on a third-party marketplace is that marketplace’s word alone: medium risk is still asked', async () => {
+      approvedOn(THIRD_PARTY);
+      const installer = makeInstaller();
+      const spy = vi.spyOn(installer.core, 'install');
+
+      const error = await installer.installFromMarketplace('gated').catch((e: unknown) => e);
+
+      expect(spy).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ reviewed: false }));
+      expect(error).toMatchObject({ code: 'PLUGIN_ACCESS_CONFIRMATION_REQUIRED', report: { risk: 'medium' } });
+      expect(urls().some((u) => u.startsWith(THIRD_PARTY))).toBe(true);
+      expect(installedDirs()).toEqual([]);
+    });
+
+    it('a third-party approved listing installs with yes', async () => {
+      approvedOn(THIRD_PARTY);
+
+      await expect(makeInstaller().installFromMarketplace('gated', { yes: true })).resolves.toMatchObject({ name: 'gated' });
+    });
+  });
 });
 
 describe('PluginInstaller.installWithMarketplaceFallback', () => {
@@ -358,7 +572,8 @@ describe('PluginInstaller.installWithMarketplaceFallback', () => {
 
     expect(result).toMatchObject({ name: 'foo', source: 'marketplace' });
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy).toHaveBeenCalledWith({ type: 'marketplace', value: 'foo', slug: 'foo', name: 'foo' }, expect.objectContaining({ reviewed: true }));
+    // BASE is not an official marketplace: approved there is not a review
+    expect(spy).toHaveBeenCalledWith({ type: 'marketplace', value: 'foo', slug: 'foo', name: 'foo' }, expect.objectContaining({ reviewed: false }));
     expect(urls().filter((u) => u === `${BASE}/api/plugins/foo`)).toHaveLength(1);
   });
 

@@ -83,6 +83,11 @@ vi.mock('../../src/utils/proxy-fetch.js', () => ({
   ensureProxyFetch: vi.fn().mockResolvedValue(undefined),
 }));
 
+// an install tells a running daemon to scan again: never this machine's real one
+vi.mock('../../src/client/daemon-client.js', () => ({
+  daemonPing: vi.fn().mockResolvedValue(null),
+}));
+
 import { handlePlugin, handleCreate, handleDaemon } from '../../src/cli/plugin-routes.js';
 
 function setupMockLoaderWithSites(sites: Record<string, unknown>[] = []) {
@@ -202,6 +207,17 @@ describe('plugin-routes', () => {
         handlePlugin(['install'], {}, 'text')
       ).rejects.toThrow();
       expect(mockOutputError).toHaveBeenCalled();
+    });
+
+    // the two steps — reload here, tell the daemon — live in src/plugin/reload-notify.ts since the
+    // update route needs them too; an install still reloads what it installed, at once
+    it('reloads the installed plugin in this process, so it can be used at once', async () => {
+      mockInstallerInstallWithMarketplaceFallback.mockResolvedValueOnce({ name: 'fresh', source: 'npm', path: '/tmp/fresh' });
+
+      await handlePlugin(['install', 'fresh'], {}, 'text');
+
+      expect(mockGetPluginLoader).toHaveBeenCalled();
+      expect(mockReloadPlugin).toHaveBeenCalledWith('fresh');
     });
   });
 
@@ -432,7 +448,8 @@ describe('plugin-routes', () => {
 
       const output = await captureStdout(() => handlePlugin(['search', 'doubao'], {}, 'text'));
 
-      expect(output).toContain('[installed v3.3.0 · marketplace v3.4.0]');
+      // mp.example.com is not an official marketplace: its listing is marked as third-party
+      expect(output).toContain('[installed v3.3.0 · third-party marketplace mp.example.com v3.4.0]');
       expect(output).toContain('update available: v3.3.0 → v3.4.0');
       expect(output).toContain('Install: xbrowser plugin install doubao --from-marketplace');
     });
@@ -460,7 +477,8 @@ describe('plugin-routes', () => {
       const output = await captureStdout(() => handlePlugin(['search', 'nonexistent'], {}, 'text'));
 
       expect(output).toContain('No plugins found');
-      expect(output).toContain('Warning: marketplace: marketplace unreachable');
+      // and which marketplace it was that could not be reached
+      expect(output).toContain('Warning: marketplace: https://mp.example.com unreachable');
     });
 
     it('carries the marketplace failure in the JSON envelope', async () => {
@@ -1018,5 +1036,131 @@ describe('plugin inspect / validate / install --yes', () => {
         expect.objectContaining({ yes: false }),
       );
     });
+  });
+});
+
+describe('handlePlugin - marketplace', () => {
+  // `xbrowser plugin marketplace <list|add|remove> [url]`: the marketplaces plugins are looked up
+  // on, in order, kept in `plugins.marketplaces`. HOME is a scratch directory, so this machine's
+  // settings are not what the tests see.
+  const DEFAULT = 'https://marketplace.xbrowser.dev';
+  const OTHER = 'https://plugins.example.net';
+  let origHome: string | undefined;
+  let home: string;
+  let getConfigValue: typeof import('../../src/config.js').getConfigValue;
+
+  async function stdoutOf(run: () => Promise<void> | void): Promise<string> {
+    const captured: string[] = [];
+    const origWrite = process.stdout.write;
+    process.stdout.write = ((chunk: unknown) => { captured.push(String(chunk)); return true; }) as typeof process.stdout.write;
+    try {
+      await run();
+    } finally {
+      process.stdout.write = origWrite;
+    }
+    return captured.join('');
+  }
+
+  /** What `plugins.marketplaces` holds in the config file; undefined when nothing was saved. */
+  const saved = (): unknown => getConfigValue('plugins.marketplaces');
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    mockOutputError.mockImplementation((msg: string) => {
+      throw new Error(msg);
+    });
+    process.exitCode = undefined;
+    origHome = process.env.HOME;
+    home = mkdtempSync(join(tmpdir(), 'xb-marketplaces-'));
+    process.env.HOME = home;
+    delete process.env.XBROWSER_MARKETPLACE_URL;
+    getConfigValue = (await import('../../src/config.js')).getConfigValue;
+  });
+
+  afterEach(() => {
+    process.env.HOME = origHome;
+    delete process.env.XBROWSER_MARKETPLACE_URL;
+    process.exitCode = undefined;
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it('lists the marketplaces in lookup order, the official one marked', async () => {
+    const out = await stdoutOf(() => handlePlugin(['marketplace', 'list'], {}, 'text'));
+
+    expect(out).toContain('1. https://marketplace.xbrowser.dev (official)');
+  });
+
+  it('lists them as JSON, with the official flag', async () => {
+    await handlePlugin(['marketplace', 'list'], {}, 'json');
+
+    expect(mockOutputEnvelope).toHaveBeenCalledWith(
+      { success: true, data: { marketplaces: [{ url: DEFAULT, official: true }] } },
+      { command: 'plugin marketplace list' },
+      'json',
+    );
+  });
+
+  it('adds a marketplace to the end of the list, the default staying in front', async () => {
+    await handlePlugin(['marketplace', 'add', `${OTHER}/`], {}, 'text');
+
+    expect(saved()).toEqual([DEFAULT, OTHER]);
+  });
+
+  it('tells so, and changes nothing, when the marketplace is on the list already', async () => {
+    await handlePlugin(['marketplace', 'add', OTHER], {}, 'text');
+
+    const out = await stdoutOf(() => handlePlugin(['marketplace', 'add', `${OTHER}/`], {}, 'text'));
+
+    expect(out).toContain('already on the list');
+    expect(saved()).toEqual([DEFAULT, OTHER]);
+  });
+
+  it('refuses an address that is not a marketplace URL, and stores nothing', async () => {
+    await expect(handlePlugin(['marketplace', 'add', 'ftp://files.example.com'], {}, 'text')).rejects.toThrow('http:// or https://');
+
+    expect(saved()).toBeUndefined();
+  });
+
+  it('removes a marketplace by its address, with or without a trailing slash', async () => {
+    await handlePlugin(['marketplace', 'add', OTHER], {}, 'text');
+
+    await handlePlugin(['marketplace', 'remove', `${OTHER}/`], {}, 'text');
+
+    expect(saved()).toEqual([DEFAULT]);
+  });
+
+  it('refuses to remove the last marketplace, and leaves the list as it was', async () => {
+    await handlePlugin(['marketplace', 'add', OTHER], {}, 'text');
+    await handlePlugin(['marketplace', 'remove', DEFAULT], {}, 'text');
+    expect(saved()).toEqual([OTHER]);
+
+    await expect(handlePlugin(['marketplace', 'remove', OTHER], {}, 'text')).rejects.toThrow('at least one');
+
+    expect(saved()).toEqual([OTHER]);
+  });
+
+  it('refuses to remove one that is not on the list', async () => {
+    await expect(handlePlugin(['marketplace', 'remove', OTHER], {}, 'text')).rejects.toThrow('not on the list');
+
+    expect(saved()).toBeUndefined();
+  });
+
+  it('shows the usage for an unknown action or a missing address', async () => {
+    await expect(handlePlugin(['marketplace'], {}, 'text')).rejects.toThrow('Usage: xbrowser plugin marketplace <list|add|remove> [url]');
+    await expect(handlePlugin(['marketplace', 'publish'], {}, 'text')).rejects.toThrow('Usage: xbrowser plugin marketplace <list|add|remove> [url]');
+    await expect(handlePlugin(['marketplace', 'add'], {}, 'text')).rejects.toThrow('Usage: xbrowser plugin marketplace <list|add|remove> [url]');
+    await expect(handlePlugin(['marketplace', 'remove'], {}, 'text')).rejects.toThrow('Usage: xbrowser plugin marketplace <list|add|remove> [url]');
+  });
+
+  it('lists what the environment names when XBROWSER_MARKETPLACE_URL is set, and says that it does', async () => {
+    await handlePlugin(['marketplace', 'add', OTHER], {}, 'text');
+    process.env.XBROWSER_MARKETPLACE_URL = 'https://env.example.com';
+
+    const out = await stdoutOf(() => handlePlugin(['marketplace', 'list'], {}, 'text'));
+
+    expect(out).toContain('https://env.example.com');
+    expect(out).toContain('XBROWSER_MARKETPLACE_URL');
+    // the config file's list is its own
+    expect(saved()).toEqual([DEFAULT, OTHER]);
   });
 });

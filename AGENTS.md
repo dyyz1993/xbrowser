@@ -31,10 +31,11 @@ npx vitest run tests/cli/session-routes.test.ts  # 快速跑单个测试
 - 起 CLI 子进程做验收时 stdin 用 `'ignore'` 或立即关闭（`stdio: ['ignore', 'pipe', 'pipe']`；`execFile` 默认留着空管道）：CLI 启动会 `readStdin()` 到 EOF，空管道不关就是假死，表现像「浏览器启动卡住」。
 - 现网 daemon 正从仓库的 `dist/` 运行时，**不要在主检出里 `npm run build`**：它会清空重写 daemon 正在用的文件，而且 buildId 是构建时间戳，下一条 `xbrowser` 命令就会因构建不一致重启 daemon、打断活跃会话。改用 `npx tsup --out-dir output/.scripts/<name>/dist`（旁边放一份 package.json，chunk 里 `require('../package.json')`），并给**所有**子进程（CLI / daemon / bridge server）设临时 `HOME`——`server.mjs` 收到扩展 hello 会覆盖 `~/.xbrowser/chrome-bridge-ext.json`。隔离证明要无条件先跑，不随「选哪些阶段」跳过。
 - **`XBROWSER_BRIDGE_HTTP` 是 bridge 的唯一隔离开关**——驱动、daemon、插件命令、发布层、控制台面板全部跟随，不设就是现网 9347。隔离测试必须显式设置它，并且**先证明路由再跑有副作用的命令**：拿只读的 `xbrowser chrome-bridge status --json` 指向一个无人监听的端口，必须报「bridge 未启动」；CLI 的工作目录要是加载了目标插件副本的那个仓库（cwd 在别处会加载到全局副本）。跑完比对现网 `/status` 的连接时间戳未变。只靠事后断言拦不住事故：2026-11-24 插件端口写死，「隔离」验收打进现网，把用户浏览器里的扩展 reload 了三次。
+- **改任何插件之前先确认正身在 `xbrowser-plugins/plugins/<名字>`**：动手前 `ls ~/Project/study-node-ts/xbrowser-plugins/plugins/<名字>`，在那儿改、从那儿发。主仓 `.xcli/plugins/` 是搬家后留下的旧回滚副本，**只读**——不改、不升版本号（主仓发版流水线仍然从它上传，版本一升就盖掉插件仓库发出去的版本，§13）。twitter 的 `download` 就是被加在回滚副本里（4.2.0）并随 CLI v1.50.0 的流水线上架、盖掉插件仓库发出去的 4.1.4 的（#658；账本 ERR-20261226-002）。
 
 ## 1. 项目原则
 
-- **第一原则：所有自动化脚本 → 插件**。任何 `*.ts`/`*.mjs`/`*.cjs` 调研脚本、爬虫、数据采集、发布工具，都应放在 `.xcli/plugins/<name>/` 下，作为站点插件或扩展命令插件存在，**不要**散落在仓库根目录或 `scripts/` 中。
+- **第一原则：所有自动化脚本 → 插件**。任何 `*.ts`/`*.mjs`/`*.cjs` 调研脚本、爬虫、数据采集、发布工具，都应做成站点插件或扩展命令插件，放在插件仓库 `dyyz1993/xbrowser-plugins` 的 `plugins/<name>/` 下（2026-12-26 起；本仓的 `.xcli/plugins/` 是只读的回滚副本，§10），**不要**散落在仓库根目录或 `scripts/` 中。
   - 执行方式（2026-11-27 起）：`scripts/` 在 git 里只保留 `release/` 与白名单工具（`arena-round.sh` / `check-editors.ts` / `check-logins.ts` / `inline-stealth.mjs` / `mcp-smoke.mjs`），其余路径被 `.gitignore` 整体忽略；`lint:architecture`（pre-commit + CI）拒绝新增的已跟踪 `scripts/` 文件、`src/` 下的 `.mjs/.cjs/.js` 脚本，以及「已跟踪却被 .gitignore 忽略」的文件。一次性脚本留在本地即可，要长期用就做成插件命令。
 - **对外发布的 agent skill** 放 `skills/xbrowser/`（标准位置：目录名 = front matter 的 `name`；`npx skills add dyyz1993/xbrowser` 和 Claude 插件市场都认它）。`SKILL.md` 只放每个任务都要用的内容，其余进 `skills/xbrowser/references/` 并在它的「Read on demand」表里挂一行——上手说明每一轮都随上下文重发，2026-12-10 实测从 9,450 token 拆到 3,330，让模型真做 4 个任务 token 少了约三分之二。内部的技巧 / 知识 / 模板放 `.opencode/` 下，与全局 skills 解耦。
   `xbrowser skill` 把这份说明原样打出来（随 npm 包发：`package.json` 的 `files` 里有 `skills`，实现和它的单测在 `src/cli/skill-command.ts` / `tests/cli/skill-command.test.ts`），`xbrowser --help` 指向它；改了 `skills/xbrowser/` 的内容要顺手跑一遍 `tests/cli/skill-command.test.ts` 和 `tests/e2e/skill.e2e.test.ts`（后者会确认包里真的带着它）。Claude 插件市场的清单在 `.claude-plugin/marketplace.json`。
@@ -53,7 +54,7 @@ npx vitest run tests/cli/session-routes.test.ts  # 快速跑单个测试
 | `src/cdp-driver/` | 自研 CDP 驱动（Playwright 替代） |
 | `src/cli/` | 子命令路由（session / plugin / record / preview / viewer） |
 | `src/daemon/` | 后台 daemon + WebSocket preview 服务器 |
-| `.xcli/plugins/` | **插件主目录**（117 个插件） |
+| `.xcli/plugins/` | **插件主目录**（117 个插件）——插件搬家后留在主仓的**旧回滚副本（只读）**。插件正身在 `dyyz1993/xbrowser-plugins` 的 `plugins/<名字>/`（本地检出在 `~/Project/study-node-ts/xbrowser-plugins`）。不要在这里改插件、不要升版本号：主仓发版流水线仍然从它上传，一升就会盖掉插件仓库发出去的版本（见 §10.0.9.1、§13） |
 | `src/plugin-packs/` | **内置插件包**（随 npm 发、免安装；构建到 `dist/plugin-packs/`，优先级最低的插件根目录） |
 | `.xcli/storage/` | 插件持久化数据（cookie、登录态、运行缓存） |
 | `tests/` | 单元/E2E 测试 |
@@ -465,6 +466,8 @@ if (detected) {
 
 完整规范见 `docs/plugin-guide.md`（1456 行）。
 
+> **插件的正身在独立仓库 `dyyz1993/xbrowser-plugins`**（`plugins/<名字>/`，本地检出在 `~/Project/study-node-ts/xbrowser-plugins`）。本仓的 `.xcli/plugins/` 是搬家后留下的旧回滚副本（只读）。**改插件去那个仓库改**；要在本仓验证，用 `xbrowser plugin validate <目录>` 自检，或 `xbrowser plugin install <本地路径>` 装进 `~/.xbrowser/plugins/` 再跑命令。本仓的 `.xcli/plugins/` 不要改、不要升版本号——主仓发版流水线仍然从它上传（§13），版本一升就会盖掉插件仓库发出去的版本（账本 ERR-20261226-002）。下面各节讲的是插件的写法与规范，对两个仓库一样适用。
+
 ### 10.0 插件规范（必须遵守）
 
 #### 10.0.0 技术路线：弱风控站点一律 API-first
@@ -774,7 +777,7 @@ xbrowser create my-plugin --template api
 ```
 
 生成后：
-1. 把目录移到 `.xcli/plugins/<name>/`
+1. 把目录移到插件仓库的 `plugins/<name>/`（`xbrowser-plugins`；本仓的 `.xcli/plugins/` 是只读的回滚副本，§10）
 2. 修改 `name`、`url` 等字段
 3. 添加实际业务逻辑
 4. 补充 `package.json` 的 `xbrowser` 元数据
@@ -881,6 +884,36 @@ xbrowser plugin validate <目录> [--json]             # 装之前 / 发之前�
 - **插件声明的第三方依赖由安装器安装**（core 0.23+ 的 `installDependencies`，xbrowser 默认开；2026-12-06 实测：seo 的 `imapflow` 曾是 33 个市场插件里唯一一个在干净机器上加载失败的）：由 npm 以 `--ignore-scripts` 安装（任何包的生命周期脚本都不跑）、在访问闸门放行之后装、装进插件自己的 `node_modules`（插件自带的 `node_modules` 不动、自带 lockfile 被尊重）；安装了什么记录在插件与清单的 `installedDependencies`。**给插件选第三方依赖仍要克制**：这些包的代码与插件同权运行，访问面报告不读它们——优先用框架与内置包已提供的（`zod`、xcli-core）。加载失败时的提示仍指向声明与安装位置（`src/plugin/plugin-dependencies.ts` 的 `dependencyHint`）。
 - 改判定的用例：故意写的坏样本（导入 `child_process`、读 `GITHUB_TOKEN`、POST 到外部主机）必须判 `high` 且证据落在对应行——`tests/plugin/access-report.test.ts` 第一组；它一旦变成「无害」，检测器就是摆设。
 - MCP：`plugin_inspect`（同 inspect）、`plugin_validate`（同 validate）。
+
+#### 10.0.9.1 插件的来源与更新（用户侧，2026-12-26）
+
+插件不跟 CLI 发：npm 包里只有 `dist` 和 `skills`（`package.json` 的 `files`），站点插件从市场装（内置插件包除外，见 §10.0.10）。用户侧的开关都在 `plugins.*`：
+
+| 设置 | 默认 | 含义 |
+|------|------|------|
+| `plugins.autoInstall` | 关 | 敲一个没装的插件的命令时，按需从市场装（见下） |
+| `plugins.autoUpdate` | 开 | 从市场装的插件自己更新 |
+| `plugins.marketplaces` | 官方市场 `https://marketplace.xbrowser.dev` | 查插件的市场，按顺序，可以配多个 |
+
+- **改法**：`xbrowser config set plugins.autoInstall on`（也认 `off` / `true` / `false` / `1` / `0` / `yes` / `no`，不分大小写；别的值退出码 1）；`xbrowser config set plugins.marketplaces <地址,地址>`（逗号分隔，或 JSON 数组，逐个校验）。`xbrowser config list` 里带 `(default)` 的是没人设过的。环境变量 `XBROWSER_MARKETPLACE_URL` 给本进程指定一个市场，指定了它就是整个列表、不再读配置。
+- **多个市场按顺序查**，第一个有这个插件的市场就是来源；一个市场挂了不影响问下一个。`xbrowser plugin search <词>` / `plugin info <名字>` 会问每一个市场。
+- **第三方市场的 `approved` 不算已审核**：只有官方市场（`xbrowser.dev` 及其子域）上 `approved` 的条目，才能免掉 `medium` 风险的确认；`high` 风险从哪个市场来都要确认（§10.0.9）。
+
+**市场**：`xbrowser plugin marketplace list | add <地址> | remove <地址>`——按查找顺序列出，官方的标 `(official)`、其余标 `(third-party)`；`add` 只收 http(s) 地址、追加一个还没配的；`remove` 按规范化后的地址匹配，拒绝删掉最后一个。两者都只改配置文件里的 `plugins.marketplaces`。
+
+**更新**：`xbrowser plugin update`
+
+- 不带参数：只检查，列出哪些插件有新版本，什么都不改。
+- `xbrowser plugin update <名字>` 或 `--all`：才真的更新。
+- 新版本要的权限比现在装着的多（访问面变大）时不直接换，要加 `--yes`。
+
+**按需安装**（`plugins.autoInstall` 开着时）：
+
+- 敲 `xbrowser <名字> <命令>`，`<名字>` 既不是已装的插件、也不是内置命令、又长得像插件名（一个词：字母或数字开头，后面是字母、数字、`.`、`_`、`-`）时，先问市场有没有它，最多等 5 秒。有就装（照常过安装闸门）、加载进当前进程，再重新解析一次，后面的流程和已装的插件完全一样；正在跑的 daemon 会被通知重扫（没在跑的不会被拉起）。
+- 市场没列出、挂了、超时：什么都不说，照常报「未知命令」。
+- 访问闸门拦下（非终端下的 `high`，或未经审核的 `medium`）：不装；文本模式往 stderr 写一行 `插件 "<名字>" 需要你确认才能装：xbrowser plugin install <名字> --yes`。`--json` / `--yaml` 下不写 stderr，这句并进那条「未知命令」的报错里。安装因别的原因失败（下载、包坏了、装上却没加载成）同样给一行原因，不藏在「未知命令」后面。在终端里闸门会先问一句 `Install "<名字>" anyway? [y/N]`（和 `xbrowser plugin install` 一样）：答 y 照常装上，答 n 给这一行。
+- 开关关着（默认）时这条路径一个网络请求都不发，行为和以前一模一样。
+- 只管 `xbrowser <名字> …` 这一种敲法：带引号的整条命令链（暖着的 daemon 走快路径）和 stdin 里的命令不经过它。
 
 #### 10.0.10 内置插件包：纯 API 的站点收进一个包（2026-12-04）
 
@@ -1010,11 +1043,11 @@ if (!page) throw new Error('需要浏览器页面');
 
 ### 10.5 加载顺序
 
-1. `./.xcli/plugins/`（仓库自己的插件主目录）
-2. `~/.xbrowser/plugins/`
+1. `./.xcli/plugins/`（当前检出里的插件目录——在本仓就是那份旧回滚副本，只读）
+2. `~/.xbrowser/plugins/`（从市场、npm 或本地路径装进来的插件）
 3. `dist/plugin-packs/` — 内置插件包（随 npm 包发），同名时被上面任何一项覆盖
 
-本地优先于全局。**开发时直接编辑 `.xcli/plugins/<name>/` 即可生效，无需 npm link。**
+本地优先于全局。**改插件去 `xbrowser-plugins` 仓库改，不要在本仓的 `.xcli/plugins/<name>/` 里改**：那是搬家后留下的回滚副本，主仓发版流水线仍然从它上传，在这里改、升版本号会盖掉插件仓库发出去的版本（§13）。要在本仓验证一个插件：`xbrowser plugin validate <目录>` 自检，或 `xbrowser plugin install <本地路径>` 装进 `~/.xbrowser/plugins/` 再跑命令（同名的那份已经装过时要 `--force`）。注意在本仓目录下跑命令时，`.xcli/plugins/` 里的同名副本排在 `~/.xbrowser/plugins/` 前面，要试装进去的那份就换个目录跑。
 **不再查找 `~/.xcli/plugins` 和上级目录的 `../.xcli/plugins`**（2026-12-05 起）：插件只从当前检出的 `.xcli/plugins/`、`~/.xbrowser/plugins/` 和内置包加载，放在用户家目录 `.xcli` 下的插件不会被加载。
 
 ### 10.6 查看插件能力
@@ -1325,30 +1358,20 @@ npm publish --access public
 
 ## 13. 发布到 marketplace
 
-```bash
-# 1. 设置代理（marketplace 在 Cloudflare Workers）
-export https_proxy=http://127.0.0.1:7890
-export http_proxy=http://127.0.0.1:7890
-export all_proxy=socks5://127.0.0.1:7890
+现在**没有一条定下来的、面向用户的发布命令**。这一节只写现状；从插件仓库发市场的流程等 owner 定，定了再补。
 
-# 2. 登录
-xbrowser marketplace login --token <key>
+- **真正往市场上传的只有主仓的发版流水线**：`release.yml` 的 `publish-marketplace` 这一步跑 `scripts/release/publish-plugins.mjs`——遍历本仓的 `.xcli/plugins/`，带 `xbrowser.slug` 和三件套（`CHANGELOG.md` / `MARKET_DESCRIPTION.md` / `LICENSE`）的目录才算可上架，和 `https://xbrowser.dev/api/plugins/<slug>` 上的版本比，**本地版本更高就上传**（直接调 `/api/plugins/publish`，用的是 CI secret `XBROWSER_MARKETPLACE_TOKEN`；单个失败不阻塞其余）。所以在本仓的 `.xcli/plugins/` 里升一个插件的版本号，下次发版就会把这份回滚副本盖到市场上、盖掉插件仓库发出去的版本——**本仓不要改插件、不要升插件版本号**（§10）。
+- **从插件仓库 `dyyz1993/xbrowser-plugins` 发市场，目前没有自动化**：那个仓库只有 `ci.yml`，和给 `@xbrowser/plugin-kit` 发 npm 的 `publish.yml`（`kit-v*` tag 触发）。
+- **已经移除的命令**：`xbrowser plugin login | publish | register | whoami | logout` 报 `the built-in marketplace publisher was removed`（提交 `216f151`）。
+- **`.xcli/plugins/marketplace/` 里的 `xbrowser marketplace login | status | publish`** 是随其它插件一起留下的一份源码（站点 `marketplace`）：`publish <目录>` 把一个插件目录打包、带用户 token 调 `/api/plugins/publish`。它不随 npm 包发（包里只有 `dist` 和 `skills`），也没有上架（缺三件套，流水线不传；2026-12-26 查市场没有它），只在本仓检出里跑命令时才被路由到。这套接口和 token 现在还通不通**没有验证**；要不要拿它从插件仓库发市场，等 owner 定，别照它自带的示例（指向本仓的 `.xcli/plugins/`）去发。
 
-# 3. 准备：补 README/CHANGELOG/MARKET_DESCRIPTION/LICENSE，更新版本号
+### 市场地址的优先级（查找 / 安装用）
 
-# 4. 发布
-xbrowser marketplace publish <plugin-name>
-
-# 或发布到自定义 registry
-xbrowser marketplace publish <plugin-name> --registry https://your-registry.com
-```
-
-### Registry 优先级
-
-1. `--registry` 命令行参数
-2. `XBROWSER_REGISTRY` 环境变量
-3. `~/.xbrowser/auth.json` 持久化地址
-4. 默认 `https://xbrowser.dev`
+1. 环境变量 `XBROWSER_MARKETPLACE_URL`：它就是本次进程的整个市场列表
+2. `xbrowser plugin … --registry <地址>`：没设上面的环境变量时，等于给本次进程设它
+3. 配置文件 `plugins.marketplaces`（`xbrowser plugin marketplace add | remove` 改的就是它）
+4. 旧配置键 `marketplaceUrl`
+5. 默认 `https://marketplace.xbrowser.dev`
 
 ### 版本号规范
 

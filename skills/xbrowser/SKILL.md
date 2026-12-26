@@ -2,20 +2,20 @@
 name: xbrowser
 description: >
   xbrowser — browser automation CLI with plugin system, CDP driver, recording/replay,
-  viewer/captcha interaction, and marketplace publishing.
+  viewer/captcha interaction, and site plugins from the marketplace.
   Use when: driving a browser for someone from the command line — opening, reading or
   scrolling a page, extracting content, clicking and typing, taking a screenshot, checking
   or reusing a login; doing any of that in the user's own already-open Chrome (chrome-bridge,
   `--bridge`), in the cloud browser (`--cloud`) or over a debugging port (`--cdp`);
   AND when developing xbrowser plugins, writing/modifying .xcli/plugins/,
-  publishing plugins to marketplace, building/testing xbrowser core, debugging CDP connections,
+  installing or updating plugins from the marketplace, building/testing xbrowser core, debugging CDP connections,
   recording/replaying browser flows, implementing login/captcha handling, adding new commands,
   understanding project architecture, writing plugin tests.
   Triggers: "用我现有的浏览器", "我当前的浏览器", "别开新的浏览器", "复用登录态", "在我的 Chrome 里",
   "看看这个网页", "读一下页面", "刷一下", "看评论", "滚动一下", "截图给我",
   "use my browser", "my own Chrome", "logged-in", "chrome-bridge", "open url", "read page",
   "scroll", "screenshot",
-  "xbrowser plugin", "plugin convention", "marketplace publish",
+  "xbrowser plugin", "plugin convention", "plugin install", "plugin update",
   "xbrowser dev", "xbrowser development", "xbrowser build/test", "plugin contract",
   "result schema", "loginConfig", "requiresLogin", "CDP driver",
   "xbrowser viewer", "preview", "captcha", "recording", "replay", "plugin test",
@@ -64,6 +64,8 @@ xbrowser session close --session work                      # closes the backgrou
 ```
 
 `Unknown command: chrome-bridge` means the plugins are not installed: `xbrowser plugin install chrome-bridge --yes`, then `xbrowser plugin install login-bridge --yes` (it carries the Chrome extension).
+
+**Site plugins come from the marketplace, not with the CLI.** `xbrowser plugin search <站点>` finds one and `xbrowser plugin install <名字>` installs it; `xbrowser plugin update` only says which have a new version (`xbrowser plugin update <名字>` installs it). With `xbrowser config set plugins.autoInstall on`, a plugin that is missing is installed when its command is typed, and stderr says so; when the access gate stops it, the error says to run `xbrowser plugin install <名字> --yes`. Several marketplaces, and what on-demand install does not cover: [references/cli.md](references/cli.md).
 
 Task tabs stay in the background, and that changes what works:
 
@@ -143,10 +145,10 @@ See [references/command-reference.md](references/command-reference.md) for full 
 |------|------|
 | The user's own Chrome in detail: background tabs, raw `chrome-bridge` commands, uploads there, task status, visibility | [references/bridge.md](references/bridge.md) |
 | `--cloud`: billing, carrying the user's logins into it, proxies | [references/cloud.md](references/cloud.md) |
-| Heredocs, environment variables and switches, recording and replay, viewer, the MCP server, third-party plugins | [references/cli.md](references/cli.md) |
+| Heredocs, environment variables and switches, recording and replay, viewer, the MCP server, third-party plugins, the `plugins.*` settings (marketplaces, update, install on demand) | [references/cli.md](references/cli.md) |
 | Every command with its parameters | [references/command-reference.md](references/command-reference.md) |
 | Sessions, the daemon, CDP modes, rebuilding after a code change | [references/session-lifecycle.md](references/session-lifecycle.md) |
 | Uploading a file | [file-upload/SKILL.md](file-upload/SKILL.md) |
 | Publishing an article with xbrowser's own plugins | [content-marketing/SKILL.md](content-marketing/SKILL.md) |
 | Developing xbrowser itself: architecture, build and test, writing a plugin, lint rules | [references/development.md](references/development.md) |
-| Publishing a plugin to the marketplace | `AGENTS.md` in the repository, section 13 |
+| Where xbrowser's own plugins live and how they reach the marketplace | `AGENTS.md` in the repository, sections 10.0.9.1 and 13 |

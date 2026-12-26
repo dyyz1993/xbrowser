@@ -172,4 +172,143 @@ describe('config', () => {
       expect(getMarketplaceUrl()).toBe('http://env.test');
     });
   });
+
+  describe('plugin settings', () => {
+    // Every export is optional here: the first run of these tests is on code that does not have them yet
+    type ConfigModule = Partial<typeof import('../src/config.js')>;
+    let cfg: ConfigModule;
+
+    const DEFAULT = 'https://marketplace.xbrowser.dev';
+
+    beforeEach(async () => {
+      cfg = (await import('../src/config.js')) as ConfigModule;
+    });
+
+    afterEach(() => {
+      delete process.env.XBROWSER_MARKETPLACE_URL;
+    });
+
+    it('is the default marketplace, autoInstall off and autoUpdate on when nothing is set', () => {
+      mockCoreLoadConfig.mockReturnValue({});
+      expect(cfg.getMarketplaceUrls?.()).toEqual([DEFAULT]);
+      expect(cfg.getPluginSettings?.()).toEqual({ marketplaces: [DEFAULT], autoInstall: false, autoUpdate: true });
+    });
+
+    it('reads plugins.marketplaces, an array or a comma-separated string, in order', () => {
+      mockCoreLoadConfig.mockReturnValue({ plugins: { marketplaces: ['https://first.test', 'https://second.test'] } });
+      expect(cfg.getMarketplaceUrl?.()).toBe('https://first.test');
+      expect(cfg.getMarketplaceUrls?.()).toEqual(['https://first.test', 'https://second.test']);
+
+      mockCoreLoadConfig.mockReturnValue({ plugins: { marketplaces: 'https://a.test, https://b.test' } });
+      expect(cfg.getMarketplaceUrls?.()).toEqual(['https://a.test', 'https://b.test']);
+    });
+
+    it('prefers the environment over plugins.marketplaces, and plugins.marketplaces over the legacy marketplaceUrl', () => {
+      mockCoreLoadConfig.mockReturnValue({ plugins: { marketplaces: ['https://new.test'] }, marketplaceUrl: 'https://legacy.test' });
+      expect(cfg.getMarketplaceUrl?.()).toBe('https://new.test');
+
+      // the environment names one marketplace: it is the whole list for this process, not a first entry
+      process.env.XBROWSER_MARKETPLACE_URL = 'https://env.test';
+      expect(cfg.getMarketplaceUrls?.()).toEqual(['https://env.test']);
+    });
+
+    it('still honours the legacy marketplaceUrl key', () => {
+      mockCoreLoadConfig.mockReturnValue({ marketplaceUrl: 'https://legacy.test/' });
+      expect(cfg.getMarketplaceUrls?.()).toEqual(['https://legacy.test']);
+    });
+
+    it('keeps only http(s) addresses, trimmed, without a trailing slash, once each', () => {
+      mockCoreLoadConfig.mockReturnValue({
+        plugins: { marketplaces: ['ftp://files.test', 'not a url', ' https://a.test/ ', 'https://a.test', '', 'https://b.test//'] },
+      });
+      expect(cfg.getMarketplaceUrls?.()).toEqual(['https://a.test', 'https://b.test']);
+    });
+
+    it('moves on to the next place when a source names nothing usable', () => {
+      // an environment value that is not an address does not hide what the config file says
+      process.env.XBROWSER_MARKETPLACE_URL = 'ftp://env.test';
+      mockCoreLoadConfig.mockReturnValue({ plugins: { marketplaces: 'https://configured.test' } });
+      expect(cfg.getMarketplaceUrl?.()).toBe('https://configured.test');
+
+      delete process.env.XBROWSER_MARKETPLACE_URL;
+      mockCoreLoadConfig.mockReturnValue({ plugins: { marketplaces: ['ftp://files.test'] }, marketplaceUrl: 'https://legacy.test' });
+      expect(cfg.getMarketplaceUrl?.()).toBe('https://legacy.test');
+
+      mockCoreLoadConfig.mockReturnValue({ plugins: { marketplaces: 'garbage' } });
+      expect(cfg.getMarketplaceUrls?.()).toEqual([DEFAULT]);
+    });
+
+    describe('the switches', () => {
+      it('take a boolean, or on/off/true/false/1/0/yes/no in any case', () => {
+        const words: Array<[unknown, boolean]> = [
+          [true, true], [false, false], ['on', true], ['OFF', false], ['True', true], ['False', false],
+          ['1', true], ['0', false], ['Yes', true], ['no', false],
+        ];
+        for (const [value, expected] of words) {
+          mockCoreLoadConfig.mockReturnValue({ plugins: { autoInstall: value, autoUpdate: value } });
+          expect(cfg.getPluginSettings?.()).toMatchObject({ autoInstall: expected, autoUpdate: expected });
+        }
+      });
+
+      it('fall back to the default for any other value: autoInstall off, autoUpdate on', () => {
+        for (const value of ['maybe', '', 1, 0, null, {}]) {
+          mockCoreLoadConfig.mockReturnValue({ plugins: { autoInstall: value, autoUpdate: value } });
+          expect(cfg.getPluginSettings?.()).toMatchObject({ autoInstall: false, autoUpdate: true });
+        }
+      });
+
+      it('are independent of the marketplaces, and of a plugins section that is not an object', () => {
+        mockCoreLoadConfig.mockReturnValue({ plugins: 'nonsense' });
+        expect(cfg.getPluginSettings?.()).toEqual({ marketplaces: [DEFAULT], autoInstall: false, autoUpdate: true });
+      });
+    });
+
+    describe('isOfficialMarketplace', () => {
+      it('is true for xbrowser.dev and its subdomains, and for nothing else', () => {
+        expect(cfg.isOfficialMarketplace?.('https://marketplace.xbrowser.dev')).toBe(true);
+        expect(cfg.isOfficialMarketplace?.('https://xbrowser.dev/')).toBe(true);
+        expect(cfg.isOfficialMarketplace?.('https://XBROWSER.dev')).toBe(true);
+        expect(cfg.isOfficialMarketplace?.('http://mirrors.xbrowser.dev:8080')).toBe(true);
+
+        expect(cfg.isOfficialMarketplace?.('https://xbrowser.dev.example.com')).toBe(false);
+        expect(cfg.isOfficialMarketplace?.('https://notxbrowser.dev')).toBe(false);
+        expect(cfg.isOfficialMarketplace?.('https://example.com/xbrowser.dev')).toBe(false);
+        expect(cfg.isOfficialMarketplace?.('xbrowser.dev')).toBe(false);
+        expect(cfg.isOfficialMarketplace?.('')).toBe(false);
+      });
+    });
+
+    describe('parseMarketplaceList', () => {
+      it('takes an array, or a string split on commas and whitespace', () => {
+        expect(cfg.parseMarketplaceList?.(['https://a.test', ' https://b.test '])).toEqual(['https://a.test', 'https://b.test']);
+        expect(cfg.parseMarketplaceList?.('https://a.test,https://b.test\nhttps://c.test')).toEqual(['https://a.test', 'https://b.test', 'https://c.test']);
+      });
+
+      it('is an empty list for nothing, and skips what is not a string', () => {
+        expect(cfg.parseMarketplaceList?.('')).toEqual([]);
+        expect(cfg.parseMarketplaceList?.(' , ')).toEqual([]);
+        expect(cfg.parseMarketplaceList?.(undefined)).toEqual([]);
+        expect(cfg.parseMarketplaceList?.(null)).toEqual([]);
+        expect(cfg.parseMarketplaceList?.({})).toEqual([]);
+        expect(cfg.parseMarketplaceList?.([7, 'https://a.test', null])).toEqual(['https://a.test']);
+      });
+    });
+
+    describe('validateMarketplaceUrl', () => {
+      it('accepts an http(s) address with a host, with or without a path', () => {
+        expect(cfg.validateMarketplaceUrl?.('https://marketplace.example.com')).toBeNull();
+        expect(cfg.validateMarketplaceUrl?.(' http://127.0.0.1:8787/sub ')).toBeNull();
+      });
+
+      it('says what is wrong with anything else', () => {
+        expect(cfg.validateMarketplaceUrl?.('')).toEqual(expect.stringMatching(/http:\/\/ or https:\/\//));
+        expect(cfg.validateMarketplaceUrl?.('marketplace.example.com')).toEqual(expect.stringMatching(/http:\/\/ or https:\/\//));
+        expect(cfg.validateMarketplaceUrl?.('ftp://files.example.com')).toEqual(expect.stringMatching(/http:\/\/ or https:\/\//));
+        expect(cfg.validateMarketplaceUrl?.('https://')).toEqual(expect.stringMatching(/host/));
+        expect(cfg.validateMarketplaceUrl?.('https://a.example.com?token=1')).toEqual(expect.stringMatching(/query/));
+        expect(cfg.validateMarketplaceUrl?.('https://a.example.com#top')).toEqual(expect.stringMatching(/query/));
+        expect(cfg.validateMarketplaceUrl?.('https://a.example.com,b.example.com')).toEqual(expect.stringMatching(/one/));
+      });
+    });
+  });
 });

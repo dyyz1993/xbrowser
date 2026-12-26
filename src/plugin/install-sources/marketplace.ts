@@ -1,5 +1,5 @@
 /**
- * The xbrowser marketplace as a source kind for the framework's plugin
+ * The xbrowser marketplaces as a source kind for the framework's plugin
  * installer.
  *
  * A source kind does one thing: bring the plugin's files into the staging
@@ -22,13 +22,15 @@ import {
   type AcquireContext,
   type AcquireResult,
 } from '@dyyz1993/xcli-core';
-import { getMarketplaceUrl } from '../../config.js';
+import { getMarketplaceUrls } from '../../config.js';
 
-/** What the marketplace lists for a plugin. */
+/** What a marketplace lists for a plugin. */
 export interface MarketplaceListing {
   slug: string;
   name: string;
   version: string;
+  /** The marketplace the listing was found on: where the package comes from, and the install is counted */
+  marketplace: string;
   /** the listing's review state; `approved` is what the access gate honours for medium risk */
   status?: string;
   [field: string]: unknown;
@@ -53,31 +55,44 @@ interface Remembered {
 }
 
 /**
- * The marketplace as a source kind, with a short memory: a listing looked up
+ * The marketplaces as a source kind, with a short memory: a listing looked up
  * just before an install (`lookup`, on the marketplace-first path) is not
  * fetched again when the plugin is acquired a moment later.
+ *
+ * There may be several marketplaces. They are asked in order and the first
+ * that has the plugin is the one it comes from; one that is down does not stop
+ * the next from being asked.
  */
 export class MarketplaceSourceKind {
   private readonly listings = new Map<string, Remembered>();
 
-  constructor(private readonly baseUrl: () => string = getMarketplaceUrl) {}
+  /** `baseUrls` gives the marketplaces in lookup order; one address as a string is a list of one. */
+  constructor(private readonly baseUrls: () => string[] | string = getMarketplaceUrls) {}
+
+  /** The marketplaces, in lookup order. */
+  private urls(): string[] {
+    const given = this.baseUrls();
+    return (Array.isArray(given) ? given : [given]).filter((url) => typeof url === 'string' && url);
+  }
 
   /**
-   * The listing of `slug`. Throws `PluginNotFoundError` when the marketplace
-   * does not know it.
+   * The listing of `slug`. Throws `PluginNotFoundError` — naming every
+   * marketplace it asked — when none has it; an aborted `signal` throws its
+   * reason as it is.
    */
-  lookup(slug: string): Promise<MarketplaceListing> {
-    return this.listing(slug);
+  lookup(slug: string, options: { signal?: AbortSignal } = {}): Promise<MarketplaceListing> {
+    return this.listing(slug, options.signal);
   }
 
   /** The source kind's handler: fill `context.stagingDir` with the plugin's files. */
   acquire = async (source: MarketplaceSource, context: AcquireContext): Promise<AcquireResult> => {
     // `value` is the slug as it was asked for (the key a lookup was cached under); `slug` the listing's own
     const slug = source.value ?? source.slug ?? '';
-    const listing = await this.listing(slug);
+    const listing = await this.listing(slug, context.signal);
     // looked up for this install alone: the next install asks the marketplace again
     this.listings.delete(slug.trim());
-    const baseUrl = this.baseUrl();
+    // the package comes from where the listing did; the first marketplace when the listing does not say
+    const baseUrl = listing.marketplace || this.urls()[0];
     await this.unpack(baseUrl, listing.slug, context);
 
     if (!hasEntry(context.stagingDir)) {
@@ -93,12 +108,17 @@ export class MarketplaceSourceKind {
     };
   };
 
-  /** Count an install, as the marketplace asks its clients to. Best effort. */
-  trackInstall(slug: string, fetchFn: typeof fetch = fetch): void {
-    fetchFn(`${this.baseUrl()}/api/plugins/${slug}/install`, { method: 'POST' }).catch(() => {});
+  /**
+   * Count an install, as the marketplace asks its clients to — on the
+   * marketplace the listing came from, the first one when the listing does not
+   * say. Best effort.
+   */
+  trackInstall(listing: { slug: string; marketplace?: string }, fetchFn: typeof fetch = fetch): void {
+    const baseUrl = listing.marketplace || this.urls()[0];
+    fetchFn(`${baseUrl}/api/plugins/${listing.slug}/install`, { method: 'POST' }).catch(() => {});
   }
 
-  private listing(slug: string): Promise<MarketplaceListing> {
+  private listing(slug: string, signal?: AbortSignal): Promise<MarketplaceListing> {
     const asked = slug.trim();
     if (!asked) {
       return Promise.reject(new PluginNotFoundError('Plugin "" not found on marketplace (no slug given)'));
@@ -106,7 +126,7 @@ export class MarketplaceSourceKind {
     const remembered = this.listings.get(asked);
     if (remembered && Date.now() - remembered.at < LISTING_MEMORY_MS) return remembered.listing;
 
-    const listing = this.fetchListing(asked).catch((error: unknown) => {
+    const listing = this.findListing(asked, signal).catch((error: unknown) => {
       this.listings.delete(asked);
       throw error;
     });
@@ -114,15 +134,36 @@ export class MarketplaceSourceKind {
     return listing;
   }
 
-  private async fetchListing(slug: string): Promise<MarketplaceListing> {
-    const baseUrl = this.baseUrl();
-    const response = await fetch(`${baseUrl}/api/plugins/${slug}`);
+  /**
+   * Ask each marketplace in turn; the first that has the plugin is the one.
+   * A marketplace that cannot be reached, or answers with something that is
+   * not a listing, counts as not having it — and is named with the reason when
+   * no marketplace has the plugin.
+   */
+  private async findListing(slug: string, signal?: AbortSignal): Promise<MarketplaceListing> {
+    const answers: string[] = [];
+    for (const baseUrl of this.urls()) {
+      if (signal?.aborted) throw signal.reason;
+      try {
+        return await this.fetchListing(baseUrl, slug, signal);
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason;
+        answers.push(`${baseUrl}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    const asked = answers.length ? ` (${answers.join('; ')})` : ' (no marketplace is configured)';
+    throw new PluginNotFoundError(`Plugin "${slug}" not found on any marketplace${asked}`);
+  }
+
+  /** One marketplace's listing for `slug`. The message of what it throws is the short reason it has none. */
+  private async fetchListing(baseUrl: string, slug: string, signal?: AbortSignal): Promise<MarketplaceListing> {
+    const response = await fetch(`${baseUrl}/api/plugins/${slug}`, { signal });
     if (!response.ok) {
-      throw new PluginNotFoundError(`Plugin "${slug}" not found on marketplace (HTTP ${response.status})`);
+      throw new PluginNotFoundError(`HTTP ${response.status}`);
     }
     const detail = (await response.json()) as { success?: boolean; data?: Record<string, unknown> };
     if (detail.success === false || !detail.data) {
-      throw new PluginNotFoundError(`Failed to fetch plugin details for "${slug}"`);
+      throw new PluginNotFoundError('no listing in the answer');
     }
     const data = detail.data;
     return {
@@ -130,6 +171,7 @@ export class MarketplaceSourceKind {
       slug: String(data.slug || slug),
       name: String(data.name || slug),
       version: String(data.version || '1.0.0'),
+      marketplace: baseUrl,
       status: typeof data.status === 'string' ? data.status : undefined,
     };
   }
