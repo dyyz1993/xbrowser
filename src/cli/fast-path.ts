@@ -24,6 +24,7 @@ import type { ChainExecutionResult } from '../executor.js';
 import { normalizeSelector } from '../utils/selector.js';
 import { CHAIN_INPUT_RE } from '../utils/chain-syntax.js';
 import { normalizeGotoUrl } from '../utils/url.js';
+import { runConfigCommand } from '../config-command.js';
 import { daemonPort, httpPostRpc, isWarmDaemonReady } from './daemon-rpc.js';
 import { shownStepData, stepTextLines, textProjection } from './chain-step-text.js';
 
@@ -94,99 +95,15 @@ function runFastConfig(args: string[]): boolean {
   if (args.some((a) => a === '--help' || a === '-h' || a === '--json' || a === '--yaml' || a === '-j')) {
     return false;
   }
-  const [subcommand, ...rest] = args;
-  if (!subcommand || subcommand === 'list') {
-    const config = readConfigJson();
-    const entries: Array<{ key: string; value: unknown }> = [];
-    const flatten = (obj: Record<string, unknown>, prefix = ''): void => {
-      for (const [k, v] of Object.entries(obj)) {
-        const fullKey = prefix ? `${prefix}.${k}` : k;
-        if (v && typeof v === 'object' && !Array.isArray(v)) {
-          flatten(v as Record<string, unknown>, fullKey);
-        } else {
-          entries.push({ key: fullKey, value: v });
-        }
-      }
-    };
-    flatten(config);
-    if (entries.length === 0) {
-      console.log('Configuration is empty');
-      return true;
-    }
-    console.log('Configuration:');
-    console.log('');
-    for (const { key, value } of entries) {
-      console.log(`  ${key} = ${value}`);
-    }
-    return true;
-  }
-
-  if (subcommand === 'get') {
-    const key = rest[0];
-    if (!key) {
-      console.error('Usage: xbrowser config get <key>');
-      process.exitCode = 1;
-      return true;
-    }
-    const val = readNested(readConfigJson(), key);
-    console.log(val !== undefined ? String(val) : '(not set)');
-    return true;
-  }
-
-  if (subcommand === 'set') {
-    const [key, value] = rest;
-    if (!key || value === undefined) {
-      console.error('Usage: xbrowser config set <key> <value>');
-      process.exitCode = 1;
-      return true;
-    }
-    const knownKeys = new Set([
-      'browser.executablePath', 'browser.headless', 'browser.args',
-      'captcha.notifyUrl', 'captcha.autoOpen', 'captcha.timeout', 'captcha.strategy',
-      'preview.port', 'preview.quality', 'preview.fps',
-      'cloud.manager', 'cloud.keyFile',
-      'mcp.defaultChannel',
-      'stealth.mode',
-    ]);
-    const isKnownNamespace =
-      key.startsWith('browser.') || key.startsWith('captcha.') || key.startsWith('preview.') || key.startsWith('cloud.') || key.startsWith('mcp.') || key.startsWith('stealth.');
-    if (!knownKeys.has(key) && !isKnownNamespace) {
-      console.error(
-        `Unknown config key: "${key}".\n` +
-        'Known namespaces: browser.*, captcha.*, preview.*, cloud.*, mcp.*, stealth.*\n' +
-        'Run "xbrowser config list" to see current keys.',
-      );
-      process.exitCode = 1;
-      return true;
-    }
-    if (key === 'mcp.defaultChannel' && value !== 'managed' && value !== 'bridge') {
-      console.error(`Invalid value for mcp.defaultChannel: "${value}". Expected "managed" or "bridge".`);
-      process.exitCode = 1;
-      return true;
-    }
-    if (key === 'stealth.mode' && value !== 'on' && value !== 'fast' && value !== 'off') {
-      console.error(`Invalid value for stealth.mode: "${value}". Expected "on", "fast" or "off".`);
-      process.exitCode = 1;
-      return true;
-    }
-    const config = readConfigJson();
-    const parts = key.split('.');
-    let obj = config;
-    for (let i = 0; i < parts.length - 1; i++) {
-      if (!obj[parts[i]] || typeof obj[parts[i]] !== 'object' || Array.isArray(obj[parts[i]])) {
-        obj[parts[i]] = {};
-      }
-      obj = obj[parts[i]] as Record<string, unknown>;
-    }
-    obj[parts[parts.length - 1]] = value;
-    writeConfigJson(config);
-    console.log(`Set ${key} = ${value}`);
-    return true;
-  }
-
-  console.error(`Unknown subcommand: ${subcommand}`);
-  console.error('Usage: xbrowser config <get|set|list>');
-  process.exitCode = 1;
+  // 与完整路径（src/builtins/config.ts）是同一份实现，只是不加载框架。以前这里自带一份副本，
+  // 键名白名单各写各的：插件设置加在那边，用户敲的这条命令却不认
+  const code = runConfigCommand(args, {
+    readConfig: readConfigJson,
+    writeConfig: writeConfigJson,
+    log: (line) => console.log(line),
+    error: (line) => console.error(line),
+  });
+  if (code !== 0) process.exitCode = code;
   return true;
 }
 

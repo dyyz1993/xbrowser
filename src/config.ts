@@ -1,6 +1,14 @@
 import { homedir, tmpdir } from 'os';
 import { join } from 'path';
 import { loadConfig as coreLoadConfig, saveConfig as coreSaveConfig } from '@dyyz1993/xcli-core';
+import {
+  isPluginSettingDefaultIn,
+  marketplaceEnvOverrideOf,
+  marketplaceUrlsOf,
+  pluginSettingsOf,
+  savedMarketplacesOf,
+  type PluginSettings,
+} from './config-plugins.js';
 
 function getConfigSource(): { configDir: string } {
   return { configDir: join(homedir() || tmpdir(), '.xbrowser') };
@@ -61,126 +69,18 @@ interface ConfigRoot {
   };
 }
 
-export const DEFAULT_MARKETPLACE_URL = 'https://marketplace.xbrowser.dev';
+export * from './config-plugins.js';
+
 export const DEFAULT_REGISTRY_URL = 'https://xbrowser.dev';
 export const NPM_REGISTRY_URL = 'https://registry.npmjs.org';
 export const NPM_SCOPE = '@xbrowser/';
 
-/** xbrowser's own host: it and its subdomains are the official marketplaces */
-const OFFICIAL_MARKETPLACE_HOST = 'xbrowser.dev';
-
-/** The config keys of the plugin settings */
-export const PLUGIN_SETTINGS_KEYS = {
-  autoInstall: 'plugins.autoInstall',
-  autoUpdate: 'plugins.autoUpdate',
-  marketplaces: 'plugins.marketplaces',
-} as const;
-
-/** The config file and the CLI spell a switch with these words, in any case */
-const TRUE_WORDS = new Set(['on', 'true', '1', 'yes']);
-const FALSE_WORDS = new Set(['off', 'false', '0', 'no']);
-
-export interface PluginSettings {
-  /** The marketplaces, in lookup order: trimmed, without a trailing slash, each once */
-  marketplaces: string[];
-  /** Whether a plugin that is not installed is fetched from a marketplace when its command is
-   *  called (src/plugin/on-demand-install.ts). Off by default: off, nothing is asked. */
-  autoInstall: boolean;
-  /** Whether plugins installed from a marketplace update by themselves. Read and written here;
-   *  the updating is `src/plugin/updater.ts`: once a day at most, quietly, before the first plugin scan. */
-  autoUpdate: boolean;
-}
-
 /**
- * A list of marketplaces as the config file or the command line gives it: an array, or a string
- * with the addresses separated by commas or whitespace. Only what the entries are — no address is
- * checked here.
+ * The marketplaces as the config file has them, the environment left out. For rewriting the list
+ * (`plugin marketplace add | remove`): what the environment adds is not the config file's to keep.
  */
-export function parseMarketplaceList(value: unknown): string[] {
-  const entries = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[\s,]+/) : [];
-  return entries.filter((entry): entry is string => typeof entry === 'string').map((entry) => entry.trim()).filter(Boolean);
-}
-
-/**
- * An http(s) address with a host, or the sentence that says what is wrong with it. A marketplace
- * is a base address — paths are appended to it — so a query string or a fragment has no place in it.
- */
-export function validateMarketplaceUrl(url: string): string | null {
-  const trimmed = url.trim();
-  if (!/^https?:\/\//i.test(trimmed)) {
-    return `expected an http:// or https:// address, got "${trimmed || '(nothing)'}"`;
-  }
-  if (!/^https?:\/\/[^/?#]/i.test(trimmed)) {
-    return `"${trimmed}" names no host: a marketplace address is like https://marketplace.example.com`;
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return `"${trimmed}" is not a valid URL`;
-  }
-  if (parsed.hostname.includes(',')) {
-    return `"${trimmed}" has a comma in its host name: a marketplace is one address, not a list — give each its own entry`;
-  }
-  if (parsed.search || parsed.hash) {
-    return `"${trimmed}" carries a query string or a fragment: a marketplace is a base address, and paths are appended to it`;
-  }
-  return null;
-}
-
-/**
- * Whether `url` is on xbrowser.dev or one of its subdomains, marketplace.xbrowser.dev among them.
- * Only an official marketplace's `approved` is a review the installer's gate can vouch for.
- */
-export function isOfficialMarketplace(url: string): boolean {
-  let host: string;
-  try {
-    host = new URL(url).hostname.toLowerCase();
-  } catch {
-    return false;
-  }
-  return host === OFFICIAL_MARKETPLACE_HOST || host.endsWith(`.${OFFICIAL_MARKETPLACE_HOST}`);
-}
-
-/**
- * A switch as the config file and the CLI spell it: a boolean, or on / off / true / false / 1 / 0 /
- * yes / no in any case. Undefined for anything else, so the caller falls back to the default — or
- * refuses the value.
- */
-export function parseConfigBoolean(value: unknown): boolean | undefined {
-  if (typeof value === 'boolean') return value;
-  if (typeof value !== 'string') return undefined;
-  const word = value.trim().toLowerCase();
-  if (TRUE_WORDS.has(word)) return true;
-  if (FALSE_WORDS.has(word)) return false;
-  return undefined;
-}
-
-/**
- * Of `entries`, the http(s) addresses: trimmed, without a trailing slash, each
- * once, in order. What is not an address is left out.
- */
-export function normalizeMarketplaces(entries: unknown[]): string[] {
-  const out: string[] = [];
-  for (const entry of entries) {
-    if (typeof entry !== 'string') continue;
-    const url = entry.trim().replace(/\/+$/, '');
-    if (!/^https?:\/\//i.test(url) || out.includes(url)) continue;
-    out.push(url);
-  }
-  return out;
-}
-
-/**
- * The marketplaces as the config file sets them — `plugins.marketplaces`, else the legacy
- * `marketplaceUrl`, else the default — whatever the environment says.
- */
-function savedMarketplaces(): { marketplaces: string[]; isDefault: boolean } {
-  const configured = normalizeMarketplaces(parseMarketplaceList(getConfigValue(PLUGIN_SETTINGS_KEYS.marketplaces)));
-  if (configured.length) return { marketplaces: configured, isDefault: false };
-  const legacy = normalizeMarketplaces([getConfigValue('marketplaceUrl')]);
-  if (legacy.length) return { marketplaces: legacy, isDefault: false };
-  return { marketplaces: [DEFAULT_MARKETPLACE_URL], isDefault: true };
+export function getSavedMarketplaceUrls(): string[] {
+  return savedMarketplacesOf(loadConfig()).marketplaces;
 }
 
 /**
@@ -188,16 +88,7 @@ function savedMarketplaces(): { marketplaces: string[]; isDefault: boolean } {
  * this process and is then the whole list; otherwise it is what the config file says.
  */
 export function getMarketplaceUrls(): string[] {
-  const fromEnv = normalizeMarketplaces([process.env.XBROWSER_MARKETPLACE_URL]);
-  return fromEnv.length ? fromEnv : savedMarketplaces().marketplaces;
-}
-
-/**
- * The marketplaces as the config file has them, the environment left out. For rewriting the list
- * (`plugin marketplace add | remove`): what the environment adds is not the config file's to keep.
- */
-export function getSavedMarketplaceUrls(): string[] {
-  return savedMarketplaces().marketplaces;
+  return marketplaceUrlsOf(loadConfig(), process.env);
 }
 
 /**
@@ -205,27 +96,7 @@ export function getSavedMarketplaceUrls(): string[] {
  * puts the list in the config file out of play — or undefined when it names none.
  */
 export function marketplaceEnvOverride(): string | undefined {
-  return normalizeMarketplaces([process.env.XBROWSER_MARKETPLACE_URL])[0];
-}
-
-/** An address as URL rules spell it: lower-case scheme and host, no default port, no trailing slash. */
-function canonicalMarketplace(url: string): string {
-  const normalized = url.trim().replace(/\/+$/, '');
-  try {
-    const parsed = new URL(normalized);
-    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
-  } catch {
-    return normalized;
-  }
-}
-
-/**
- * Whether two addresses name the same marketplace: equal once trimmed and
- * without a trailing slash, and — when both parse — whatever the case of the
- * host or a default port.
- */
-export function isSameMarketplace(a: string, b: string): boolean {
-  return canonicalMarketplace(a) === canonicalMarketplace(b);
+  return marketplaceEnvOverrideOf(process.env);
 }
 
 /** The first marketplace, for callers that need one address: where a plugin is looked up first. */
@@ -238,22 +109,12 @@ export function getMarketplaceUrl(): string {
  * environment — so that the value in effect is the built-in default. `xbrowser config list` says so.
  */
 export function isPluginSettingDefault(key: string): boolean {
-  if (key === PLUGIN_SETTINGS_KEYS.autoInstall || key === PLUGIN_SETTINGS_KEYS.autoUpdate) {
-    return parseConfigBoolean(getConfigValue(key)) === undefined;
-  }
-  if (key === PLUGIN_SETTINGS_KEYS.marketplaces) {
-    return marketplaceEnvOverride() === undefined && savedMarketplaces().isDefault;
-  }
-  return false;
+  return isPluginSettingDefaultIn(loadConfig(), process.env, key);
 }
 
 /** The plugin settings in effect: the marketplaces, and the two switches with their defaults. */
 export function getPluginSettings(): PluginSettings {
-  return {
-    marketplaces: getMarketplaceUrls(),
-    autoInstall: parseConfigBoolean(getConfigValue(PLUGIN_SETTINGS_KEYS.autoInstall)) ?? false,
-    autoUpdate: parseConfigBoolean(getConfigValue(PLUGIN_SETTINGS_KEYS.autoUpdate)) ?? true,
-  };
+  return pluginSettingsOf(loadConfig(), process.env);
 }
 
 export function getRegistryUrl(
