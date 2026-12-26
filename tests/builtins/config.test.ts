@@ -389,5 +389,24 @@ describe('config builtin', () => {
       expect(cmds).toContain('xbrowser config set plugins.autoUpdate off');
       expect(cmds).toContain(`xbrowser config set plugins.marketplaces ${DEFAULT},https://plugins.example.net`);
     });
+
+    // The two switches described as they behave, not as "not built yet": what the automatic
+    // update does and how often, what it leaves for a person, and what installing on demand is.
+    it('help says what the automatic update does, how often, and what it leaves to a person', () => {
+      const byCmd = new Map((configBuiltin.help.examples ?? []).map((example) => [example.cmd, example.description]));
+      const autoUpdate = byCmd.get('xbrowser config set plugins.autoUpdate off') ?? '';
+
+      expect(autoUpdate).toContain('once a day');
+      expect(autoUpdate).toContain('silently');
+      expect(autoUpdate).toContain('xbrowser plugin update <name> --yes');
+    });
+
+    it('help says what installing on demand is, and that it is off by default', () => {
+      const byCmd = new Map((configBuiltin.help.examples ?? []).map((example) => [example.cmd, example.description]));
+      const autoInstall = byCmd.get('xbrowser config set plugins.autoInstall on') ?? '';
+
+      expect(autoInstall).toContain('not installed yet');
+      expect(autoInstall).toContain('off by default');
+    });
   });
 });

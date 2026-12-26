@@ -2,6 +2,25 @@ import { XBrowserPluginLoader } from '../plugin/loader.js';
 
 let pluginLoader: XBrowserPluginLoader | null = null;
 let pluginsScanned = false;
+/** The process's one automatic plugin update: started before the first scan, and not again after a reset. */
+let autoUpdate: Promise<void> | null = null;
+
+/**
+ * Look for new versions of the marketplace plugins once per process, before the
+ * first scan — so that what this process scans is what is installed now.
+ * `runAutoUpdate` looks at most once a day, writes nothing to stdout, and is
+ * off under vitest and with `plugins.autoUpdate` off. Whatever goes wrong in
+ * it, the plugins still load.
+ */
+function autoUpdateBeforeFirstScan(): Promise<void> {
+  if (!autoUpdate) {
+    // loaded on the way to the first scan, not with this module: the thin CLI never pays for the updater
+    autoUpdate = import('../plugin/updater.js')
+      .then(({ runAutoUpdate }) => runAutoUpdate())
+      .catch(() => undefined);
+  }
+  return autoUpdate;
+}
 
 /**
  * Temporarily silence the noisy `has no "result" schema` warning that xcli-core
@@ -33,6 +52,7 @@ export async function getPluginLoader(): Promise<XBrowserPluginLoader> {
     pluginLoader = new XBrowserPluginLoader();
   }
   if (!pluginsScanned) {
+    await autoUpdateBeforeFirstScan();
     await silenceSchemaWarnings(() => pluginLoader!.scanAndLoad());
     pluginsScanned = true;
   }
@@ -42,7 +62,8 @@ export async function getPluginLoader(): Promise<XBrowserPluginLoader> {
 /**
  * Reset the cached plugin loader so the next getPluginLoader() call
  * re-scans the plugin directories. Used after install/uninstall to
- * ensure the daemon picks up newly added or removed plugins.
+ * ensure the daemon picks up newly added or removed plugins. The
+ * automatic update has run already, and does not run again.
  */
 export function resetPluginLoader(): void {
   pluginLoader = null;

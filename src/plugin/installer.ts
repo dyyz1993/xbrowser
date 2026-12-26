@@ -107,6 +107,15 @@ export class PluginInstaller {
   }
 
   /**
+   * The marketplaces as this installer asks them. A listing looked up here
+   * right before an install or an update is the one the acquire step takes,
+   * and is not fetched a second time (`MarketplaceSourceKind` remembers it for a moment).
+   */
+  get marketplaceSource(): MarketplaceSourceKind {
+    return this.marketplace;
+  }
+
+  /**
    * Install a plugin from a local path, npm package, git repository, or URL.
    *
    * @param source - The plugin source (local path, npm name, git URL, or HTTP URL).

@@ -11,6 +11,8 @@ import { startDaemonProcess, stopDaemonProcess, getDaemonProcessStatus } from '.
 import { currentDaemonPort } from '../daemon/registry.js';
 import { outputEnvelope, outputError, outputWarnings } from './output.js';
 import { getPluginLoader as getGlobalPluginLoader } from '../utils/plugin-singleton.js';
+import { notifyPluginsChanged } from '../plugin/reload-notify.js';
+import { runUpdate, type AutoUpdateStatus, type PluginUpdateCheck, type PluginUpdateResult, type UpdateOutcome } from '../plugin/updater.js';
 import {
   PLUGIN_SETTINGS_KEYS,
   getMarketplaceUrls,
@@ -344,6 +346,117 @@ function printCommandContract(pluginName: string, command: PluginCommandContract
   process.stdout.write('\n');
 }
 
+/** `2026-12-25 10:00`, in this machine's time; what was given when it is not a time. */
+function clockTime(iso: string): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return iso;
+  const pad = (part: number): string => String(part).padStart(2, '0');
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+}
+
+/** A message on one line: what an update failed with may be several. */
+function oneLine(message: string): string {
+  return message.replace(/\s+/g, ' ').trim();
+}
+
+/** The state of a plugin as a look leaves it. */
+function updateStateText(check: PluginUpdateCheck): string {
+  switch (check.state) {
+    case 'outdated':
+      return '可更新';
+    case 'current':
+      return check.note ? `已是最新（${check.note}）` : '已是最新';
+    case 'unavailable':
+      return `市场上查不到（${check.note ?? 'no answer'}）`;
+    case 'not-from-marketplace':
+      return '不是从市场装的，不在这里更新';
+    case 'legacy':
+      return `清单出来之前装的，没有记录来源，不在这里更新。重新安装：xbrowser plugin install ${check.slug ?? check.name} --force`;
+  }
+}
+
+/** The end of an update that was tried. */
+function updateOutcomeText(outcome: UpdateOutcome, result: PluginUpdateResult): string {
+  switch (outcome) {
+    case 'updated':
+      return '已更新';
+    case 'current':
+      return `没有变化，仍是 ${result.installedVersion || '原来那版'}`;
+    case 'needs-confirmation':
+      return result.note ?? `需要你确认：xbrowser plugin update ${result.name} --yes`;
+    case 'failed':
+      return `更新失败：${oneLine(result.note ?? 'unknown error')}`;
+  }
+}
+
+/** One line per plugin: its name, the versions, and where it stands. */
+function updateLine(result: PluginUpdateResult): string {
+  const versions = result.latestVersion && result.latestVersion !== result.installedVersion
+    ? `${result.installedVersion || '?'} → ${result.latestVersion}`
+    : result.installedVersion || '?';
+  const said = result.outcome === undefined ? updateStateText(result) : updateOutcomeText(result.outcome, result);
+  return `${result.name}  ${versions}  ${said}`;
+}
+
+function autoUpdateLine(auto: AutoUpdateStatus): string {
+  const checked = auto.lastCheckAt ? `上次检查 ${clockTime(auto.lastCheckAt)}` : '还没检查过';
+  return `自动更新：${auto.enabled ? '开' : '关'}，${checked}，待确认 ${auto.pending.length} 个`;
+}
+
+/**
+ * `xbrowser plugin update [<name>...] [--all] [--yes]` — what the marketplaces
+ * have for the installed plugins and, for the ones named or with `--all`, the
+ * new version in place of the old. With nothing named it is a look and changes
+ * nothing. An update the access gate will not pass without a person's answer is
+ * one line saying how to give it, not a failure of the command.
+ */
+async function handlePluginUpdate(
+  subArgs: string[],
+  options: Record<string, unknown>,
+  mode: string,
+  installer: PluginInstaller
+): Promise<void> {
+  const names = subArgs.filter((arg) => !arg.startsWith('-'));
+  const run = await runUpdate(
+    { names, all: options.all === true, yes: options.yes === true || options.y === true },
+    { installer },
+  );
+
+  // a name that is not installed stops the command before anything is applied
+  const unknown = run.unknown[0];
+  if (unknown) {
+    outputError(`Plugin "${unknown}" is not installed. Use 'xbrowser plugin list' to see installed plugins.`);
+    return;
+  }
+
+  const applied = run.results.filter((result): result is PluginUpdateResult & { outcome: UpdateOutcome } => result.outcome !== undefined);
+  const failed = applied.filter((result) => result.outcome === 'failed');
+  const data = { results: run.results, auto: run.auto };
+  const failure = failed.length
+    ? `${failed.length} 个插件更新失败：${failed.map((result) => result.name).join(', ')}`
+    : undefined;
+
+  // what was replaced is loaded again here, and in a running daemon
+  const updated = applied.filter((result) => result.outcome === 'updated').map((result) => result.name);
+  if (updated.length > 0) {
+    try { await notifyPluginsChanged(updated); } catch { /* not critical */ }
+  }
+
+  if (mode === 'json' || mode === 'yaml') {
+    // the envelope's `error` is read from `message`; the details stay in `data`
+    outputEnvelope(
+      failure ? { success: false, message: failure, data } : { success: true, data },
+      { command: 'plugin update' },
+      mode,
+    );
+    if (failure) process.exitCode = 1;
+    return;
+  }
+  for (const result of run.results) process.stdout.write(`${updateLine(result)}\n`);
+  process.stdout.write(`${autoUpdateLine(run.auto)}\n`);
+  if (failure) outputError(failure);
+}
+
 export async function handlePlugin(
   args: string[],
   options: Record<string, unknown>,
@@ -384,20 +497,9 @@ export async function handlePlugin(
         }
         throw err;
       }
-      // Reload the plugin into memory so it's available for immediate use
-      try { await (await getGlobalPluginLoader()).reloadPlugin(result.name); } catch { /* not critical */ }
-      // Also tell the daemon to re-scan plugins so newly installed ones are recognized
-      try {
-        const { daemonPing } = await import('../client/daemon-client.js');
-        if (await daemonPing()) {
-          await fetch('http://localhost:9224/rpc', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ method: 'plugins:reload', params: {} }),
-            signal: AbortSignal.timeout(5000),
-          });
-        }
-      } catch { /* daemon not running — skip */ }
+      // Reload the plugin into memory so it's available for immediate use, and tell a running
+      // daemon to scan again so it is recognised there too
+      try { await notifyPluginsChanged([result.name]); } catch { /* not critical */ }
       // What the plugin still lacks — a shared file no source had, a dependency nobody installs —
       // is said out loud: on stderr, and in the envelope's `meta.warnings` for whoever reads the JSON
       const installed = { name: result.name, source: result.source, path: result.path };
@@ -502,6 +604,9 @@ export async function handlePlugin(
       break;
     case 'marketplace':
       handleMarketplace(subArgs, mode);
+      break;
+    case 'update':
+      await handlePluginUpdate(subArgs, options, mode, installer);
       break;
     case 'publish':
     case 'register':
