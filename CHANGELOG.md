@@ -2,6 +2,17 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；由 `npm run lint:changelog` 约束（版本条目齐全、格式、去重、降序）。
 
+## [1.50.0] - 2026-12-26
+
+### Added
+
+- **`xbrowser twitter download --url <推文链接或 ID>`：下载推文里的视频**（#658）。在本机调用 yt-dlp，不开浏览器、不需要登录态。代理依次读 `--proxy`、`XBROWSER_TWITTER_PROXY`、`HTTPS_PROXY` / `https_proxy`；默认存到 `output/twitter/<推文ID>.mp4`；返回视频文件、字节数、分辨率、时长，以及推文的播放 / 点赞 / 转发 / 评论数。推文没有视频时直接失败，不会下载。只接受 x.com / twitter.com 的推文链接或纯数字 ID。换机器要先装 yt-dlp。
+
+### Fixed
+
+- **`scope: 'cli'` 的插件命令不再白起一个浏览器**（#658）。执行器建浏览器会话时只放行了 `project`，`cli` 命令（twitter 的 `post-api` / `download`，baidu、google、bing、marketplace、stats 里的同类命令）会被建会话，并把它的 `--url` 当页面地址去导航。
+- **twitter download：目标位置已有同名文件时不再把旧文件当成新下载的**（#658）。以前 yt-dlp 遇到已有文件会跳过下载并报成功；现在先下到带进程号的临时名、成功后改名，空文件判失败。
+
 ## [1.49.2] - 2026-12-19
 
 ### Fixed
