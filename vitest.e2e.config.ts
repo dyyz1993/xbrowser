@@ -2,6 +2,9 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     include: ['tests/e2e/**/*.test.ts'],
+    // Same as vitest.config.ts: plugins.autoInstall is on by default, and no test may ask a marketplace
+    // for a mistyped command — the CLI processes these tests spawn inherit the switch.
+    setupFiles: ['tests/setup.ts'],
     testTimeout: 60000,
     // A beforeAll that creates a session launches a browser first, and Vitest's default 10 s for
     // hooks is shorter than a cold launch on a slow runner: measured on the hosted 2-core one

@@ -87,10 +87,14 @@ describe('config builtin', () => {
     origHome = process.env.HOME;
     process.env.HOME = TMP2;
     mkdirSync(TMP2, { recursive: true });
+    // tests/setup.ts turns plugins.autoInstall off through the environment: what a fresh install has
+    // is what these cases ask about, so the environment says nothing here
+    delete process.env.XBROWSER_PLUGIN_AUTO_INSTALL;
   });
 
   afterEach(() => {
     process.env.HOME = origHome;
+    delete process.env.XBROWSER_PLUGIN_AUTO_INSTALL;
     rmSync(TMP2, { recursive: true, force: true });
   });
 
@@ -125,7 +129,7 @@ describe('config builtin', () => {
     const { logs } = await capture(() => configBuiltin.execute(['list'], {}, { cwd: process.cwd() }));
 
     expect(logs.join('\n')).not.toContain('Configuration is empty');
-    expect(logs).toContain('  plugins.autoInstall = false (default)');
+    expect(logs).toContain('  plugins.autoInstall = true (default)');
     expect(logs).toContain('  plugins.autoUpdate = true (default)');
     expect(logs).toContain('  plugins.marketplaces = https://marketplace.xbrowser.dev (default)');
   });
@@ -303,8 +307,19 @@ describe('config builtin', () => {
 
     it('config get prints the effective value, the default when nothing was set', async () => {
       expect(await get('plugins.autoUpdate')).toBe('true');
-      expect(await get('plugins.autoInstall')).toBe('false');
+      expect(await get('plugins.autoInstall')).toBe('true');
       expect(await get('plugins.marketplaces')).toBe(DEFAULT);
+    });
+
+    it('config get shows the switch the environment forces: that is the one in effect', async () => {
+      process.env.XBROWSER_PLUGIN_AUTO_INSTALL = 'off';
+      expect(await get('plugins.autoInstall')).toBe('false');
+
+      process.env.XBROWSER_PLUGIN_AUTO_INSTALL = 'on';
+      expect(await get('plugins.autoInstall')).toBe('true');
+
+      process.env.XBROWSER_PLUGIN_AUTO_INSTALL = 'maybe';
+      expect(await get('plugins.autoInstall')).toBe('true');
     });
 
     it('config get shows the marketplace the environment names: that is the one in effect', async () => {
@@ -369,7 +384,7 @@ describe('config builtin', () => {
 
       expect(logs).toContain('  plugins.autoUpdate = false');
       expect(logs).toContain('  plugins.marketplaces = https://a.example.com');
-      expect(logs).toContain('  plugins.autoInstall = false (default)');
+      expect(logs).toContain('  plugins.autoInstall = true (default)');
       expect(logs.filter((line) => line.includes('plugins.autoUpdate'))).toHaveLength(1);
       expect(logs.filter((line) => line.includes('plugins.marketplaces'))).toHaveLength(1);
     });
@@ -401,12 +416,13 @@ describe('config builtin', () => {
       expect(autoUpdate).toContain('xbrowser plugin update <name> --yes');
     });
 
-    it('help says what installing on demand is, and that it is off by default', () => {
+    it('help says what installing on demand is, that it is on by default, and how long it waits', () => {
       const byCmd = new Map((configBuiltin.help.examples ?? []).map((example) => [example.cmd, example.description]));
       const autoInstall = byCmd.get('xbrowser config set plugins.autoInstall on') ?? '';
 
       expect(autoInstall).toContain('not installed yet');
-      expect(autoInstall).toContain('off by default');
+      expect(autoInstall).toContain('on by default');
+      expect(autoInstall).toContain('three seconds');
     });
   });
 });

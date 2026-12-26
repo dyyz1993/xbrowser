@@ -891,11 +891,11 @@ xbrowser plugin validate <目录> [--json]             # 装之前 / 发之前�
 
 | 设置 | 默认 | 含义 |
 |------|------|------|
-| `plugins.autoInstall` | 关 | 敲一个没装的插件的命令时，按需从市场装（见下） |
+| `plugins.autoInstall` | 开 | 敲一个没装的插件的命令时，按需从市场装（见下） |
 | `plugins.autoUpdate` | 开 | 从市场装的插件自己更新 |
 | `plugins.marketplaces` | 官方市场 `https://marketplace.xbrowser.dev` | 查插件的市场，按顺序，可以配多个 |
 
-- **改法**：`xbrowser config set plugins.autoInstall on`（也认 `off` / `true` / `false` / `1` / `0` / `yes` / `no`，不分大小写；别的值退出码 1）；`xbrowser config set plugins.marketplaces <地址,地址>`（逗号分隔，或 JSON 数组，逐个校验）。`xbrowser config list` 里带 `(default)` 的是没人设过的。环境变量 `XBROWSER_MARKETPLACE_URL` 给本进程指定一个市场，指定了它就是整个列表、不再读配置。
+- **改法**：`xbrowser config set plugins.autoInstall on`（也认 `off` / `true` / `false` / `1` / `0` / `yes` / `no`，不分大小写；别的值退出码 1）；`xbrowser config set plugins.marketplaces <地址,地址>`（逗号分隔，或 JSON 数组，逐个校验）。`xbrowser config list` 里带 `(default)` 的是没人设过的。环境变量 `XBROWSER_MARKETPLACE_URL` 给本进程指定一个市场，指定了它就是整个列表、不再读配置；环境变量 `XBROWSER_PLUGIN_AUTO_INSTALL` 给本进程强制 `plugins.autoInstall`（见下面「按需安装」）。
 - **多个市场按顺序查**，第一个有这个插件的市场就是来源；一个市场挂了不影响问下一个。`xbrowser plugin search <词>` / `plugin info <名字>` 会问每一个市场。
 - **第三方市场的 `approved` 不算已审核**：只有官方市场（`xbrowser.dev` 及其子域）上 `approved` 的条目，才能免掉 `medium` 风险的确认；`high` 风险从哪个市场来都要确认（§10.0.9）。
 
@@ -907,12 +907,13 @@ xbrowser plugin validate <目录> [--json]             # 装之前 / 发之前�
 - `xbrowser plugin update <名字>` 或 `--all`：才真的更新。
 - 新版本要的权限比现在装着的多（访问面变大）时不直接换，要加 `--yes`。
 
-**按需安装**（`plugins.autoInstall` 开着时）：
+**按需安装**（`plugins.autoInstall` 开着时；默认开——两个开关 `autoInstall` / `autoUpdate` 都默认开，owner 定，2026-12-26）：
 
-- 敲 `xbrowser <名字> <命令>`，`<名字>` 既不是已装的插件、也不是内置命令、又长得像插件名（一个词：字母或数字开头，后面是字母、数字、`.`、`_`、`-`）时，先问市场有没有它，最多等 5 秒。有就装（照常过安装闸门）、加载进当前进程，再重新解析一次，后面的流程和已装的插件完全一样；正在跑的 daemon 会被通知重扫（没在跑的不会被拉起）。
-- 市场没列出、挂了、超时：什么都不说，照常报「未知命令」。
-- 访问闸门拦下（非终端下的 `high`，或未经审核的 `medium`）：不装；文本模式往 stderr 写一行 `插件 "<名字>" 需要你确认才能装：xbrowser plugin install <名字> --yes`。`--json` / `--yaml` 下不写 stderr，这句并进那条「未知命令」的报错里。安装因别的原因失败（下载、包坏了、装上却没加载成）同样给一行原因，不藏在「未知命令」后面。在终端里闸门会先问一句 `Install "<名字>" anyway? [y/N]`（和 `xbrowser plugin install` 一样）：答 y 照常装上，答 n 给这一行。
-- 开关关着（默认）时这条路径一个网络请求都不发，行为和以前一模一样。
+- 敲 `xbrowser <名字> <命令>`，`<名字>` 既不是已装的插件、也不是内置命令、又长得像插件名（一个词：字母或数字开头，后面是字母、数字、`.`、`_`、`-`）时，先问市场有没有它，最多等 3 秒（默认开之后，离线时敲错一个命令不该等太久；`src/plugin/on-demand-install.ts` 的 `LOOKUP_TIMEOUT_MS`）。有就装（照常过安装闸门）、加载进当前进程，再重新解析一次，后面的流程和已装的插件完全一样；正在跑的 daemon 会被通知重扫（没在跑的不会被拉起）。
+- 市场没列出、挂了、超时（3 秒内没答就当没有）：什么都不说，照常报「未知命令」。
+- 访问闸门照旧：拦下（非终端下的 `high`，或未经审核的 `medium`）时不装——要确认的插件不会因为默认开就自动装上；文本模式往 stderr 写一行 `插件 "<名字>" 需要你确认才能装：xbrowser plugin install <名字> --yes`。`--json` / `--yaml` 下不写 stderr，这句并进那条「未知命令」的报错里。安装因别的原因失败（下载、包坏了、装上却没加载成）同样给一行原因，不藏在「未知命令」后面。在终端里闸门会先问一句 `Install "<名字>" anyway? [y/N]`（和 `xbrowser plugin install` 一样）：答 y 照常装上，答 n 给这一行。
+- **关掉**：`xbrowser config set plugins.autoInstall off`，或给本进程设环境变量 `XBROWSER_PLUGIN_AUTO_INSTALL=off`（照自动更新的 `XBROWSER_PLUGIN_AUTO_UPDATE=off` 的样子：`off` 强制关、`on` 强制开，认的词同配置文件，别的值不管、由配置和默认值说了算；设了它 `config list` 里这一项就不带 `(default)`）。环境变量是 `off` 时这条路径连配置文件都不读。开关关着时这条路径一个网络请求都不发，行为和它出现之前一模一样。
+- **测试里这个开关一律是关的**：`tests/setup.ts`（`vitest.config.ts` 和 `vitest.e2e.config.ts` 的 `setupFiles`）给每个测试文件，以及它起的 CLI 子进程，设 `XBROWSER_PLUGIN_AUTO_INSTALL=off`；`tests/setup.test.ts` 守着这一条。任何测试都不许为一个不认识的命令名去问市场，也不读真实的 `~/.xbrowser`。测按需安装本身的文件自己显式打开（`tests/plugin/on-demand-install.test.ts`、`tests/cli/plugin-routing-on-demand.test.ts`）；断言 `xbrowser config` 输出的用例先 `delete process.env.XBROWSER_PLUGIN_AUTO_INSTALL`，否则环境变量的值就是「生效值」。
 - 只管 `xbrowser <名字> …` 这一种敲法：带引号的整条命令链（暖着的 daemon 走快路径）和 stdin 里的命令不经过它。
 
 #### 10.0.10 内置插件包：纯 API 的站点收进一个包（2026-12-04）

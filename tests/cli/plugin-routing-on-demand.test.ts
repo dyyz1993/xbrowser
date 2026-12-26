@@ -218,12 +218,16 @@ describe('plugin-routing: a plugin that is not installed (plugins.autoInstall)',
     logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     fetchSpy = vi.fn<(input: unknown) => Promise<Response>>().mockResolvedValue(new Response(null, { status: 404 }));
     vi.stubGlobal('fetch', fetchSpy);
+    // tests/setup.ts turns plugins.autoInstall off for every test through the environment; the cases
+    // below that run the real module with the switch on turn it back on for themselves, explicitly
+    vi.stubEnv('XBROWSER_PLUGIN_AUTO_INSTALL', 'on');
   });
 
   afterEach(() => {
     process.stderr.write = originalStderrWrite;
     logSpy.mockRestore();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     delete process.env.XBROWSER_DAEMON_WORKER;
   });
 
@@ -252,6 +256,17 @@ describe('plugin-routing: a plugin that is not installed (plugins.autoInstall)',
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(String(fetchSpy.mock.calls[0][0])).toBe('https://marketplace.example/api/plugins/someplugin');
       expect(handled).toBe(false);
+      expect(stderrText()).toBe('');
+      expect(mockExecuteChain).not.toHaveBeenCalled();
+    });
+
+    it('with XBROWSER_PLUGIN_AUTO_INSTALL=off sends no request, though the config says on', async () => {
+      vi.stubEnv('XBROWSER_PLUGIN_AUTO_INSTALL', 'off');
+
+      const handled = await handlePluginOrChainRoute(buildRequest({ command: 'someplugin' }));
+
+      expect(handled).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
       expect(stderrText()).toBe('');
       expect(mockExecuteChain).not.toHaveBeenCalled();
     });

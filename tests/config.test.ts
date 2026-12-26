@@ -181,17 +181,21 @@ describe('config', () => {
     const DEFAULT = 'https://marketplace.xbrowser.dev';
 
     beforeEach(async () => {
+      // tests/setup.ts turns plugins.autoInstall off for every test through the environment: here the
+      // config file is what is under test, so each case starts with the environment saying nothing
+      delete process.env.XBROWSER_PLUGIN_AUTO_INSTALL;
       cfg = (await import('../src/config.js')) as ConfigModule;
     });
 
     afterEach(() => {
       delete process.env.XBROWSER_MARKETPLACE_URL;
+      delete process.env.XBROWSER_PLUGIN_AUTO_INSTALL;
     });
 
-    it('is the default marketplace, autoInstall off and autoUpdate on when nothing is set', () => {
+    it('is the default marketplace, autoInstall on and autoUpdate on when nothing is set', () => {
       mockCoreLoadConfig.mockReturnValue({});
       expect(cfg.getMarketplaceUrls?.()).toEqual([DEFAULT]);
-      expect(cfg.getPluginSettings?.()).toEqual({ marketplaces: [DEFAULT], autoInstall: false, autoUpdate: true });
+      expect(cfg.getPluginSettings?.()).toEqual({ marketplaces: [DEFAULT], autoInstall: true, autoUpdate: true });
     });
 
     it('reads plugins.marketplaces, an array or a comma-separated string, in order', () => {
@@ -250,16 +254,85 @@ describe('config', () => {
         }
       });
 
-      it('fall back to the default for any other value: autoInstall off, autoUpdate on', () => {
+      it('fall back to the default for any other value: autoInstall on, autoUpdate on', () => {
         for (const value of ['maybe', '', 1, 0, null, {}]) {
           mockCoreLoadConfig.mockReturnValue({ plugins: { autoInstall: value, autoUpdate: value } });
-          expect(cfg.getPluginSettings?.()).toMatchObject({ autoInstall: false, autoUpdate: true });
+          expect(cfg.getPluginSettings?.()).toMatchObject({ autoInstall: true, autoUpdate: true });
         }
       });
 
       it('are independent of the marketplaces, and of a plugins section that is not an object', () => {
         mockCoreLoadConfig.mockReturnValue({ plugins: 'nonsense' });
-        expect(cfg.getPluginSettings?.()).toEqual({ marketplaces: [DEFAULT], autoInstall: false, autoUpdate: true });
+        expect(cfg.getPluginSettings?.()).toEqual({ marketplaces: [DEFAULT], autoInstall: true, autoUpdate: true });
+      });
+
+      it('are both the default while nothing sets them, says isPluginSettingDefault', () => {
+        mockCoreLoadConfig.mockReturnValue({});
+        expect(cfg.isPluginSettingDefault?.('plugins.autoInstall')).toBe(true);
+        expect(cfg.isPluginSettingDefault?.('plugins.autoUpdate')).toBe(true);
+
+        mockCoreLoadConfig.mockReturnValue({ plugins: { autoInstall: false } });
+        expect(cfg.isPluginSettingDefault?.('plugins.autoInstall')).toBe(false);
+        expect(cfg.isPluginSettingDefault?.('plugins.autoUpdate')).toBe(true);
+      });
+    });
+
+    describe('plugins.autoInstall in the environment', () => {
+      const KEY = 'plugins.autoInstall';
+
+      afterEach(() => {
+        delete process.env.XBROWSER_PLUGIN_AUTO_INSTALL;
+      });
+
+      it('XBROWSER_PLUGIN_AUTO_INSTALL=off forces it off, whatever the config file says', () => {
+        process.env.XBROWSER_PLUGIN_AUTO_INSTALL = 'off';
+        for (const saved of [{}, { plugins: { autoInstall: true } }]) {
+          mockCoreLoadConfig.mockReturnValue(saved);
+          expect(cfg.getPluginSettings?.()).toMatchObject({ autoInstall: false, autoUpdate: true });
+          // the environment set it: what is in effect is not the default
+          expect(cfg.isPluginSettingDefault?.(KEY)).toBe(false);
+        }
+      });
+
+      it('XBROWSER_PLUGIN_AUTO_INSTALL=on forces it on, whatever the config file says', () => {
+        process.env.XBROWSER_PLUGIN_AUTO_INSTALL = 'on';
+        for (const saved of [{}, { plugins: { autoInstall: false } }]) {
+          mockCoreLoadConfig.mockReturnValue(saved);
+          expect(cfg.getPluginSettings?.()).toMatchObject({ autoInstall: true });
+          expect(cfg.isPluginSettingDefault?.(KEY)).toBe(false);
+        }
+      });
+
+      it('takes the words the config file takes, in any case, and only those', () => {
+        const words: Array<[string, boolean | undefined]> = [
+          ['off', false], ['OFF', false], ['false', false], ['0', false], ['no', false], [' off ', false],
+          ['on', true], ['On', true], ['true', true], ['1', true], ['yes', true],
+          ['', undefined], ['maybe', undefined], ['2', undefined],
+        ];
+        for (const [word, expected] of words) {
+          expect(cfg.autoInstallEnvOverrideOf?.({ XBROWSER_PLUGIN_AUTO_INSTALL: word })).toBe(expected);
+        }
+        expect(cfg.autoInstallEnvOverrideOf?.({})).toBeUndefined();
+        // the marketplace variable is not a switch
+        expect(cfg.autoInstallEnvOverrideOf?.({ XBROWSER_MARKETPLACE_URL: 'off' })).toBeUndefined();
+      });
+
+      it('leaves it to the config file and the default for any other value', () => {
+        process.env.XBROWSER_PLUGIN_AUTO_INSTALL = 'maybe';
+        mockCoreLoadConfig.mockReturnValue({});
+        expect(cfg.getPluginSettings?.()).toMatchObject({ autoInstall: true });
+        expect(cfg.isPluginSettingDefault?.(KEY)).toBe(true);
+
+        mockCoreLoadConfig.mockReturnValue({ plugins: { autoInstall: false } });
+        expect(cfg.getPluginSettings?.()).toMatchObject({ autoInstall: false });
+        expect(cfg.isPluginSettingDefault?.(KEY)).toBe(false);
+      });
+
+      it('says nothing about plugins.autoUpdate', () => {
+        process.env.XBROWSER_PLUGIN_AUTO_INSTALL = 'off';
+        mockCoreLoadConfig.mockReturnValue({});
+        expect(cfg.getPluginSettings?.()).toMatchObject({ autoUpdate: true });
+        expect(cfg.isPluginSettingDefault?.('plugins.autoUpdate')).toBe(true);
       });
     });
 

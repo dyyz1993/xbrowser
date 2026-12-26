@@ -1,11 +1,12 @@
 /**
  * A plugin that is not installed, fetched from the marketplaces when its command is called.
  *
- * The switch is `plugins.autoInstall`, off by default: off, nothing here asks anything. On, the
- * marketplaces are asked whether they list the name that was called — for a moment, five seconds
- * at most — and a plugin they list is installed, loaded into this process, and a daemon that is
- * running is told to scan again. What no marketplace lists, or what cannot be fetched, leaves the
- * "unknown command" error as it always was.
+ * The switch is `plugins.autoInstall`, on by default. On, the marketplaces are asked whether they
+ * list the name that was called — for a moment, three seconds at most — and a plugin they list is
+ * installed, loaded into this process, and a daemon that is running is told to scan again. What no
+ * marketplace lists, or what cannot be fetched, leaves the "unknown command" error as it always was.
+ * Off — `xbrowser config set plugins.autoInstall off`, or `XBROWSER_PLUGIN_AUTO_INSTALL=off` for one
+ * process — nothing here asks anything, and with the environment's `off` nothing is read either.
  *
  * This module is light on purpose: the executor imports the hint holder below, so the installer and
  * the daemon's thin RPC layer are loaded only when something is actually installed.
@@ -13,14 +14,17 @@
 import { existsSync } from 'fs';
 import { basename, join } from 'path';
 import { PluginAccessConfirmationRequiredError, PluginAccessDeclinedError } from '@dyyz1993/xcli-core';
-import { getPluginSettings, type PluginSettings } from '../config.js';
+import { autoInstallEnvOverrideOf, getPluginSettings, type PluginSettings, type PluginSettingsEnv } from '../config.js';
 import { getPluginLoader } from '../utils/plugin-singleton.js';
 import type { InstalledPlugin } from './installer-types.js';
 import type { XBrowserPluginLoader } from './loader.js';
 import type { MarketplaceListing } from './install-sources/marketplace.js';
 
-/** How long the marketplaces have to say whether they list the plugin. */
-export const LOOKUP_TIMEOUT_MS = 5_000;
+/**
+ * How long the marketplaces have to say whether they list the plugin. Short on purpose: the switch is
+ * on by default, so offline a mistyped command must not wait long for its "unknown command".
+ */
+export const LOOKUP_TIMEOUT_MS = 3_000;
 
 /** One word, spelled as a slug is: a letter or a digit, then letters, digits, dots, underscores and dashes. */
 const PLUGIN_NAME = /^[a-z0-9][a-z0-9._-]*$/i;
@@ -35,6 +39,8 @@ export interface OnDemandInstallOutcome {
 }
 
 export interface OnDemandInstallDeps {
+  /** the environment `XBROWSER_PLUGIN_AUTO_INSTALL` is read from */
+  env?: () => PluginSettingsEnv;
   /** the plugin settings in effect */
   settings?: () => PluginSettings;
   /** whether the marketplaces list `slug` — `signal` is aborted when the lookup has taken too long */
@@ -57,13 +63,17 @@ export function looksLikePluginName(command: string): boolean {
 /**
  * Install the plugin `command` names, when the switch is on and a marketplace lists it.
  *
- * Nothing is installed and nothing is asked unless `plugins.autoInstall` is on. An install the
- * access gate stopped — nobody could confirm the plugin, or the person said no — comes back as a
- * hint that says how to get it; so does an install that failed for any other reason, so that no
- * failure hides behind "unknown command".
+ * Nothing is installed and nothing is asked unless `plugins.autoInstall` is on. The environment's
+ * `XBROWSER_PLUGIN_AUTO_INSTALL=off` is answered before anything else, so that with it set nothing
+ * is read either — not even the config file. An install the access gate stopped — nobody could
+ * confirm the plugin, or the person said no — comes back as a hint that says how to get it; so does
+ * an install that failed for any other reason, so that no failure hides behind "unknown command".
  */
 export async function installOnDemand(command: string, deps: OnDemandInstallDeps = {}): Promise<OnDemandInstallOutcome> {
   if (!looksLikePluginName(command)) return { installed: false };
+  const env = deps.env ?? ((): PluginSettingsEnv => process.env);
+  // the environment's `off` is answered before anything is read — not even the config file
+  if (autoInstallEnvOverrideOf(env()) === false) return { installed: false };
   if ((deps.settings ?? getPluginSettings)().autoInstall !== true) return { installed: false };
 
   let listing: MarketplaceListing;

@@ -1349,21 +1349,21 @@ xbrowser plugin inspect <目录|名字>          # 装之前看它能访问什�
 
 | 设置 | 默认 | 含义 |
 |------|------|------|
-| `plugins.autoInstall` | 关 | 敲一个没装的插件的命令时，按需从市场装 |
+| `plugins.autoInstall` | 开 | 敲一个没装的插件的命令时，按需从市场装 |
 | `plugins.autoUpdate` | 开 | 从市场装的插件自己更新 |
 | `plugins.marketplaces` | 官方市场 `https://marketplace.xbrowser.dev` | 查插件的市场，按顺序，可以配多个 |
 
-- **开关**：`xbrowser config set plugins.autoInstall on`（也认 `off` / `true` / `false` / `1` / `0` / `yes` / `no`，不分大小写；别的值退出码 1）。`plugins.autoUpdate` 同理。
+- **开关**：`xbrowser config set plugins.autoInstall on`（也认 `off` / `true` / `false` / `1` / `0` / `yes` / `no`，不分大小写；别的值退出码 1）。`plugins.autoUpdate` 同理。环境变量 `XBROWSER_PLUGIN_AUTO_INSTALL` 给本进程强制 `plugins.autoInstall`（见下面「按需安装」）。
 - **市场**：`xbrowser plugin marketplace list | add <地址> | remove <地址>`——按查找顺序列出，官方的标 `(official)`、其余标 `(third-party)`；`add` 只收 http(s) 地址、追加一个还没配的；`remove` 按规范化后的地址匹配，拒绝删掉最后一个。多个市场**按顺序查**，第一个有这个插件的市场就是来源；一个市场挂了不影响问下一个。
 - **第三方市场的 `approved` 不算已审核**：只有官方市场（`xbrowser.dev` 及其子域）上 `approved` 的条目，才能免掉 `medium` 风险的安装确认；`high` 风险从哪个市场来都要确认。
 - **更新**：`xbrowser plugin update`——不带参数只检查，列出哪些插件有新版本，什么都不改；`xbrowser plugin update <名字>` 或 `--all` 才真的更新；新版本要的权限比现在装着的多（访问面变大）时不直接换，要加 `--yes`。
 
-**按需安装**（`plugins.autoInstall` 开着时）：
+**按需安装**（`plugins.autoInstall` 开着时；默认开，和 `plugins.autoUpdate` 一样）：
 
-- 敲 `xbrowser <名字> <命令>`，`<名字>` 既不是已装的插件、也不是内置命令、又长得像插件名（一个词：字母或数字开头，后面是字母、数字、`.`、`_`、`-`）时，先问市场有没有它，最多等 5 秒。有就装（照常过安装闸门）、加载进当前进程，再重新解析一次，后面的流程和已装的插件完全一样；正在跑的 daemon 会被通知重扫（没在跑的不会被拉起）。
-- 市场没列出、挂了、超时：什么都不说，照常报「未知命令」。
-- 访问闸门拦下（非终端下的 `high`，或未经审核的 `medium`）：不装；文本模式往 stderr 写一行 `插件 "<名字>" 需要你确认才能装：xbrowser plugin install <名字> --yes`。`--json` / `--yaml` 下不写 stderr，这句并进那条「未知命令」的报错里。安装因别的原因失败同样给一行原因，不藏在「未知命令」后面。在终端里闸门会先问一句 `Install "<名字>" anyway? [y/N]`（和 `xbrowser plugin install` 一样）：答 y 照常装上，答 n 给这一行。
-- 开关关着（默认）时这条路径一个网络请求都不发。
+- 敲 `xbrowser <名字> <命令>`，`<名字>` 既不是已装的插件、也不是内置命令、又长得像插件名（一个词：字母或数字开头，后面是字母、数字、`.`、`_`、`-`）时，先问市场有没有它，最多等 3 秒。有就装（照常过安装闸门）、加载进当前进程，再重新解析一次，后面的流程和已装的插件完全一样；正在跑的 daemon 会被通知重扫（没在跑的不会被拉起）。
+- 市场没列出、挂了、超时（3 秒内没答就当没有）：什么都不说，照常报「未知命令」。
+- 访问闸门照旧：拦下（非终端下的 `high`，或未经审核的 `medium`）时不装——要确认的插件不会自动装上；文本模式往 stderr 写一行 `插件 "<名字>" 需要你确认才能装：xbrowser plugin install <名字> --yes`。`--json` / `--yaml` 下不写 stderr，这句并进那条「未知命令」的报错里。安装因别的原因失败同样给一行原因，不藏在「未知命令」后面。在终端里闸门会先问一句 `Install "<名字>" anyway? [y/N]`（和 `xbrowser plugin install` 一样）：答 y 照常装上，答 n 给这一行。
+- **关掉**：`xbrowser config set plugins.autoInstall off`，或给本进程设环境变量 `XBROWSER_PLUGIN_AUTO_INSTALL=off`。环境变量照 `XBROWSER_PLUGIN_AUTO_UPDATE=off` 的样子：`off` 强制关、`on` 强制开（认的词同配置文件），别的值不管、由配置和默认值说了算；设了它 `xbrowser config list` 里这一项就不带 `(default)`。关着时这条路径一个网络请求都不发。
 - 只管 `xbrowser <名字> …` 这一种敲法：带引号的整条命令链和 stdin 里的命令不经过它。
 
 ### 市场地址的优先级（高级）

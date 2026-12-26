@@ -52,13 +52,6 @@ vi.mock('../../src/utils/plugin-singleton.js', () => ({
   getPluginLoader: mockGetPluginLoader,
 }));
 
-// 按需安装不参与这些用例：没装的插件名一律当作「没装」，不读真实的 ~/.xbrowser、不碰市场
-vi.mock('../../src/plugin/on-demand-install.js', () => ({
-  looksLikePluginName: () => false,
-  installOnDemand: async () => ({ installed: false }),
-  rememberInstallHint: () => {},
-}));
-
 // 路由按「命令名是否已注册」决定 token 里的分隔符是值还是链（见下方链重组用例）
 vi.mock('../../src/commands/command-registry.js', () => {
   const registered = new Set(['fill', 'type', 'goto', 'title', 'url', 'mouse', 'eval']);
