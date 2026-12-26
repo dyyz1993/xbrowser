@@ -33,6 +33,9 @@ describe('xbrowser config through the thin CLI', () => {
     dir = mkdtempSync(join(tmpdir(), 'xb-config-'));
     home.dir = dir;
     delete process.env.XBROWSER_MARKETPLACE_URL;
+    // tests/setup.ts turns plugins.autoInstall off through the environment: this file is about what
+    // the command answers, so a case starts with the environment saying nothing
+    delete process.env.XBROWSER_PLUGIN_AUTO_INSTALL;
     log = vi.spyOn(console, 'log').mockImplementation(() => {});
     error = vi.spyOn(console, 'error').mockImplementation(() => {});
   });
@@ -40,6 +43,7 @@ describe('xbrowser config through the thin CLI', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     delete process.env.XBROWSER_MARKETPLACE_URL;
+    delete process.env.XBROWSER_PLUGIN_AUTO_INSTALL;
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -58,9 +62,37 @@ describe('xbrowser config through the thin CLI', () => {
   it('lists the plugin settings with what is in effect, defaults marked', async () => {
     await tryFastPath(['config', 'list']);
 
-    expect(logged()).toContain('plugins.autoInstall = false (default)');
+    expect(logged()).toContain('plugins.autoInstall = true (default)');
     expect(logged()).toContain('plugins.autoUpdate = true (default)');
     expect(logged()).toContain('plugins.marketplaces = https://marketplace.xbrowser.dev (default)');
+  });
+
+  it('XBROWSER_PLUGIN_AUTO_INSTALL=off: the switch is off in effect, and that is not the default', async () => {
+    process.env.XBROWSER_PLUGIN_AUTO_INSTALL = 'off';
+
+    await tryFastPath(['config', 'list']);
+    expect(logged()).toContain('plugins.autoInstall = false');
+    expect(logged()).not.toContain('plugins.autoInstall = false (default)');
+
+    log.mockClear();
+    await tryFastPath(['config', 'get', 'plugins.autoInstall']);
+    expect(logged()).toBe('false');
+  });
+
+  it('XBROWSER_PLUGIN_AUTO_INSTALL=on: on in effect over a config file that says off, and not the default', async () => {
+    await tryFastPath(['config', 'set', 'plugins.autoInstall', 'off']);
+    process.env.XBROWSER_PLUGIN_AUTO_INSTALL = 'on';
+
+    await tryFastPath(['config', 'list']);
+    expect(logged()).toContain('plugins.autoInstall = true');
+    expect(logged()).not.toContain('plugins.autoInstall = true (default)');
+  });
+
+  it('any other value of the variable changes nothing', async () => {
+    process.env.XBROWSER_PLUGIN_AUTO_INSTALL = 'maybe';
+
+    await tryFastPath(['config', 'list']);
+    expect(logged()).toContain('plugins.autoInstall = true (default)');
   });
 
   it('get answers a plugin setting with the value in effect', async () => {

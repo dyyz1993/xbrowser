@@ -651,7 +651,7 @@ export default function (xcli: XCLIAPI): void {
 
 ### 常用插件
 
-插件不随 npm 包分发，按需安装：`xbrowser plugin install <name>`（裸名字先问市场，市场没有再按 npm 包名装）。几个例子：
+插件不随 npm 包分发，从市场装：`xbrowser plugin install <name>`（裸名字先问市场，市场没有再按 npm 包名装）。敲一个还没装的插件的命令时，默认也会先去市场上找它（`plugins.autoInstall`，默认开；3 秒内没答就当没有，照常报未知命令；需要确认的插件不会自动装）。不想这样：`xbrowser config set plugins.autoInstall off`，或设环境变量 `XBROWSER_PLUGIN_AUTO_INSTALL=off`。几个例子：
 
 | 插件 | 命令 | 说明 |
 |------|------|------|

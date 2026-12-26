@@ -65,7 +65,7 @@ xbrowser session close --session work                      # closes the backgrou
 
 `Unknown command: chrome-bridge` means the plugins are not installed: `xbrowser plugin install chrome-bridge --yes`, then `xbrowser plugin install login-bridge --yes` (it carries the Chrome extension).
 
-**Site plugins come from the marketplace, not with the CLI.** `xbrowser plugin search <站点>` finds one and `xbrowser plugin install <名字>` installs it; `xbrowser plugin update` only says which have a new version (`xbrowser plugin update <名字>` installs it). With `xbrowser config set plugins.autoInstall on`, a plugin that is missing is installed when its command is typed, and stderr says so; when the access gate stops it, the error says to run `xbrowser plugin install <名字> --yes`. Several marketplaces, and what on-demand install does not cover: [references/cli.md](references/cli.md).
+**Site plugins come from the marketplace, not with the CLI.** `xbrowser plugin search <站点>` finds one and `xbrowser plugin install <名字>` installs it; `xbrowser plugin update` only says which have a new version (`xbrowser plugin update <名字>` installs it). A plugin that is missing is installed when its command is typed — on by default; `xbrowser config set plugins.autoInstall off` or `XBROWSER_PLUGIN_AUTO_INSTALL=off` turns it off — and stderr says so; when the access gate stops it, the error says to run `xbrowser plugin install <名字> --yes`. Several marketplaces, and what on-demand install does not cover: [references/cli.md](references/cli.md).
 
 Task tabs stay in the background, and that changes what works:
 

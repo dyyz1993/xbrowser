@@ -27,16 +27,22 @@ export interface PluginSettings {
   /** The marketplaces, in lookup order: trimmed, without a trailing slash, each once */
   marketplaces: string[];
   /** Whether a plugin that is not installed is fetched from a marketplace when its command is
-   *  called (src/plugin/on-demand-install.ts). Off by default: off, nothing is asked. */
+   *  called (src/plugin/on-demand-install.ts). On by default: off, nothing is asked. */
   autoInstall: boolean;
   /** Whether plugins installed from a marketplace update by themselves. Read and written here;
    *  the updating is `src/plugin/updater.ts`: once a day at most, quietly, before the first plugin scan. */
   autoUpdate: boolean;
 }
 
+/** The environment variable that forces `plugins.autoInstall` for one process, over the config file */
+export const AUTO_INSTALL_SWITCH = 'XBROWSER_PLUGIN_AUTO_INSTALL';
+
 /** The environment as these functions read it */
 export interface PluginSettingsEnv {
   XBROWSER_MARKETPLACE_URL?: string;
+  /** forces `plugins.autoInstall` for this process: `off` off, `on` on, in the words the config file takes;
+   *  anything else leaves the setting to the config file and the default */
+  XBROWSER_PLUGIN_AUTO_INSTALL?: string;
 }
 
 /**
@@ -179,11 +185,24 @@ export function marketplaceUrlsOf(saved: Record<string, unknown>, env: PluginSet
 }
 
 /**
+ * What the environment says about `plugins.autoInstall`: `XBROWSER_PLUGIN_AUTO_INSTALL`, read as the
+ * config file spells a switch — `off` is false, `on` is true. Undefined for anything else, so the
+ * config file and the default decide.
+ */
+export function autoInstallEnvOverrideOf(env: PluginSettingsEnv): boolean | undefined {
+  return parseConfigBoolean(env[AUTO_INSTALL_SWITCH]);
+}
+
+/**
  * Whether nothing sets the plugin setting `key` — the config file, or for the marketplaces the
- * environment — so that the value in effect is the built-in default. `xbrowser config list` says so.
+ * environment, or for `plugins.autoInstall` `XBROWSER_PLUGIN_AUTO_INSTALL` — so that the value in
+ * effect is the built-in default. `xbrowser config list` says so.
  */
 export function isPluginSettingDefaultIn(saved: Record<string, unknown>, env: PluginSettingsEnv, key: string): boolean {
-  if (key === PLUGIN_SETTINGS_KEYS.autoInstall || key === PLUGIN_SETTINGS_KEYS.autoUpdate) {
+  if (key === PLUGIN_SETTINGS_KEYS.autoInstall) {
+    return autoInstallEnvOverrideOf(env) === undefined && parseConfigBoolean(readConfigKey(saved, key)) === undefined;
+  }
+  if (key === PLUGIN_SETTINGS_KEYS.autoUpdate) {
     return parseConfigBoolean(readConfigKey(saved, key)) === undefined;
   }
   if (key === PLUGIN_SETTINGS_KEYS.marketplaces) {
@@ -196,7 +215,8 @@ export function isPluginSettingDefaultIn(saved: Record<string, unknown>, env: Pl
 export function pluginSettingsOf(saved: Record<string, unknown>, env: PluginSettingsEnv): PluginSettings {
   return {
     marketplaces: marketplaceUrlsOf(saved, env),
-    autoInstall: parseConfigBoolean(readConfigKey(saved, PLUGIN_SETTINGS_KEYS.autoInstall)) ?? false,
+    // on by default: a plugin that is missing is fetched when its command is called
+    autoInstall: autoInstallEnvOverrideOf(env) ?? parseConfigBoolean(readConfigKey(saved, PLUGIN_SETTINGS_KEYS.autoInstall)) ?? true,
     autoUpdate: parseConfigBoolean(readConfigKey(saved, PLUGIN_SETTINGS_KEYS.autoUpdate)) ?? true,
   };
 }

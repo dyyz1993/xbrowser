@@ -91,8 +91,8 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
           }
         }
 
-        // Not a loaded plugin and not a built-in command: with plugins.autoInstall on, a plugin the
-        // marketplaces list is installed here and looked up again. Off (the default) nothing is asked.
+        // Not a loaded plugin and not a built-in command: with plugins.autoInstall on — the default —
+        // a plugin the marketplaces list is installed here and looked up again. Off, nothing is asked.
         if (!site && getCommand(command) === undefined && looksLikePluginName(command)) {
           const onDemand = await installOnDemand(command);
           if (onDemand.installed) {

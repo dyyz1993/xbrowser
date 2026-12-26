@@ -22,7 +22,7 @@ import {
 import { MarketplaceSourceKind, type MarketplaceListing } from '../../src/plugin/install-sources/marketplace.js';
 import { PluginInstaller, type InstalledPlugin } from '../../src/plugin/installer.js';
 import { XBrowserPluginLoader } from '../../src/plugin/loader.js';
-import type { PluginSettings } from '../../src/config.js';
+import type { PluginSettings, PluginSettingsEnv } from '../../src/config.js';
 import { buildId as cliBuildId, version as cliVersion } from '../../src/version.js';
 
 // 真模块默认拿的是进程级的单例 loader；这里换成用例自己的，不扫任何真实目录
@@ -69,6 +69,7 @@ interface DepsKit {
   deps: Required<OnDemandInstallDeps>;
   /** the same without the daemon: the module's own way of telling a daemon is what is under test */
   core: Omit<Required<OnDemandInstallDeps>, 'notifyDaemon'>;
+  env: Mock<() => PluginSettingsEnv>;
   settings: Mock<() => PluginSettings>;
   lookup: Mock<(slug: string, options: { signal: AbortSignal }) => Promise<MarketplaceListing>>;
   install: Mock<(slug: string) => Promise<PluginLike>>;
@@ -86,6 +87,7 @@ let fetchGuard: Mock<(input: unknown) => Promise<Response>>;
 function createDeps(answer: MarketplaceListing | Error = LISTING): DepsKit {
   const loadPlugin = vi.fn<LoadPlugin>();
   const settings = vi.fn(() => ON);
+  const env = vi.fn((): PluginSettingsEnv => process.env);
   const lookup = vi.fn(async (_slug: string, _options: { signal: AbortSignal }) => {
     if (answer instanceof Error) throw answer;
     return answer;
@@ -93,10 +95,11 @@ function createDeps(answer: MarketplaceListing | Error = LISTING): DepsKit {
   const install = vi.fn(async (slug: string) => ({ name: slug, path: lateDir, metadata: metadata(slug, '1.2.3') }));
   const notifyDaemon = vi.fn(async () => {});
   const loader = { loadPlugin };
-  const core = { settings, lookup, install, loader: vi.fn(async () => loader), lookupTimeoutMs: LOOKUP_TIMEOUT_MS };
+  const core = { env, settings, lookup, install, loader: vi.fn(async () => loader), lookupTimeoutMs: LOOKUP_TIMEOUT_MS };
   return {
     deps: { ...core, notifyDaemon },
     core,
+    env,
     settings,
     lookup,
     install,
@@ -161,7 +164,14 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+let previousAutoInstall: string | undefined;
+
 beforeAll(() => {
+  // tests/setup.ts turns plugins.autoInstall off for every test through XBROWSER_PLUGIN_AUTO_INSTALL;
+  // this file is about the switch being on, so it turns it back on for itself — explicitly, never
+  // through the default
+  previousAutoInstall = process.env.XBROWSER_PLUGIN_AUTO_INSTALL;
+  process.env.XBROWSER_PLUGIN_AUTO_INSTALL = 'on';
   tempRoot = mkdtempSync(join(tmpdir(), 'xb-ondemand-'));
   lateDir = join(tempRoot, 'late');
   mkdirSync(lateDir);
@@ -169,6 +179,8 @@ beforeAll(() => {
 });
 
 afterAll(() => {
+  if (previousAutoInstall === undefined) delete process.env.XBROWSER_PLUGIN_AUTO_INSTALL;
+  else process.env.XBROWSER_PLUGIN_AUTO_INSTALL = previousAutoInstall;
   rmSync(tempRoot, { recursive: true, force: true });
 });
 
@@ -180,6 +192,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -208,8 +221,9 @@ describe('looksLikePluginName', () => {
 });
 
 describe('installOnDemand', () => {
-  it('gives the marketplaces five seconds to answer', () => {
-    expect(LOOKUP_TIMEOUT_MS).toBe(5_000);
+  // Three seconds: the switch is on by default, so offline a mistyped command must not wait long
+  it('gives the marketplaces three seconds to answer', () => {
+    expect(LOOKUP_TIMEOUT_MS).toBe(3_000);
   });
 
   it('with the switch off installs nothing and asks nothing', async () => {
@@ -229,6 +243,75 @@ describe('installOnDemand', () => {
 
     expect(outcome).toEqual({ installed: false });
     expect(fetchGuard).not.toHaveBeenCalled();
+  });
+
+  describe('XBROWSER_PLUGIN_AUTO_INSTALL', () => {
+    const off = (): PluginSettingsEnv => ({ XBROWSER_PLUGIN_AUTO_INSTALL: 'off' });
+
+    it('off: nothing is read and nothing is asked, whatever the settings would say', async () => {
+      const kit = createDeps();
+      kit.env.mockReturnValue(off());
+
+      const outcome = await installOnDemand('late', kit.deps);
+
+      expect(outcome).toEqual({ installed: false });
+      // the environment is answered before the settings — and so before the config file — are read
+      expect(kit.settings).not.toHaveBeenCalled();
+      expect(kit.lookup).not.toHaveBeenCalled();
+      expect(kit.install).not.toHaveBeenCalled();
+      expect(kit.loadPlugin).not.toHaveBeenCalled();
+      expect(kit.notifyDaemon).not.toHaveBeenCalled();
+      expect(fetchGuard).not.toHaveBeenCalled();
+    });
+
+    it('reads the environment only for a name that may be a plugin', async () => {
+      const kit = createDeps();
+      kit.env.mockReturnValue(off());
+
+      await installOnDemand('a/b', kit.deps);
+
+      expect(kit.env).not.toHaveBeenCalled();
+    });
+
+    it.each(['on', 'maybe', ''])('%s: leaves it to the settings, which say on', async (word) => {
+      const kit = createDeps();
+      kit.env.mockReturnValue({ XBROWSER_PLUGIN_AUTO_INSTALL: word });
+
+      const outcome = await installOnDemand('late', kit.deps);
+
+      expect(kit.settings).toHaveBeenCalledTimes(1);
+      expect(kit.lookup).toHaveBeenCalledTimes(1);
+      expect(outcome).toEqual({ installed: true, name: 'late', version: '1.2.3' });
+    });
+
+    it('on: the settings still have the last word when they say off', async () => {
+      const kit = createDeps();
+      kit.env.mockReturnValue({ XBROWSER_PLUGIN_AUTO_INSTALL: 'on' });
+
+      const outcome = await installOnDemand('late', { ...kit.deps, settings: () => OFF });
+
+      expect(outcome).toEqual({ installed: false });
+      expect(kit.lookup).not.toHaveBeenCalled();
+    });
+
+    it('reads the process environment when no other is given, and asks nothing with it off', async () => {
+      vi.stubEnv('XBROWSER_PLUGIN_AUTO_INSTALL', 'off');
+      const kit = createDeps();
+      const outcome = await installOnDemand('late', { settings: kit.settings, lookup: kit.lookup, install: kit.install });
+
+      expect(outcome).toEqual({ installed: false });
+      expect(kit.settings).not.toHaveBeenCalled();
+      expect(kit.lookup).not.toHaveBeenCalled();
+    });
+
+    it('reads the process environment when no other is given, and installs with it on', async () => {
+      vi.stubEnv('XBROWSER_PLUGIN_AUTO_INSTALL', 'on');
+      const kit = createDeps();
+      const outcome = await installOnDemand('late', { settings: kit.settings, lookup: kit.lookup, install: kit.install, loader: kit.deps.loader });
+
+      expect(outcome).toEqual({ installed: true, name: 'late', version: '1.2.3' });
+      expect(kit.lookup).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('with the switch on, asks the marketplaces once before anything else', async () => {
