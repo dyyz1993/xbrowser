@@ -327,15 +327,17 @@ async function executePluginChainStep(context: PluginChainContext): Promise<Chai
     // null → daemon 不可达：落到下方 in-process 路径（与 plugin-routing 独立调用一致）
   }
 
-  const session = await context.session();
+  // `cli` / `project` scope never touches a browser: same as the standalone path (plugin-routing),
+  // no session is created for them — a chain step like `twitter download` must not launch one
+  const session = needsBrowser ? await context.session() : undefined;
   const pluginCtx = {
     args: pluginArgs,
     options: pluginParams,
     cwd: process.cwd(),
-    page: session.page,
-    browser: session.context.browser()!,
-    browserContext: session.context,
-    sessionId: session.id,
+    page: session?.page ?? null,
+    browser: session?.context.browser() ?? null,
+    browserContext: session?.context ?? null,
+    sessionId: session?.id ?? '',
     storage: getPluginStorage(cmdName),
     output: { mode: 'text' as const, showTips: false, color: false, emoji: false },
     error: (message: string) => { throw new Error(message); },
@@ -352,13 +354,13 @@ async function executePluginChainStep(context: PluginChainContext): Promise<Chai
       command: cmdEntry,
       commandName: subCommand,
       ctx: pluginCtx,
-      page: session.page,
+      page: session?.page ?? null,
       sessionName,
     });
     if (!loginGuard.ok) {
       const duration = Date.now() - start;
       const data = loginGuard.data ?? null;
-      recordArchive(session.id, sessionName, {
+      recordArchive(session?.id, sessionName, {
         step: results.length,
         command: `${cmdName} ${subCommand}`,
         params: pluginParams,
@@ -381,13 +383,14 @@ async function executePluginChainStep(context: PluginChainContext): Promise<Chai
     }
 
     const hooks = await loadHooks();
-    if (hooks.length > 0) {
+    // hooks observe a page; a step that has none (cli / project scope) has nothing to show them
+    if (hooks.length > 0 && session?.page) {
       await Promise.all(hooks.map((hook) => hook.onBeforeCommand?.({ page: session.page!, command: `${cmdName} ${subCommand}`, params: pluginParams })));
     }
     const raw = await cmdEntry.handler(pluginParams, pluginCtx as unknown as CommandContext) as CommandResult;
     const duration = Date.now() - start;
     let hookOutputs: HookOutput[] | undefined;
-    if (hooks.length > 0) {
+    if (hooks.length > 0 && session?.page) {
       const outputs: HookOutput[] = [];
       for (const hook of hooks) {
         const output = await hook.onAfterCommand?.({ page: session.page!, command: `${cmdName} ${subCommand}`, params: pluginParams, result: raw, duration });
@@ -398,7 +401,7 @@ async function executePluginChainStep(context: PluginChainContext): Promise<Chai
     const success = raw?.success !== false;
     const data = raw?.data ?? (success ? raw : null);
     const message = success ? undefined : (raw.message ?? 'Plugin command failed');
-    recordArchive(session.id, sessionName, {
+    recordArchive(session?.id, sessionName, {
       step: results.length,
       command: `${cmdName} ${subCommand}`,
       params: pluginParams,
@@ -422,7 +425,7 @@ async function executePluginChainStep(context: PluginChainContext): Promise<Chai
   } catch (error) {
     const duration = Date.now() - start;
     const message = errMsg(error);
-    recordArchive(session.id, sessionName, {
+    recordArchive(session?.id, sessionName, {
       step: results.length,
       command: `${cmdName} ${subCommand}`,
       params: pluginParams,

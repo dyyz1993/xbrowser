@@ -293,8 +293,70 @@ describe('executeChain launch options and session creation', () => {
 
       await executeChain('doubao run', { sessionName: 'work' }, executeCommand);
 
-      expect(mockFindOrCreateBridgeSession).toHaveBeenCalledWith('work', { preferBridge: false });
-      expect(createSession).toHaveBeenCalledTimes(1);
-    });
+    expect(mockFindOrCreateBridgeSession).toHaveBeenCalledWith('work', { preferBridge: false });
+    expect(createSession).toHaveBeenCalledTimes(1);
   });
+});
+
+// ── 不需要浏览器的插件步（scope: 'cli' / 'project'）─────────────────────
+// 2026-12-26 代码实锤：留在本进程执行的插件步一律先 context.session()，不看 scope。
+// 单独敲 `xbrowser twitter download …` 不建会话（走 plugin-routing），写成
+// `xbrowser "twitter download … && title"` 却会白起一个浏览器。
+describe('executeChain plugin steps that need no browser', () => {
+  const executeCommand = vi.fn();
+  const SESSION = { id: 'p1', page: { url: () => 'https://x.com' }, context: { browser: () => ({}), pages: () => [] } };
+
+  /** a twitter plugin with one command of the given scope whose handler records the context it ran with */
+  function mockSite(scope: string) {
+    const handler = vi.fn().mockResolvedValue({ success: true, data: { file: 'out.mp4' } });
+    const site = {
+      name: 'twitter',
+      config: { name: 'twitter', url: 'https://x.com', description: 'mock site' },
+      url: 'https://x.com',
+      getAllCommands: () => [{ name: 'download' }],
+      getCommand: (name: string) => (name === 'download'
+        ? { name: 'download', description: 'mock command', scope, parameters: z.object({ url: z.string() }), handler }
+        : undefined),
+    };
+    mockGetPluginLoader.mockResolvedValue({
+      resolveSiteName: (name: string) => (name === 'twitter' ? 'twitter' : undefined),
+      getCore: () => ({ loader: { getSite: () => site } }),
+    });
+    return handler;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    executeCommand.mockResolvedValue({ success: true, data: null });
+    mockForwardPluginExec.mockResolvedValue(null); // the "daemon unreachable" contract: the step runs in this process
+    mockFindOrCreateBridgeSession.mockResolvedValue(null);
+    resetPluginLoader();
+  });
+
+  it.each(['cli', 'project'])('runs a %s-scope plugin step without creating a session', async (scope) => {
+    const handler = mockSite(scope);
+    const { createSession } = await import('../src/browser.js');
+    // a session could be created (the mock answers); the point is that none must be
+    vi.mocked(createSession).mockResolvedValue(SESSION as never);
+
+    const result = await executeChain('twitter download --url 123', { sessionName: 'work' }, executeCommand);
+
+    expect(createSession).not.toHaveBeenCalled();
+    // (the chain itself still looks for a session saved under this name before the first step — every chain does)
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(handler).mock.calls[0][1].page).toBe(null);
+    expect(result.steps[0]).toMatchObject({ command: 'twitter download', success: true });
+  });
+
+  it('still creates a session for a page-scope plugin step', async () => {
+    const handler = mockSite('page');
+    const { createSession } = await import('../src/browser.js');
+    vi.mocked(createSession).mockResolvedValue(SESSION as never);
+
+    await executeChain('twitter download --url 123', { sessionName: 'work' }, executeCommand);
+
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+});
 });
