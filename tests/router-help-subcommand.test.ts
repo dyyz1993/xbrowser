@@ -101,3 +101,20 @@ describe('help 子命令（#564）', () => {
     expect(mockShowMainHelp).toHaveBeenCalled();
   });
 });
+
+// 2026-12-26：`xbrowser plugin --help` 打印的是 help-routing 里那张简表，`update` 和 `marketplace`
+// 两个子命令没写进去——发出去的 v1.51.0 里，帮助中找不到它们（文档和 README 里都有）。
+describe('`xbrowser plugin --help`', () => {
+  it('lists update and marketplace among the plugin sub-commands', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await routeCommand(['plugin', '--help']);
+
+      const text = logSpy.mock.calls.map((call) => call.join(' ')).join('\n');
+      expect(text).toContain('update');
+      expect(text).toContain('marketplace');
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+});

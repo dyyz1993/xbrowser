@@ -139,7 +139,7 @@ function hideInternalParams(builtinCmd: HelpCommand): HelpCommand {
 
 const SUBCOMMAND_HELP: Record<string, string> = {
   session: 'session open|close|kill|list [--session <name>] [--cdp <endpoint>]',
-  plugin: 'plugin install|uninstall|list|reload|schema|search|info <name>',
+  plugin: 'plugin install <source> | uninstall <name> | update [<name>|--all] | list | search <query> | info <name> | marketplace list|add|remove [<url>] | reload|schema|inspect|validate <name>',
   record: 'record start|stop|status [--url <url>] [--name <flow>]',
   daemon: 'daemon status [--port <port>]',
   replay: 'replay <file> [--slow-mo <ms>] [--stop-on-error]',
