@@ -356,7 +356,7 @@ export async function executeCommand(
           session = undefined;
           // A cloud session is replaced right here, so this command still runs
           // (the machine closes cloud browsers that sat idle; see retireCloudSessionIfGone).
-          if (existing.cloud && command.scope !== 'project' && command.scope !== 'cli') {
+          if (existing.cloud && command.scope !== 'project') {
             session = await createSession(sessionName, params.url as string | undefined, { cloud: true });
             sessionCreatedHere = true;
           }
@@ -370,11 +370,9 @@ export async function executeCommand(
         await session.page.goto(targetPageOverride.url, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
       }
     }
-  } else if (command.scope !== 'project' && command.scope !== 'cli') {
+  } else if (command.scope !== 'project') {
     // Auto-create session for all browser/page/element scope commands
     // No need for explicit session creation — sessions are auto-created via --session
-    // scope: 'cli' 的命令在本进程里跑、不碰浏览器（和上面不转发 daemon 的判断保持一致），别给它建会话、
-    // 更别把它的 --url 当页面地址去导航
     // `tab new <url>` 自己会导航它开的那张页：这个地址别再去导航会话的初始页（同一个地址会加载两遍，
     // 共用这次创建的命令都要多等它一遍；初始页也不是空白页了）
     const opensItsOwnTab = commandName === 'tab' && (params as { subcommand?: unknown }).subcommand === 'new';

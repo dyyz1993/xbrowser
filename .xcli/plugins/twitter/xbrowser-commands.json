@@ -54,22 +54,6 @@
     "examples": [{ "cmd": "xbrowser twitter search-image --query \"cat\"", "description": "搜索猫图片" }]
   },
   {
-    "name": "download",
-    "description": "下载 X/Twitter 推文里的视频（本机 yt-dlp 执行，不开浏览器、不需要登录态）",
-    "loginRequired": "none",
-    "parameters": [
-      { "name": "--url", "type": "string", "required": true, "description": "推文链接或推文 ID" },
-      { "name": "--output", "type": "string", "required": false, "description": "保存位置：文件路径或目录。默认 output/twitter/<推文ID>.mp4" },
-      { "name": "--proxy", "type": "string", "required": false, "description": "代理地址，例如 http://127.0.0.1:7890" },
-      { "name": "--ytdlp", "type": "string", "required": false, "description": "yt-dlp 可执行文件路径" },
-      { "name": "--timeout", "type": "number", "required": false, "description": "整体超时（毫秒），默认 300000" }
-    ],
-    "examples": [
-      { "cmd": "xbrowser twitter download --url https://x.com/user/status/123", "description": "下载推文视频到 output/twitter/" },
-      { "cmd": "xbrowser twitter download --url 123 --proxy http://127.0.0.1:7890", "description": "经代理下载" }
-    ]
-  },
-  {
     "name": "post",
     "description": "在 X/Twitter 发布推文，支持最多四张图片",
     "loginRequired": "required",
