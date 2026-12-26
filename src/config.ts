@@ -84,7 +84,7 @@ export interface PluginSettings {
   /** The marketplaces, in lookup order: trimmed, without a trailing slash, each once */
   marketplaces: string[];
   /** Whether a plugin that is not installed is fetched from a marketplace when its command is
-   *  called. Read and written here; the installing on demand is not built yet. */
+   *  called (src/plugin/on-demand-install.ts). Off by default: off, nothing is asked. */
   autoInstall: boolean;
   /** Whether plugins installed from a marketplace update by themselves. Read and written here;
    *  the updating itself is not built yet. */

@@ -111,6 +111,26 @@ describe('Executor', () => {
     expect(result.message).toContain('Unknown command');
   });
 
+  // 按需安装被访问闸门拦下时，--json / --yaml 下提示不走 stderr，而是并进这条「未知命令」的报错里
+  it('says how to get a plugin that was not installed on demand, and says it once', async () => {
+    const { resetForTesting } = await import('../src/browser.js');
+    resetForTesting();
+    const { rememberInstallHint, takeInstallHint } = await import('../src/plugin/on-demand-install.js');
+    const { executeCommand } = await import('../src/executor.js');
+    const hint = '插件 "someplugin" 需要你确认才能装：xbrowser plugin install someplugin --yes';
+    rememberInstallHint('someplugin', hint);
+
+    const first = await executeCommand('someplugin', {});
+    expect(first.success).toBe(false);
+    expect(first.message).toContain('Unknown command: someplugin');
+    expect(first.message).toContain(hint);
+
+    const second = await executeCommand('someplugin', {});
+    expect(second.message).toContain('Unknown command: someplugin');
+    expect(second.message).not.toContain('xbrowser plugin install someplugin');
+    expect(takeInstallHint('someplugin')).toBeUndefined();
+  });
+
   it('records command failures in the mistake ledger', async () => {
     const { resetForTesting } = await import('../src/browser.js');
     resetForTesting();

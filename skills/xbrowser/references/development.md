@@ -2,7 +2,7 @@
 
 > **Stack**: TypeScript, CDP driver (Playwright alternative), xcli-core plugin framework, zod, vitest, tsup
 
-Start here when changing xbrowser (architecture, build, a plugin, lint). The complete manual is `AGENTS.md` in the repository root; marketplace publishing is its section 13.
+Start here when changing xbrowser (architecture, build, a plugin, lint). The complete manual is `AGENTS.md` in the repository root; where plugins come from and how they reach the marketplace is its sections 10.0.9.1 and 13.
 
 | File | Content | When to read |
 |------|---------|-------------|
@@ -30,7 +30,7 @@ CLI (bin/cli.ts)
 | Built-in commands | `src/commands/` (50 commands in 24 files) |
 | CLI subcommands | `src/cli/` |
 | CDP driver | `src/cdp-driver/` |
-| New plugin | `.xcli/plugins/<name>/index.ts` |
+| New plugin | `plugins/<name>/index.ts` in the `dyyz1993/xbrowser-plugins` repository — xbrowser's own plugins live there; `.xcli/plugins/` in this repository is the read-only rollback copy left after the move |
 | Plugin lint | `lint-scripts/` |
 | Recording/replay | `src/commands/record.ts`, `replay.ts` |
 | Viewer/preview | `src/cli/viewer-routes.ts`, `src/daemon/` |

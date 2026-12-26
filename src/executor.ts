@@ -52,6 +52,7 @@ import type {
   HookOutput,
 } from './executor/types.js';
 import { pref } from './utils/prefs.js';
+import { takeInstallHint } from './plugin/on-demand-install.js';
 
 export { getPluginStorage, setWSServer } from './executor/foundation.js';
 export type { ChainExecutionResult, ChainStepResult, ExecutionResult, HookOutput };
@@ -185,6 +186,10 @@ export async function executeCommand(
     if (knownPlugins.includes(commandName)) {
       hint = ` Plugin "${commandName}" may need to be installed. Try: xbrowser plugin install @xbrowser/${commandName}`;
     }
+    // A plugin that was not installed on demand leaves how to get it; the router hands it over
+    // under --json / --yaml, where nothing goes to stderr. Said once.
+    const installHint = takeInstallHint(commandName);
+    if (installHint) hint = `${hint} ${installHint}`;
     const message = `Unknown command: ${commandName}.${hint} Available: ${available.join(', ')}`;
     // #570: 模型第一次敲的命令名是工具面该兼容什么的直接证据——归档只收执行了的命令，
     // 敲错的这里不记就永远看不见。

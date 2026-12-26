@@ -151,6 +151,7 @@ bin/cli.ts
 ```
 1. <cwd>/.xcli/plugins/       — project-local (highest priority)
 2. ~/.xbrowser/plugins/        — global xbrowser plugins
+3. dist/plugin-packs/          — built-in packs shipped with the npm package (lowest priority)
 ```
 
 ### Loading Flow

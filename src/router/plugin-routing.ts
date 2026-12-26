@@ -38,6 +38,7 @@ import { wantsColor } from '../cli/color.js';
 import { capOutput, formatCapNotice, resolveOutputCap, type OutputMode } from '../cli/output-cap.js';
 import { tip as makeTipInfo } from '@dyyz1993/xcli-core';
 import { outputLoginRequired, showCommandHelp } from './help.js';
+import { installOnDemand, looksLikePluginName, rememberInstallHint } from '../plugin/on-demand-install.js';
 
 export interface PluginRouteRequest {
   command: string;
@@ -82,11 +83,32 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
         // 不一致时（目录 alibaba-1688 / site 名 1688）按 list 显示名敲命令
         // 不该 404。resolveSiteName 把目录名解析为真实 site 名。
         const resolvedSiteName = loader.resolveSiteName(command);
-        const site: SiteInstance | undefined = resolvedSiteName ? internalLoader.getSite(resolvedSiteName) : undefined;
+        let site: SiteInstance | undefined = resolvedSiteName ? internalLoader.getSite(resolvedSiteName) : undefined;
         if (site && resolvedSiteName !== command) {
           // 告知真实命令名，帮用户下次直敲（json 模式保持机器可读不注入提示）
           if (mode !== 'json' && mode !== 'yaml') {
             process.stderr.write(`ℹ️ "${command}" 的命令名是 "${resolvedSiteName}"（插件目录名与站点名不一致，已自动映射）\n`);
+          }
+        }
+
+        // Not a loaded plugin and not a built-in command: with plugins.autoInstall on, a plugin the
+        // marketplaces list is installed here and looked up again. Off (the default) nothing is asked.
+        if (!site && getCommand(command) === undefined && looksLikePluginName(command)) {
+          const onDemand = await installOnDemand(command);
+          if (onDemand.installed) {
+            const installedAs = loader.resolveSiteName(command);
+            site = installedAs ? internalLoader.getSite(installedAs) : undefined;
+            // 安装是悄悄发生的，要说一声（json / yaml 模式 stderr 保持干净）
+            if (site && mode !== 'json' && mode !== 'yaml') {
+              process.stderr.write(`  \u{1F4A1} 已按 plugins.autoInstall 装上插件 "${onDemand.name}" ${onDemand.version}\n`);
+            }
+          } else if (onDemand.hint) {
+            if (mode === 'json' || mode === 'yaml') {
+              // 这里不写 stderr：提示交给后面那条「未知命令」的报错
+              rememberInstallHint(command, onDemand.hint);
+            } else {
+              process.stderr.write(`  \u{26A0}\u{FE0F} ${onDemand.hint}\n`);
+            }
           }
         }
 

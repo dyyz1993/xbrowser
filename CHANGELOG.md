@@ -6,11 +6,14 @@
 
 ### Added
 
-- **`xbrowser twitter download --url <推文链接或 ID>`：下载推文里的视频**（#658）。在本机调用 yt-dlp，不开浏览器、不需要登录态。代理依次读 `--proxy`、`XBROWSER_TWITTER_PROXY`、`HTTPS_PROXY` / `https_proxy`；默认存到 `output/twitter/<推文ID>.mp4`；返回视频文件、字节数、分辨率、时长，以及推文的播放 / 点赞 / 转发 / 评论数。推文没有视频时直接失败，不会下载。只接受 x.com / twitter.com 的推文链接或纯数字 ID。换机器要先装 yt-dlp。
+- **`xbrowser twitter download --url <推文链接或 ID>`：下载推文里的视频**（#658）。在本机调用 yt-dlp，不开浏览器、不需要登录态。代理依次读 `--proxy`、`XBROWSER_TWITTER_PROXY`、`HTTPS_PROXY` / `https_proxy`；默认存到 `output/twitter/<推文ID>.mp4`；返回视频文件、字节数、分辨率、时长，以及推文的播放 / 点赞 / 转发 / 评论数。推文没有视频时直接失败，不会下载。只接受 x.com / twitter.com 的推文链接或纯数字 ID。换机器要先装 yt-dlp。这是 twitter **插件**的命令，经市场分发，不在 npm 包里（包里只有 `dist` 和 `skills`）。
+
+### Changed
+
+- **执行器建浏览器会话的判断，和「不转发给 daemon」的判断对齐：也放行 `scope: 'cli'`**（#658）。插件命令不走这段逻辑——它们由路由、链执行器和 daemon 的插件处理各自执行，不经过 `executeCommand` 的这个分支；内置命令没有一个声明 `cli`。所以对现有命令没有可见变化，此前也没有哪个命令受它影响。
 
 ### Fixed
 
-- **`scope: 'cli'` 的插件命令不再白起一个浏览器**（#658）。执行器建浏览器会话时只放行了 `project`，`cli` 命令（twitter 的 `post-api` / `download`，baidu、google、bing、marketplace、stats 里的同类命令）会被建会话，并把它的 `--url` 当页面地址去导航。
 - **twitter download：目标位置已有同名文件时不再把旧文件当成新下载的**（#658）。以前 yt-dlp 遇到已有文件会跳过下载并报成功；现在先下到带进程号的临时名、成功后改名，空文件判失败。
 
 ## [1.49.2] - 2026-12-19

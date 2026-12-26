@@ -26,7 +26,7 @@
 - [代码规范](#代码规范)
 - [测试规范](#测试规范)
 - [本地开发 → 全局可用](#本地开发--全局可用)
-- [Marketplace CLI](#marketplace-cli)
+- [发布插件（npm 渠道）](#发布插件npm-渠道)
 - [Changelog 规范](#changelog-规范)
 - [规范文件清单](#规范文件清单)
 - [CDP 模式踩坑速查](#cdp-模式踩坑速查)
@@ -1102,10 +1102,11 @@ await page.waitForFunction(() => {
 
 ### Q: 插件加载顺序是什么？
 
-1. `./.xcli/plugins/`
-2. `~/.xbrowser/plugins/`
+1. 当前目录的 `.xcli/plugins/`
+2. `~/.xbrowser/plugins/`（从市场、npm 或本地路径装进来的）
+3. 随 npm 包发的内置插件包（`dist/plugin-packs/`）
 
-同名插件：本地优先于全局，后加载覆盖先加载。
+同名插件：排在前面的优先，后面的不再加载。
 
 ---
 
@@ -1280,67 +1281,105 @@ echo "EXIT_CODE=$?"
 
 ## 本地开发 → 全局可用
 
-### 方式 1：自动加载（开发推荐）
+xbrowser 从三个地方加载插件，同名时排在前面的优先：当前目录的 `.xcli/plugins/` → `~/.xbrowser/plugins/` → 随 npm 包发的内置插件包（`dist/plugin-packs/`）。
 
-插件放在 `.xcli/plugins/` 下，xbrowser 启动时自动加载，**无需 npm link**：
+### 方式 1：项目内自动加载
+
+插件放在当前目录的 `.xcli/plugins/` 下，xbrowser 启动时自动加载，**无需 npm link**：
 
 ```
-.xcli/plugins/chatgpt/   ← 直接编辑即可生效
+.xcli/plugins/my-plugin/   ← 直接编辑即可生效
 ```
 
-### 方式 2：npm link（发布前验证）
+> xbrowser 自己的站点插件不在这里：它们的正身在 `dyyz1993/xbrowser-plugins` 的 `plugins/<名字>/`，xbrowser 主仓里的 `.xcli/plugins/` 只是搬家后留下的只读回滚副本——不要在那里改插件、不要升版本号。
+
+### 方式 2：全局软链（跟源码同步）
+
+加载器跟随软链目录。在 `~/.xbrowser/plugins/` 里放一个指向源码目录的软链，在任何目录下都能用，改了源码下一条命令就生效：
 
 ```bash
-# 在插件目录下
-cd .xcli/plugins/chatgpt
-npm link
-
-# 全局可用（其他项目也能用）
-xbrowser chatgpt list --json
+mkdir -p ~/.xbrowser/plugins
+ln -s "$PWD/my-plugin" ~/.xbrowser/plugins/my-plugin
 ```
 
-### 方式 3：marketplace 安装
+### 方式 3：install 本地路径
 
 ```bash
-xbrowser plugin install chatgpt
+xbrowser plugin install ./my-plugin            # 拷一份进 ~/.xbrowser/plugins/
+xbrowser plugin install ./my-plugin --force    # 同名的那份已经装过时覆盖
+```
+
+装的是拷贝，源码再改要重新装。`npm link` 不算数：加载器只看上面三个地方，全局 `node_modules` 里的包不在其中。
+
+### 方式 4：marketplace 安装
+
+```bash
+xbrowser plugin install my-plugin             # 裸名字：先问市场，市场没有再按 npm 包名装
 ```
 
 ---
 
 ## 发布插件（npm 渠道）
 
-> ⚠️ 旧的内置 marketplace 发布器（`xbrowser marketplace publish/login`）已移除（216f151），
-> 这些命令在当前 CLI 中不存在。发布插件的官方渠道是 npm；marketplace 上的插件安装
-> （`xbrowser plugin install <name>`）在 npm 未命中时会自动回退到 xbrowser.dev 市场。
+> 旧的内置 marketplace 发布器已移除（`216f151`）：`xbrowser plugin publish / login` 这几个子命令报 `the built-in marketplace publisher was removed`。
+> 现状（2026-12-26）：xbrowser 主仓发版流水线的 `publish-marketplace` 仍会把主仓 `.xcli/plugins/` 里版本号高于市场的插件上传——所以不要在主仓改插件、升版本号；从插件仓库发市场目前没有自动化，等 owner 定。个人发布插件的通道是 npm。
 
 ### 发布流程
 
-1. 确保插件在 `.xcli/plugins/` 下开发和测试通过
-2. 补全规范文件（README、CHANGELOG、MARKET_DESCRIPTION）
+1. 在插件目录开发和测试通过（xbrowser 自己的插件在 `dyyz1993/xbrowser-plugins` 的 `plugins/<名字>/`）
+2. 补全规范文件（README、CHANGELOG、MARKET_DESCRIPTION、LICENSE）
 3. 更新 `package.json` 版本号，包名建议使用 `@xbrowser-plugin-<name>` 或自己的 scope
 4. 在插件目录执行 `npm publish`（无 npm 账号先 `npm login`）
 
 ### 安装与搜索
 
 ```bash
-xbrowser plugin install <name>              # npm 优先，未命中回退 marketplace
-xbrowser plugin search <keyword>            # 搜索 npm 上的 @xbrowser 插件包
+xbrowser plugin install <name>              # 裸名字先问市场，没有再按 npm 包名装；--source npm 或 --from-marketplace 强制走一边
 xbrowser plugin uninstall <name>            # 卸载插件
-xbrowser plugin reload                      # 重新加载所有插件
+xbrowser plugin list                        # 已装的插件
+xbrowser plugin search <keyword>            # 搜已装的、市场上的和 npm 上的
+xbrowser plugin info <slug>                 # 每个来源各自的版本
+xbrowser plugin reload <name>               # 重新加载一个插件
+xbrowser plugin inspect <目录|名字>          # 装之前看它能访问什么
 ```
 
-### Registry 地址（高级）
+### 设置、更新与按需安装
 
-marketplace 安装源的地址按以下优先级解析（见 `src/config.ts` 的 `getRegistryUrl`）：
+插件相关的开关都在 `plugins.*`（`xbrowser config list` 能看到当前值，带 `(default)` 的是没人设过的）：
 
-1. `--registry` 参数（单次生效）
-2. 环境变量 `XBROWSER_REGISTRY`
-3. 默认值 `https://xbrowser.dev`
+| 设置 | 默认 | 含义 |
+|------|------|------|
+| `plugins.autoInstall` | 关 | 敲一个没装的插件的命令时，按需从市场装 |
+| `plugins.autoUpdate` | 开 | 从市场装的插件自己更新 |
+| `plugins.marketplaces` | 官方市场 `https://marketplace.xbrowser.dev` | 查插件的市场，按顺序，可以配多个 |
+
+- **开关**：`xbrowser config set plugins.autoInstall on`（也认 `off` / `true` / `false` / `1` / `0` / `yes` / `no`，不分大小写；别的值退出码 1）。`plugins.autoUpdate` 同理。
+- **市场**：`xbrowser plugin marketplace list | add <地址> | remove <地址>`——按查找顺序列出，官方的标 `(official)`、其余标 `(third-party)`；`add` 只收 http(s) 地址、追加一个还没配的；`remove` 按规范化后的地址匹配，拒绝删掉最后一个。多个市场**按顺序查**，第一个有这个插件的市场就是来源；一个市场挂了不影响问下一个。
+- **第三方市场的 `approved` 不算已审核**：只有官方市场（`xbrowser.dev` 及其子域）上 `approved` 的条目，才能免掉 `medium` 风险的安装确认；`high` 风险从哪个市场来都要确认。
+- **更新**：`xbrowser plugin update`——不带参数只检查，列出哪些插件有新版本，什么都不改；`xbrowser plugin update <名字>` 或 `--all` 才真的更新；新版本要的权限比现在装着的多（访问面变大）时不直接换，要加 `--yes`。
+
+**按需安装**（`plugins.autoInstall` 开着时）：
+
+- 敲 `xbrowser <名字> <命令>`，`<名字>` 既不是已装的插件、也不是内置命令、又长得像插件名（一个词：字母或数字开头，后面是字母、数字、`.`、`_`、`-`）时，先问市场有没有它，最多等 5 秒。有就装（照常过安装闸门）、加载进当前进程，再重新解析一次，后面的流程和已装的插件完全一样；正在跑的 daemon 会被通知重扫（没在跑的不会被拉起）。
+- 市场没列出、挂了、超时：什么都不说，照常报「未知命令」。
+- 访问闸门拦下（非终端下的 `high`，或未经审核的 `medium`）：不装；文本模式往 stderr 写一行 `插件 "<名字>" 需要你确认才能装：xbrowser plugin install <名字> --yes`。`--json` / `--yaml` 下不写 stderr，这句并进那条「未知命令」的报错里。安装因别的原因失败同样给一行原因，不藏在「未知命令」后面。在终端里闸门会先问一句 `Install "<名字>" anyway? [y/N]`（和 `xbrowser plugin install` 一样）：答 y 照常装上，答 n 给这一行。
+- 开关关着（默认）时这条路径一个网络请求都不发。
+- 只管 `xbrowser <名字> …` 这一种敲法：带引号的整条命令链和 stdin 里的命令不经过它。
+
+### 市场地址的优先级（高级）
+
+marketplace 地址按以下顺序解析（见 `src/config.ts` 的 `getMarketplaceUrls`）：
+
+1. 环境变量 `XBROWSER_MARKETPLACE_URL`（它就是本次进程的整个列表）
+2. `xbrowser plugin … --registry <地址>`（没设上面的环境变量时，等于给它赋值）
+3. 配置 `plugins.marketplaces`
+4. 旧配置键 `marketplaceUrl`
+5. 默认 `https://marketplace.xbrowser.dev`
 
 ```bash
 xbrowser plugin install <name> --registry https://your-registry.com
 # 或
-export XBROWSER_REGISTRY=https://your-registry.com
+export XBROWSER_MARKETPLACE_URL=https://your-registry.com
 ```
 
 ---
