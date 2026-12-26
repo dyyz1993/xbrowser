@@ -2,6 +2,28 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)；由 `npm run lint:changelog` 约束（版本条目齐全、格式、去重、降序）。
 
+## [1.51.0] - 2026-12-26
+
+### Added
+
+- **插件的来源与更新有了设置入口：`xbrowser config` 的 `plugins.*`**（#660，#661）。插件不跟 CLI 发，从市场来；三个设置：
+  - `plugins.autoInstall`（默认开）：敲一个还没安装的插件的命令时，先去市场找它，最多等 3 秒，找到就装上再执行。要确认的插件照旧不会自动装。关掉：`xbrowser config set plugins.autoInstall off`，或环境变量 `XBROWSER_PLUGIN_AUTO_INSTALL=off`。
+  - `plugins.autoUpdate`（默认开）：从市场装的插件每天最多查一次新版本，静默更新；新版本要的权限比现在装着的多时不自动换，留给 `xbrowser plugin update <名字> --yes`。关掉：`xbrowser config set plugins.autoUpdate off`，或环境变量 `XBROWSER_PLUGIN_AUTO_UPDATE=off`。
+  - `plugins.marketplaces`：市场地址，按顺序查，可以配多个；只有官方市场的 `approved` 算已审核。旧的 `marketplaceUrl` 和 `XBROWSER_MARKETPLACE_URL` 照旧可用。
+- **`xbrowser plugin update`**（#660）：不带参数只检查；带插件名或 `--all` 才更新。只管从市场装的插件，其它来源的会说明不在这里更新。
+- **`xbrowser plugin marketplace list | add <地址> | remove <地址>`**（#660）：改市场列表；`remove` 不许删掉最后一个。
+- 安装、搜索、详情、更新都会按顺序问每一个配置的市场；一个市场挂了当作「它没有这个插件」，接着问下一个。
+
+### Changed
+
+- **主仓 `.xcli/plugins/` 里的 twitter 回滚到没有 `download` 命令的版本**（#660）。那条命令的正身在插件仓库 `dyyz1993/xbrowser-plugins`（twitter 4.2.1，经市场分发）；主仓的 `.xcli/plugins/` 是搬家后留下的回滚副本，以后只读。
+
+### Fixed
+
+- **带引号的命令链不再为「不需要浏览器」的插件步骤起浏览器**（#660）。`xbrowser "twitter download … && title"` 以前会给下载那一步建一个用不上的浏览器会话；单独敲 `xbrowser twitter download …` 不受影响。
+- **`xbrowser config` 认得全部设置键**（#660）。薄 CLI 的快路径原来自带一份键名表，`plugins.*` 在那条路上会报 `Unknown config key`；现在两条路是同一份实现。
+- 1.50.0 的条目曾写着执行器那处改动修掉了「`scope: 'cli'` 的插件命令白起浏览器」。插件命令不经过那段代码，那一条对现有命令没有可见变化。真正会白起浏览器的是上面这条命令链的情形，本版修复。
+
 ## [1.50.0] - 2026-12-26
 
 ### Added
