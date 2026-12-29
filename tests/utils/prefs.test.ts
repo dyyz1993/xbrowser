@@ -46,6 +46,13 @@ describe('per-command environment switches (utils/prefs)', () => {
     expect(forwardedEnv(env)).toEqual({ XBROWSER_STEALTH: 'off', XBROWSER_NEW_TAB_WAIT: '0' });
   });
 
+  it('forwards acceleration per command and strips it from daemon defaults', () => {
+    const env = { XBROWSER_ACCELERATE: '1', HOME: '/tmp/test' };
+    expect(forwardedEnv(env)).toEqual({ XBROWSER_ACCELERATE: '1' });
+    expect(envWithoutForwardedPrefs(env)).toEqual({ HOME: env.HOME });
+    expect(runWithPrefs({ XBROWSER_ACCELERATE: '0' }, () => pref('XBROWSER_ACCELERATE'))).toBe('0');
+  });
+
   it('a daemon is started without the switches, everything else kept', () => {
     const env = { PATH: '/bin', HOME: '/home/x', XBROWSER_STEALTH: 'off', XBROWSER_FILL_TYPE: 'type' } as NodeJS.ProcessEnv;
     const daemonEnv = envWithoutForwardedPrefs(env);
@@ -55,7 +62,7 @@ describe('per-command environment switches (utils/prefs)', () => {
 
   it('the list holds command-time switches only — nothing the daemon reads at startup', () => {
     for (const name of FORWARDED_PREFS) {
-      expect(name).toMatch(/^XBROWSER_(STEALTH|FILL_|NEW_TAB_WAIT|CHAIN_PACE|HUMANIZE_CDP|SCREENSHOT_QUALITY|RECOVERY)/);
+      expect(name).toMatch(/^XBROWSER_(ACCELERATE$|STEALTH|FILL_|NEW_TAB_WAIT|CHAIN_PACE|HUMANIZE_CDP|SCREENSHOT_QUALITY|RECOVERY)/);
     }
   });
 });

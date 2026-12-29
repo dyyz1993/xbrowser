@@ -19,6 +19,7 @@ import { join } from 'node:path';
  */
 export const FORWARDED_PREFS = [
   'XBROWSER_STEALTH',
+  'XBROWSER_ACCELERATE',
   'XBROWSER_FILL_VERIFY_MS',
   'XBROWSER_FILL_TYPE',
   'XBROWSER_NEW_TAB_WAIT',

@@ -20,6 +20,7 @@ import type { XBPageImpl } from './page.js';
 import type { ParsedRoleSelector } from './selector-utils.js';
 import { waitForActionable, scrollIntoView } from './actionability.js';
 import { queryJS, queryAllJS, parseRoleSelector } from './selector-utils.js';
+import { tryFastClick, tryFastFill } from './fast-input.js';
 import { probeEditor } from './editor-profile.js';
 import { humanizedInput, pref } from '../utils/prefs.js';
 
@@ -59,6 +60,8 @@ export class XBLocatorImpl implements XBLocator {
   // ── Actions ─────────────────────────────────────────────────
 
   async click(opts: XBClickOptions = {}): Promise<void> {
+    if (pref('XBROWSER_ACCELERATE') === '1' && !humanized()
+      && await tryFastClick(this.page, this.selector, opts)) return;
     const { rect } = await waitForActionable(this.page, this.selector, opts);
 
     // Scroll into view if needed
@@ -111,6 +114,8 @@ export class XBLocatorImpl implements XBLocator {
   }
 
   async fill(value: string, opts: XBFillOptions = {}): Promise<void> {
+    if (pref('XBROWSER_ACCELERATE') === '1' && !humanized() && pref('XBROWSER_FILL_TYPE') !== 'type'
+      && await tryFastFill(this.page, this.selector, value, opts)) return;
     await waitForActionable(this.page, this.selector, opts);
     await scrollIntoView(this.page, this.selector);
 
