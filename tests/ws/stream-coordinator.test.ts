@@ -80,6 +80,22 @@ function createMockPage(url = 'https://a.example'): Page {
 }
 
 describe('StreamCoordinator per-session last-frame cache', () => {
+  it('preserves local panel detail while still processing every crop and other viewer', async () => {
+    const { sink, broadcastBinaryToSession } = createSink();
+    const stream = new StreamCoordinator({ ...sink, localPanelStream: name => name === 'local' });
+    const frame = (session: string) => stream.processAndBroadcast(b64('full'), { width: 1280, height: 800 },
+      session, session, 'id', Date.now(), '');
+    await frame('local');
+    expect(h.processCalls).toHaveLength(0);
+    expect(decodeCalls(broadcastBinaryToSession)[0].image.toString()).toBe('full');
+    await frame('other');
+    expect(h.processCalls).toHaveLength(1);
+    const box = { x: 20, y: 20, width: 40, height: 25 };
+    stream.setCrop('local', { selector: 'button', box });
+    await frame('local');
+    expect(h.processCalls[1]?.crop).toEqual(box);
+  });
+
   let coordinator: StreamCoordinator;
   let broadcast: ReturnType<typeof createSink>['broadcastBinaryToSession'];
 

@@ -1,4 +1,4 @@
-import { allBuiltins, handlePluginHelp } from '../builtins/index.js';
+import { createBuiltin, handlePluginHelp } from '../builtins/index.js';
 import { errMsg } from '../utils/error.js';
 import { PluginInstaller } from '../plugin/installer.js';
 import { describePlugin, discoverPlugins, formatInfoText, formatSearchText } from '../plugin/discovery.js';
@@ -261,12 +261,15 @@ function reportRefusedInstall(err: unknown, mode: string): void {
  * `xbrowser plugin validate <directory>` — check a plugin before it is installed
  * or published. Exits 1 when the plugin cannot work; warnings alone do not fail.
  */
-function handlePluginValidate(args: string[], mode: string): void {
+function handlePluginValidate(args: string[], mode: string, publish: boolean): void {
   const dir = args[0];
-  if (!dir) outputError('Usage: xbrowser plugin validate <directory> [--json]');
+  if (!dir) return outputEnvelope(
+    { success: false, data: null, message: 'Usage: xbrowser plugin validate <directory> [--publish] [--json]' },
+    { command: 'plugin validate' }, mode,
+  );
 
-  const result = validatePluginDir(dir);
-  if (mode === 'json') {
+  const result = validatePluginDir(dir, { publish });
+  if (mode === 'json' || mode === 'yaml') {
     // the envelope's `error` is read from `message`; the details stay in `data`
     const failure = result.errors.length
       ? `${result.errors.length} problem(s): ${result.errors.join('; ')}`
@@ -366,6 +369,8 @@ function updateStateText(check: PluginUpdateCheck): string {
       return '可更新';
     case 'current':
       return check.note ? `已是最新（${check.note}）` : '已是最新';
+    case 'unknown':
+      return '版本无法比较，未更新';
     case 'unavailable':
       return `市场上查不到（${check.note ?? 'no answer'}）`;
     case 'not-from-marketplace':
@@ -391,7 +396,7 @@ function updateOutcomeText(outcome: UpdateOutcome, result: PluginUpdateResult): 
 
 /** One line per plugin: its name, the versions, and where it stands. */
 function updateLine(result: PluginUpdateResult): string {
-  const versions = result.latestVersion && result.latestVersion !== result.installedVersion
+  const versions = result.state === 'outdated' && result.latestVersion && result.latestVersion !== result.installedVersion
     ? `${result.installedVersion || '?'} → ${result.latestVersion}`
     : result.installedVersion || '?';
   const said = result.outcome === undefined ? updateStateText(result) : updateOutcomeText(result.outcome, result);
@@ -600,11 +605,16 @@ export async function handlePlugin(
       handlePluginInspect(subArgs, mode, installer);
       break;
     case 'validate':
-      handlePluginValidate(subArgs, mode);
+      handlePluginValidate(subArgs, mode, options.publish === true || options.publish === 'true');
       break;
     case 'marketplace':
       handleMarketplace(subArgs, mode);
       break;
+    case 'check': {
+      const { handlePluginCheck } = await import('./plugin-check.js');
+      await handlePluginCheck(subArgs, options, mode, installer);
+      return;
+    }
     case 'update':
       await handlePluginUpdate(subArgs, options, mode, installer);
       break;
@@ -613,28 +623,33 @@ export async function handlePlugin(
     case 'login':
     case 'whoami':
     case 'logout':
-      // Marketplace publisher was removed in 216f151 but these redirects were
-      // left behind, pointing at an `xbrowser marketplace` command that does not
-      // exist. Report honestly instead of sending the user into a dead end.
-      outputError(
-        `"plugin ${sub}" is no longer available: the built-in marketplace publisher was removed.\n` +
-        `To publish a plugin, use npm directly: \`npm publish\` from the plugin directory.\n` +
-        `See docs/plugin-guide.md for the publishing workflow.`
-      );
+      outputEnvelope({
+        success: false, data: null,
+        message: '"plugin ' + sub + '" is no longer available. Sign in at https://xbrowser.dev/zh/publish to submit a plugin. ' +
+          'See https://docs.xbrowser.dev/plugins/publish-guide for package and API instructions.',
+      }, { command: 'plugin ' + sub }, mode);
+      break;
+    case undefined:
+    case 'help':
+      process.stdout.write(handlePluginHelp() + '\n');
       break;
     default:
-      process.stdout.write(handlePluginHelp() + '\n');
+      outputEnvelope({
+        success: false, data: null, message: 'Unknown plugin subcommand "' + sub + '". Run xbrowser plugin --help.',
+      }, { command: 'plugin ' + sub }, mode);
   }
 }
 
-export function handleCreate(
+export async function handleCreate(
   args: string[],
-  options: Record<string, unknown>
-): void {
-  const name = args[0];
-  if (!name) outputError('Usage: xbrowser create <name> --template <type>');
-  const builtin = allBuiltins.find((b) => b.name === 'create');
-  if (builtin) builtin.execute(args, options, { cwd: process.cwd() });
+  options: Record<string, unknown>,
+  mode = 'text',
+): Promise<void> {
+  try {
+    await createBuiltin.execute(args, { ...options, json: mode === 'json', yaml: mode === 'yaml' }, { cwd: process.cwd() });
+  } catch (error) {
+    outputEnvelope({ success: false, data: null, message: errMsg(error) }, { command: 'create' }, mode);
+  }
 }
 
 export function handleDaemon(
@@ -669,7 +684,13 @@ export function handleDaemon(
       outputEnvelope({ success: true, data: statusData }, { command: 'daemon status' }, mode);
       break;
     }
-    default:
+    case undefined:
+    case 'help':
       process.stdout.write('Daemon starts automatically. No manual action needed.\n');
+      break;
+    default:
+      outputEnvelope({
+        success: false, data: null, message: 'Unknown daemon subcommand "' + sub + '". Use start, status or stop.',
+      }, { command: 'daemon ' + sub }, mode);
   }
 }

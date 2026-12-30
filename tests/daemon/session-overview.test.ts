@@ -1,3 +1,9 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { localAccount } from '../../src/browser/local-accounts.js';
+import { beginHandoffGate, endHandoffGate, getActiveHandoffGate } from '../../src/human-handoff-gate.js';
+import { SessionControl } from '../../src/daemon/session-control.js';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { SessionActivityTracker, extractNeedsHumanReason } from '../../src/daemon/session-activity.js';
@@ -173,6 +179,189 @@ describe('createOverviewRequestHandler (HTTP)', () => {
     const addr = server.address() as { port: number };
     return `http://127.0.0.1:${addr.port}`;
   }
+
+  const panelHeaders = { 'Content-Type': 'application/json', 'X-Xbrowser-Panel': '1' };
+
+  function localDeps(live: Map<string, ManagedSession>): OverviewDeps {
+    const find = (name: string) => live.get(name);
+    return {
+      getSessions: () => [...live.values()],
+      findSession: find,
+      control: new SessionControl(find),
+      activity: new SessionActivityTracker(),
+      isHumanWaitActive: () => false,
+      isManagedBusy: () => false,
+      closeSession: vi.fn(async name => { live.delete(name); }),
+      setVisibility: vi.fn(),
+      openAccount: vi.fn(async (name: string) => {
+        const s = fakeSession({ name });
+        s.account = localAccount(name);
+        live.set(name, s);
+        return s;
+      }),
+    };
+  }
+
+  function post(url: string, data: unknown, headers: Record<string, string> = panelHeaders) {
+    return fetch(url, { method: 'POST', headers, body: JSON.stringify(data) });
+  }
+
+  it('rejects foreign origins and invalid accounts before creating a profile', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'panel-api-'));
+    vi.stubEnv('HOME', root);
+    vi.stubEnv('USERPROFILE', root);
+    try {
+      const deps = localDeps(new Map());
+      const base = await start(deps);
+      const path = base + '/api/accounts';
+      const data = { key: 'one', label: 'Work' };
+      expect((await fetch(path, { headers: panelHeaders })).status).toBe(405);
+      expect((await post(path, data, {})).status).toBe(403);
+      expect((await post(path, data, { ...panelHeaders, 'Content-Type': 'text/plain' })).status).toBe(415);
+      expect((await post(path, data, { ...panelHeaders, Origin: 'http://localhost:9999' })).status).toBe(403);
+      expect((await post(path, data, { ...panelHeaders, Origin: 'null' })).status).toBe(403);
+      expect((await fetch(base + '/api/sessions', { headers: { Origin: 'https://app.invalid' } })).status).toBe(403);
+      for (const invalid of [
+        { key: '../dir' }, { key: 'UPPER' }, { key: 'x'.repeat(33) }, { label: '  ' },
+        { url: 'file:///etc' }, { url: 'https://someone:pass@example.invalid/' }, { url: 'data:,unsafe' },
+        { url: 'chrome://version' }, { url: 'javascript:alert()' }, { url: 0 },
+      ]) {
+        expect((await post(path, { ...data, ...invalid })).status).toBe(400);
+      }
+      expect((await post(path, [] as unknown[])).status).toBe(400);
+      expect((await post(path, { label: 'a'.repeat(8300) })).status).toBe(400);
+      expect(deps.openAccount).not.toHaveBeenCalled();
+      expect(existsSync(join(root, '.xbrowser', 'accounts'))).toBe(false);
+      expect((await post(path + '/acct-no-such-account/open', {})).status).toBe(404);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('binds an isolated profile to one alias, checks identities, never serializes a claim and reopens after close', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'panel-api-'));
+    vi.stubEnv('HOME', root);
+    vi.stubEnv('USERPROFILE', root);
+    const name = 'acct-east';
+    try {
+      const live = new Map<string, ManagedSession>();
+      const deps = localDeps(live);
+      const base = await start(deps);
+      const path = base + '/api/accounts';
+      const session = base + '/api/sessions/' + name;
+      const data = { key: 'east', label: '  旗舰店  ', url: 'https://example.invalid/account?private=test' };
+      const res = await post(path, data, { ...panelHeaders, Origin: base });
+      expect(res.status).toBe(200);
+      const { id } = await res.json() as { id: string };
+      expect(live.get(name)?.account?.label).toBe('旗舰店');
+      expect((await post(path, data)).status).toBe(409);
+      expect((await post(path + '/' + name + '/open', {})).status).toBe(409);
+      expect((await post(session + '/close', {})).status).toBe(409);
+      expect((await post(session + '/close?id=old', {})).status).toBe(409);
+      expect((await post(session + '/close?id=' + id, {})).status).toBe(200);
+      expect(live.size).toBe(0);
+      expect((await post(path, data)).status).toBe(409);
+      expect((await post(path + '/' + name + '/open', {})).status).toBe(200);
+      expect(deps.openAccount).toHaveBeenCalledTimes(2);
+      const dir = join(root, '.xbrowser', 'accounts', name);
+      const file = join(dir, 'account.json');
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ name, label: '旗舰店', createdAt: expect.any(String) });
+      if (process.platform !== 'win32') {
+        expect(statSync(dir).mode & 0o077).toBe(0);
+        expect(statSync(file).mode & 0o077).toBe(0);
+      }
+      expect((await post(session + '/take', { id: 'expired' })).status).toBe(409);
+      const take = await post(session + '/take', { id });
+      expect(take.status).toBe(200);
+      const { token } = await take.json() as { token: string };
+      expect(token).toBeTruthy();
+      expect((await post(session + '/take', { id })).status).toBe(409);
+      expect((await post(session + '/close?id=' + id, {})).status).toBe(409);
+      const payload = await (await fetch(base + '/api/sessions')).text();
+      expect(payload).not.toContain(token);
+      expect(payload).not.toContain(root);
+      expect(JSON.parse(payload).sessions[0]).toMatchObject({ control: { phase: 'held' }, controller: 'human' });
+      // Retain a corrupt alias, but keep legitimate browsers accessible.
+      const corrupt = join(root, '.xbrowser', 'accounts', 'acct-broken');
+      mkdirSync(corrupt);
+      writeFileSync(join(corrupt, 'account.json'), 'incomplete');
+      const fresh = buildOverviewPayload(deps);
+      expect(fresh.accounts?.map(a => a.name)).toEqual([name]);
+      expect(fresh.unavailableAccounts).toBe(1);
+      expect((await post(path + '/acct-broken/open', {})).status).toBe(409);
+    } finally {
+      const id = getActiveHandoffGate(name)?.handoffId;
+      if (id) endHandoffGate(id);
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects an idle card after a new handoff starts, then accepts the updated card', async () => {
+    const name = 'work';
+    const session = fakeSession({ name });
+    const deps = localDeps(new Map([[name, session]]));
+    const base = await start(deps);
+    const path = base + '/api/sessions/work/take';
+    const id = session.id;
+    const handoffId = beginHandoffGate({ session: name, reason: 'new approval' });
+    try {
+      expect((await post(path, { id })).status).toBe(409);
+      expect(deps.control?.status(name)).toBeUndefined();
+      const state = buildOverviewPayload(deps).sessions[0];
+      expect(state.handoffId).toBe(handoffId);
+      expect((await post(path, { id, handoffId: state.handoffId })).status).toBe(200);
+      expect(deps.control?.status(name)).toMatchObject({ phase: 'held', continuation: 'handoff' });
+    } finally {
+      endHandoffGate(handoffId);
+    }
+  });
+
+  it('discards a frame racing a takeover, preserving real screenshot errors', async () => {
+    const name = 'work';
+    let finish!: (frame: Buffer) => void;
+    const shot = new Promise<Buffer>(done => { finish = done; });
+    const session = fakeSession({ name, screenshotFn: () => shot });
+    const live = new Map([[name, session]]);
+    const base = await start(localDeps(live));
+    const path = base + '/api/sessions/work/thumbnail';
+    const old = fetch(path);
+    try {
+      await vi.waitFor(() => expect(session.page.screenshot).toHaveBeenCalled());
+      expect((await post(base + '/api/sessions/work/take', { id: session.id })).status).toBe(200);
+      finish(Buffer.from('pre-claim'));
+      const discarded = await old;
+      expect(discarded.status).toBe(204);
+      expect((await discarded.arrayBuffer()).byteLength).toBe(0);
+      session.page = fakeSession({ name, screenshotFn: async () => { throw new Error('offline'); } }).page;
+      expect((await fetch(path)).status).toBe(503);
+    } finally {
+      const active = getActiveHandoffGate(name);
+      if (active) endHandoffGate(active.handoffId);
+    }
+  });
+
+  it('refuses to serve a previous page or browser from an in-flight thumbnail or cache', async () => {
+    const name = 'work';
+    let finish!: (frame: Buffer) => void;
+    const deferred = new Promise<Buffer>(done => { finish = done; });
+    const s = fakeSession({ name, screenshotFn: () => deferred });
+    const live = new Map([[name, s]]);
+    const base = await start(localDeps(live));
+    const path = base + '/api/sessions/work/thumbnail';
+    const stale = fetch(path);
+    await vi.waitFor(() => expect(s.page.screenshot).toHaveBeenCalled());
+    s.page = fakeSession({ name, screenshotFn: async () => Buffer.from('new tab') }).page;
+    finish(Buffer.from('old'));
+    const discarded = await stale;
+    expect(discarded.status).toBe(204);
+    expect((await discarded.arrayBuffer()).byteLength).toBe(0);
+    expect(await (await fetch(path)).text()).toBe('new tab');
+    live.set(name, fakeSession({ name, id: 'new', screenshotFn: async () => Buffer.from('new browser') }));
+    expect((await fetch(path + '?id=' + s.id)).status).toBe(409);
+    expect(await (await fetch(path + '?id=new')).text()).toBe('new browser');
+  });
 
   it('serves overview HTML, JSON sessions list, cached JPEG thumbnails, and show/hide/close actions', async () => {
     const screenshotFn = vi.fn(async () => Buffer.from([0xff, 0xd8, 0xff, 0xd9]));

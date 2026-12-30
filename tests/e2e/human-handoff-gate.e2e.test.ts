@@ -7,7 +7,7 @@
  * - Viewer 断开重连后从 workspace_state 读到当前交接的 handoffId；用户在 Viewer 里修改表单字段被保留
  * - 第一轮的重复 / 迟到 confirmed（带旧 handoffId）绝不放行第二轮交接；只有匹配当前 handoffId 的确认才放行
  */
-import { it, expect, beforeAll, afterAll } from 'vitest';
+import { it, expect, beforeAll, afterAll, vi } from 'vitest';
 import http from 'node:http';
 import { WebSocket } from 'ws';
 import { createSession, closeSessionByName, findSession, setActivePage } from '../../src/browser.js';
@@ -133,13 +133,14 @@ maybeDescribe('#554 real Viewer WebSocket + dual-client human handoff write gate
     const manager = new HumanInteractionManager(wsServer, sessA.page, SESS_A);
     const round1Promise = manager.waitForHuman({ autoDetect: false, reason: 'Choose work account', timeout: 30 });
 
-    // Wait for handoff gate to be active
-    let round1Id = '';
-    for (let i = 0; i < 40; i++) {
-      const g = getActiveHandoffGate(SESS_A);
-      if (g) { round1Id = g.handoffId; break; }
-      await new Promise((r) => setTimeout(r, 25));
-    }
+    // Gate acquisition blocks writers immediately. Only confirm a handoff
+    // once this server has installed the corresponding listener.
+    const readyHandoff = () => vi.waitFor(() => {
+      const gate = getActiveHandoffGate(SESS_A);
+      if (!gate || gate.starting || !isHumanWaitActive(wsServer, SESS_A)) throw new Error('Waiting for handoff');
+      return gate.handoffId;
+    }, { timeout: 5000, interval: 25 });
+    const round1Id = await readyHandoff();
     expect(round1Id).toMatch(/^h-/);
 
     // 1. Viewer connects, disconnects, and reconnects -> reads active handoffId from workspace_state
@@ -188,12 +189,7 @@ maybeDescribe('#554 real Viewer WebSocket + dual-client human handoff write gate
 
     // 6. Round 2 starts: duplicate/late confirmation carrying round1Id MUST NOT release round 2
     const round2Promise = manager.waitForHuman({ autoDetect: false, reason: 'Second approval', timeout: 30 });
-    let round2Id = '';
-    for (let i = 0; i < 40; i++) {
-      const g = getActiveHandoffGate(SESS_A);
-      if (g) { round2Id = g.handoffId; break; }
-      await new Promise((r) => setTimeout(r, 25));
-    }
+    const round2Id = await readyHandoff();
     expect(round2Id).toMatch(/^h-/);
     expect(round2Id).not.toBe(round1Id);
 

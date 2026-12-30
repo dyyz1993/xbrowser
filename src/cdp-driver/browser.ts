@@ -49,6 +49,7 @@ export class XBBrowserImpl implements XBBrowser {
     private launchOpts?: {
       stealthConfig?: Partial<import('./stealth.js').StealthConfig>;
       hidden?: boolean;
+      persistentAccount?: boolean;
       pageReady?: XBContextOptions['pageReady'];
     },
     /** macOS app bundle the browser was started from (hidden launch) */
@@ -135,10 +136,21 @@ export class XBBrowserImpl implements XBBrowser {
     }
     this._disconnected = true;
 
-    // Close all contexts (this does NOT close the browser; contexts are
-    // browser-side isolation scopes — closing them only disposes incognito).
-    for (const [, info] of this._contexts) {
-      await info.context.close().catch(() => {});
+    if (this.launchOpts?.persistentAccount && this.childProcess) {
+      // Terminating Chrome immediately after closing the last tab can lose
+      // pending Cookie/IndexedDB writes. Let Chrome flush the profile first.
+      const child = this.childProcess;
+      if (child.exitCode === null && child.signalCode === null) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 3000);
+          child.once('exit', () => { clearTimeout(timer); resolve(); });
+          this.conn.send('Browser.close', {}, undefined, 3000).catch(() => {});
+        });
+      }
+    } else {
+      for (const [, info] of this._contexts) {
+        await info.context.close().catch(() => {});
+      }
     }
     this._contexts.clear();
 

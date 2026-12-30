@@ -6,6 +6,7 @@ Session management patterns for xbrowser — create, use, and close browser sess
 
 ## Contents
 
+- [Local browser panel](#local-browser-panel)
 - [Session Lifecycle](#session-lifecycle)
 - [Daemon Auto-Start](#daemon-auto-start)
 - [CDP Connection Modes](#cdp-connection-modes)
@@ -20,6 +21,22 @@ Session management patterns for xbrowser — create, use, and close browser sess
 - [Common Patterns](#common-patterns)
 
 ---
+
+## Local browser panel
+
+Run `xbrowser overview` for the local workbench. The user can create an isolated, persistent background browser, sign in and hand it back. Use the exact session argument the user copied, such as `--session acct-east`. Do not change the route to bridge, CDP, headed or cloud. Reopen a closed account in the panel.
+
+A user may pause a chain between steps. For an explicit stop, save `{"jobs":[{"session":"acct-east","title":"Review","handoffReason":"Check the selected account.","chain":"title && handoff && title"}]}` as `jobs.json` and run `xbrowser run jobs.json --json`. Keep task labels free of secrets. An explicit handoff waits 120 seconds by default. Set `handoffTimeoutSec` on the job for a different limit (1 to 900 seconds). If `control.timedOut` is true, the job stopped and the operator still owns the browser.
+
+For a known read-only page condition, use a managed JSON job step such as `guard monthly assert.assert --type count --selector "#orders tr" --expected 4 && title`. Escape the double quotes in JSON. This requires the installed `assert` 1.0.0 plugin. It supports positive counts and visibility. Use a guard only when the predicate establishes the intended result. Leave credentials, submissions and purchases to the user. A saved demonstration needs explicit permission and a passing recheck before it can run automatically. On `plugin_failed`, wait for recovery or a human. On `returned`, wait for the same plugin to recheck the page. On `plugin_blocked`, inspect the failure and stop. Use `runId` to correlate events. Check `session work acct-east --json` for `data.monitor`, including recent outcomes and stage timings. Never retry an arbitrary plugin write. Never invoke a check-bound flow via `assist` or the queue.
+
+For an approved repeatable view change, use `assist monthly` as a step inside a managed JSON job. Use `assist` without a key only when any unique, authorized exact match is appropriate. An unknown, ambiguous, changed or unverified action requires human review. Use `handoff` for mandatory human checks. Do not auto-repeat a click after an uncertain result. Job dependencies are session names in `dependsOn`.
+
+Inspect `xbrowser session work acct-east --json` before queuing saved flow keys and manual checkpoints with `xbrowser session queue acct-east monthly review --json`. The returned ID acknowledges enqueueing only. Wait for completion or a blocked/cancelled state. Only these per-account queues keep checkpoints across restarts. Reopening an interrupted account requires operator review before resuming.
+
+Use `xbrowser session events acct-east --json` for recent events. Poll again with `xbrowser session events acct-east CURSOR 25 --json` using the latest `data.cursor`. Reconcile `session list` and `session work` on `data.reset`. The local daemon keeps the last 512 events across sessions. `requested` stops admission, `taken` means the operator has control, `exited` or `disconnected` cannot approve a step. `returned` signals handback. `timed_out` ends that wait. A paused chain needs explicit handback from a new fullscreen claim.
+
+On `HUMAN_HANDOFF`, stop issuing writes. Give the operator the link from `xbrowser session handoff acct-east`. Leave any pending job running. Only the operator should return control. A waiting chain resumes without replaying the completed step. Separate blocked commands and timed-out jobs do not automatically retry. Re-read the active tab and refresh any snapshot references before acting. Leave user-managed panel accounts open for reuse unless asked to close them.
 
 ## Session Lifecycle
 

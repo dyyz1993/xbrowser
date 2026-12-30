@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { z } from 'zod';  // 表单推断被测对象绑定 v3 schema 结构（_def），v4 结构不同——保持 v3
+import { z } from 'zod';
+import { z as z4 } from 'zod/v4';
 import { buildCommandContract, buildPluginContract, fieldsFromZodObject } from '../../src/plugin/contract.js';
 
 describe('plugin contract', () => {
@@ -143,6 +144,37 @@ describe('plugin contract', () => {
     });
     expect(contract.commands.find(command => command.name === 'login')).toMatchObject({
       requiresLogin: false,
+    });
+  });
+});
+
+describe('plugin contract for Zod v4', () => {
+  it('reads defaults including false and zero and distinguishes nullable from optional', () => {
+    const fields = fieldsFromZodObject(z4.object({
+      query: z4.string().nullable().describe('Search term'),
+      limit: z4.number().int().default(0),
+      includeImages: z4.boolean().default(false),
+      mode: z4.enum(['click', 'fill', 'hover']).optional(),
+      tags: z4.array(z4.string()).optional(),
+    }));
+    expect(fields).toMatchObject([
+      { name: 'query', type: 'string', required: true, description: 'Search term' },
+      { name: 'limit', type: 'number', required: false, default: 0, widget: 'number' },
+      { name: 'includeImages', type: 'boolean', required: false, default: false },
+      { name: 'mode', type: 'enum', required: false, enum: ['click', 'fill', 'hover'], widget: 'select' },
+      { name: 'tags', type: 'array', required: false, multiple: true },
+    ]);
+  });
+
+  it('keeps input and output types separate', () => {
+    const contract = buildCommandContract({
+      name: 'list',
+      parameters: z4.object({ name: z4.string().transform(s => s.length) }),
+      result: z4.array(z4.object({ count: z4.number().int(), title: z4.string().optional() })),
+    });
+    expect(contract.form.fields).toMatchObject([{ name: 'name', type: 'string', required: true }]);
+    expect(contract.output).toMatchObject({
+      schema: { type: 'array', items: { count: { type: 'number', required: true }, title: { type: 'string', required: false } } },
     });
   });
 });

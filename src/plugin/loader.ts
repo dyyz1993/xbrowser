@@ -16,6 +16,7 @@ import { dependencyHint } from './plugin-dependencies.js';
 import { buildPluginContract } from './contract.js';
 import type { PluginCommandContract, PluginContract } from './types.js';
 import { patchLoginRequired } from './login-required-patch.js';
+import { registerPluginOrigin } from './usage.js';
 import { recordMistake } from '../lib/mistake-ledger.js';
 
 export type { PluginInstance, PluginStatus, XCLIAPI };
@@ -30,8 +31,8 @@ export interface PluginLoaderOptions {
 }
 
 /**
- * The plugin roots below the working directory. `./.xcli/plugins` is this
- * repository's own plugin directory (the site plugins' source lives there);
+ * The plugin roots below the working directory. `./.xcli/plugins` is local to a
+ * checkout. Official site plugins are maintained in xbrowser-plugins/plugins.
  * `~/.xcli/plugins` and the parent directory's `.xcli/plugins` are no longer
  * looked at — nothing is loaded from a `.xcli` directory outside the checkout.
  */
@@ -111,9 +112,11 @@ export class XBrowserPluginLoader {
   }
 
   /** 记录一次插件加载引入的 site：加载前后快照 diff（同插件可注册多个 site） */
-  private recordSiteAliases(pluginDirName: string, before: Set<string>): void {
+  private recordSiteAliases(pluginDirName: string, before: Set<string>, installedVersion?: string): void {
     for (const site of this.core.loader.getSites()) {
-      if (!before.has(site.name)) this.dirSiteAliases.set(pluginDirName, site.name);
+      if (before.has(site.name)) continue;
+      this.dirSiteAliases.set(pluginDirName, site.name);
+      if (installedVersion) registerPluginOrigin(site, pluginDirName, installedVersion);
     }
   }
 
@@ -127,10 +130,10 @@ export class XBrowserPluginLoader {
     return contract.commands.find(command => command.name === commandName);
   }
 
-  async loadPlugin(pluginPath: string, id?: string): Promise<PluginInstance> {
+  async loadPlugin(pluginPath: string, id?: string, installedVersion?: string): Promise<PluginInstance> {
     const before = new Set(this.core.loader.getSites().map((s) => s.name));
     const instance = await this.loader.loadPlugin(pluginPath, id);
-    this.recordSiteAliases(basename(dirname(pluginPath)), before);
+    this.recordSiteAliases(basename(dirname(pluginPath)), before, installedVersion);
     return instance;
   }
 
@@ -197,15 +200,17 @@ export class XBrowserPluginLoader {
         }
         if (!existsSync(indexPath)) continue;
         try {
+          let installedVersion: string | undefined;
           if (!existsSync(resolve(pluginDir, 'package.json'))) {
             console.warn(`⚠️  Plugin "${entry.name}" has no package.json. Use "xbrowser create ${entry.name} --template static" for proper structure.`);
           } else {
             const metadata = PluginMetadataParser.parseFromPackageJson(pluginDir);
+            if (dir === globalDir || dir === builtinDir) installedVersion = metadata?.version;
             if (!metadata) {
               console.warn(`⚠️  Plugin "${entry.name}" has package.json but no xbrowser metadata. Add { "xbrowser": { "description": "..." } } to package.json.`);
             }
           }
-          const instance = await this.loadPlugin(indexPath, entry.name);
+          const instance = await this.loadPlugin(indexPath, entry.name, installedVersion);
           loaded.push(instance);
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : String(err);

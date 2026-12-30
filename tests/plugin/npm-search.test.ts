@@ -1,15 +1,19 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NPMSearcher } from '../../src/plugin/npm-search.js';
 
+// Keep the stub in control even if a proxy is set in the test environment.
+vi.mock('../../src/utils/proxy-fetch.js', () => ({ ensureProxyFetch: vi.fn() }));
+
 describe('NPMSearcher', () => {
   let mockFetch: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     mockFetch = vi.fn();
-    global.fetch = mockFetch;
+    vi.stubGlobal('fetch', mockFetch);
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 

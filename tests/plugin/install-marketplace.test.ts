@@ -15,6 +15,9 @@ import { tmpdir } from 'os';
 import { PassThrough } from 'stream';
 import { gzipSync } from 'zlib';
 
+// Proxy detection must not replace the test fetch with a real network client.
+vi.mock('../../src/utils/proxy-fetch.js', () => ({ ensureProxyFetch: vi.fn() }));
+
 const mockFetch = vi.fn();
 
 const { mockMarketplaces } = vi.hoisted(() => ({
@@ -70,7 +73,7 @@ function listing(data: Record<string, unknown>, options: { redirect?: boolean } 
   mockFetch.mockReset();
   mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, data: { name: 'Plugin', version: '1.2.0', description: 'A plugin', commands: ['cmd1'], ...data } }) });
   if (options.redirect) {
-    mockFetch.mockResolvedValueOnce({ ok: true, status: 302, headers: { get: (name: string) => (name === 'location' ? 'https://cdn.test/pkg.tar.gz' : null) } });
+    mockFetch.mockResolvedValueOnce(Response.redirect('https://cdn.test/pkg.tar.gz', 302));
   }
   mockFetch.mockResolvedValue({ ok: true });
 }
@@ -127,6 +130,23 @@ describe('marketplace source kind — bringing the files over', () => {
     expect(downloadToFile).toHaveBeenCalledWith('https://cdn.test/pkg.tar.gz', expect.any(String), expect.any(Object));
   });
 
+  it('follows a relative redirect from the selected marketplace', async () => {
+    const kind = new MarketplaceSourceKind(() => BASE);
+    listing({ slug: 'relative' }, { redirect: false });
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 307, headers: { location: '/archive.tgz' } }));
+    await kind.acquire({ type: 'marketplace', slug: 'relative' }, { stagingDir: staging(), workDir: workDir(), fetch, timeoutMs: 1000 } as never);
+    expect(downloadToFile).toHaveBeenCalledWith(new URL('/archive.tgz', BASE).href, expect.any(String), expect.any(Object));
+  });
+
+  it.each([302, 403, 404])('rejects HTTP %i without a package or a usable redirect', async status => {
+    const kind = new MarketplaceSourceKind(() => BASE);
+    listing({ slug: 'broken' }, { redirect: false });
+    mockFetch.mockResolvedValueOnce(new Response(null, { status }));
+    await expect(kind.acquire({ type: 'marketplace', slug: 'broken' },
+      { stagingDir: staging(), workDir: workDir(), fetch, timeoutMs: 1000 } as never)).rejects.toThrow(/broken/);
+    expect(downloadToFile).not.toHaveBeenCalled();
+  });
+
   it('accepts the package in the tarball response itself, without a redirect', async () => {
     const kind = new MarketplaceSourceKind(() => BASE);
     const stagingDir = staging();
@@ -146,7 +166,7 @@ describe('marketplace source kind — bringing the files over', () => {
     mkdirSync(join(pack, 'package'), { recursive: true });
     writeFileSync(join(pack, 'package', 'index.ts'), 'export default function () { /* from a tarball */ }');
     writeFileSync(join(pack, 'package', 'package.json'), JSON.stringify({ name: 'packed', version: '2.0.0', xbrowser: { name: 'packed', description: 'd', commands: ['run'] } }));
-    execFileSync('tar', ['-czf', join(root, 'packed.tgz'), '-C', join(pack, 'package'), '.']);
+    execFileSync('tar', ['-czf', join(root, 'packed.tgz'), '-C', pack, 'package']);
     const tarball = readFileSync(join(root, 'packed.tgz'));
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, data: { slug: 'packed', version: '2.0.0' } }) });
     mockFetch.mockResolvedValueOnce({ ok: true, arrayBuffer: async () => tarball });

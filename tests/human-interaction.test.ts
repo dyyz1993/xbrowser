@@ -39,6 +39,9 @@ vi.mock('child_process', () => ({
 }));
 
 import { HumanInteractionManager, isHumanWaitActive } from '../src/human-interaction.js';
+import { SessionControl } from '../src/daemon/session-control.js';
+import { endHandoffGate, getActiveHandoffGate } from '../src/human-handoff-gate.js';
+import type { ManagedSession } from '../src/browser/state.js';
 import { CaptchaDetector } from '../src/captcha-detector.js';
 import type { WSServer } from '../src/websocket-server.js';
 import { EventEmitter } from 'events';
@@ -384,6 +387,18 @@ describe('HumanInteractionManager', () => {
   });
 
   describe('handoff cleanup', () => {
+    it.each([true, false])('cancels a queued review without a solved event, early=%s', async early => {
+      vi.mocked(CaptchaDetector.detect).mockResolvedValueOnce({ detected: false, confidence: 'low' });
+      const controller = new AbortController();
+      const result = manager.waitForHuman({ background: true, autoDetect: false, signal: controller.signal });
+      if (!early) await vi.advanceTimersByTimeAsync(5);
+      controller.abort();
+      await expect(result).resolves.toMatchObject({ solved: false, method: 'cancelled' });
+      expect(isHumanWaitActive(wsServer, 'default')).toBe(false);
+      expect(wsServer.listenerCount('human-solved')).toBe(0);
+      expect(wsServer.broadcastToSession).not.toHaveBeenCalledWith('default', expect.objectContaining({ type: 'resolved' }));
+    });
+
     it('should remove the human-solved listener on preview solve', async () => {
       vi.mocked(CaptchaDetector.detect).mockResolvedValueOnce({
         detected: false,
@@ -417,6 +432,42 @@ describe('HumanInteractionManager', () => {
         sessionId: 'default',
         handoffId: expect.any(String),
       }));
+    });
+
+    it.each([true, false])('stops the job, retaining the panel even when still connected: %s', async connected => {
+      const session = { name: 'default', id: 'first', page: { evaluate: async () => true } } as unknown as ManagedSession;
+      const control = new SessionControl(() => session);
+      wsServer.retainPanelOnTimeout = (name, id) => control.retainOnTimeout(name, id);
+      const result = manager.waitForHuman({ timeout: 3, autoDetect: false, background: true });
+      await vi.advanceTimersByTimeAsync(0);
+      const gate = getActiveHandoffGate(session.name)!;
+      const id = gate.handoffId;
+      const claim = control.request(session, undefined, id);
+      try {
+        expect(control.bind(session.name, 'viewer', claim.token, id)).toBe(true);
+        expect(control.retainOnTimeout(session.name, 'stale')).toBe(false);
+        if (!connected) control.disconnect('viewer');
+        await vi.advanceTimersByTimeAsync(3001);
+        expect(await result).toMatchObject({ solved: false, method: 'timeout' });
+        expect(wsServer.listenerCount('human-solved')).toBe(0);
+        expect(isHumanWaitActive(wsServer, session.name)).toBe(false);
+        expect(getActiveHandoffGate(session.name)).toBe(gate);
+        expect(gate.expiresAt).toBeUndefined();
+        expect(control.status(session.name)).toMatchObject({
+          phase: 'held', continuation: 'none', timedOut: true, occupied: connected,
+        });
+        await expect(control.track(session.name, async () => {})).rejects.toThrow('HUMAN_HANDOFF');
+        if (!connected) {
+          const reopened = control.request(session, claim.requestId, id);
+          expect(control.bind(session.name, 'viewer', reopened.token, id)).toBe(true);
+        }
+        expect(control.permits(session.name, 'viewer')).toBe(true);
+        expect(await control.release(session.name, 'viewer', id)).toBe('manual');
+        expect(getActiveHandoffGate(session.name)).toBeUndefined();
+        expect(control.busy(session.name)).toBe(false);
+      } finally {
+        endHandoffGate(id);
+      }
     });
 
     it('should release the wait slot if detection fails', async () => {

@@ -936,6 +936,24 @@ describe('#453 chain plugin session split', () => {
     mockForwardExec.mockResolvedValue(null);
   });
 
+  it('uses the SDK session for commands, plugin steps and built-in steps', async () => {
+    const { resetForTesting, createSession } = await import('../src/browser.js');
+    resetForTesting();
+    await createSession('sdk', undefined, {});
+    mockGetSite.mockImplementation((cmd: string) => cmd === 'doubao' ? makeSplitSite('page') : null);
+    const sdk = await import('../src/sdk.js');
+    const first = await sdk.executeCommand('title', {}, 'sdk');
+    expect(first.success).toBe(true);
+    const result = await sdk.executeChain('doubao run && title', { sessionName: 'sdk' });
+    expect(result.steps).toHaveLength(2);
+    expect(result.success).toBe(true);
+    expect(capturedParams).not.toBeNull();
+    expect(mockForwardPluginExec).not.toHaveBeenCalled();
+    expect(mockForwardExec).not.toHaveBeenCalled();
+    await sdk.executeCommand('title', {}, 'sdk', { inProcess: false });
+    expect(mockForwardExec).toHaveBeenCalledOnce();
+  });
+
   it('page-scope 插件步转发 daemon，in-process handler 不被调', async () => {
     const { resetForTesting, createSession } = await import('../src/browser.js');
     resetForTesting();

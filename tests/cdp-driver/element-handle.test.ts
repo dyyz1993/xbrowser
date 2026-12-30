@@ -1,5 +1,6 @@
 import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import { launch, type XBBrowser, type XBPage } from '../../src/cdp-driver/index.js';
+import { htmlFixture } from './html-fixture.js';
 
 const TEST_TIMEOUT = 30_000;
 const CDP_ENDPOINT = process.env.CDP_ENDPOINT || '';
@@ -8,6 +9,7 @@ const LAUNCH_OPTS = CDP_ENDPOINT
   : { headless: true, args: ['--no-sandbox', '--disable-gpu'] };
 
 describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_000 } as never, () => {
+  const pageUrl = htmlFixture(CDP_ENDPOINT);
   let browser: XBBrowser;
   let page: XBPage;
 
@@ -24,13 +26,13 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
   describe('$()', () => {
     it('should return an element handle for existing element', async () => {
-      await page.goto('data:text/html,<html><body><div id="target">Hello</div></body></html>');
+      await page.goto(pageUrl('<html><body><div id="target">Hello</div></body></html>'));
       const handle = await page.$('#target');
       expect(handle).not.toBeNull();
     });
 
     it('should return null for non-existent element', async () => {
-      await page.goto('data:text/html,<html><body></body></html>');
+      await page.goto(pageUrl('<html><body></body></html>'));
       const handle = await page.$('#nonexistent');
       expect(handle).toBeNull();
     });
@@ -39,14 +41,14 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
   describe('$$()', () => {
     it('should return array of element handles', async () => {
       await page.goto(
-        'data:text/html,<html><body><div class="item">A</div><div class="item">B</div><div class="item">C</div></body></html>',
+        pageUrl('<html><body><div class="item">A</div><div class="item">B</div><div class="item">C</div></body></html>'),
       );
       const handles = await page.$$('.item');
       expect(handles).toHaveLength(3);
     });
 
     it('should return empty array for no matches', async () => {
-      await page.goto('data:text/html,<html><body></body></html>');
+      await page.goto(pageUrl('<html><body></body></html>'));
       const handles = await page.$$('.nothing');
       expect(handles).toHaveLength(0);
     });
@@ -55,7 +57,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
   describe('click()', () => {
     it('should click an element', async () => {
       await page.goto(
-        'data:text/html,<html><body><button id="btn" onclick="this.textContent=\'clicked\'">Click</button></body></html>',
+        pageUrl('<html><body><button id="btn" onclick="this.textContent=\'clicked\'">Click</button></body></html>'),
       );
       const handle = await page.$('#btn');
       expect(handle).not.toBeNull();
@@ -66,7 +68,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should click with clickCount option for double-click', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="area" style="width:200px;height:200px;">0</div><script>let c=0;document.getElementById("area").addEventListener("click",()=>{c++;document.getElementById("area").textContent=c;})</script></body></html>',
+        pageUrl('<html><body><div id="area" style="width:200px;height:200px;">0</div><script>let c=0;document.getElementById("area").addEventListener("click",()=>{c++;document.getElementById("area").textContent=c;})</script></body></html>'),
       );
       const handle = await page.$('#area');
       expect(handle).not.toBeNull();
@@ -77,7 +79,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should click with right button', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="area" style="width:200px;height:200px;">none</div><script>document.getElementById("area").addEventListener("contextmenu",e=>{e.preventDefault();document.getElementById("area").textContent="right";})</script></body></html>',
+        pageUrl('<html><body><div id="area" style="width:200px;height:200px;">none</div><script>document.getElementById("area").addEventListener("contextmenu",e=>{e.preventDefault();document.getElementById("area").textContent="right";})</script></body></html>'),
       );
       const handle = await page.$('#area');
       expect(handle).not.toBeNull();
@@ -88,7 +90,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should throw on disposed element', async () => {
       await page.goto(
-        'data:text/html,<html><body><button id="btn">Click</button></body></html>',
+        pageUrl('<html><body><button id="btn">Click</button></body></html>'),
       );
       const handle = await page.$('#btn');
       expect(handle).not.toBeNull();
@@ -100,7 +102,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
   describe('fill()', () => {
     it('should fill an input with text', async () => {
       await page.goto(
-        'data:text/html,<html><body><input id="inp" type="text"></body></html>',
+        pageUrl('<html><body><input id="inp" type="text"></body></html>'),
       );
       const handle = await page.$('#inp');
       expect(handle).not.toBeNull();
@@ -111,7 +113,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should overwrite existing value', async () => {
       await page.goto(
-        'data:text/html,<html><body><input id="inp" type="text" value="old"></body></html>',
+        pageUrl('<html><body><input id="inp" type="text" value="old"></body></html>'),
       );
       const handle = await page.$('#inp');
       expect(handle).not.toBeNull();
@@ -122,7 +124,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should throw on disposed element', async () => {
       await page.goto(
-        'data:text/html,<html><body><input id="inp" type="text"></body></html>',
+        pageUrl('<html><body><input id="inp" type="text"></body></html>'),
       );
       const handle = await page.$('#inp');
       expect(handle).not.toBeNull();
@@ -132,7 +134,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should fire input and change events', async () => {
       await page.goto(
-        'data:text/html,<html><body><input id="inp" type="text"><span id="log"></span><script>const i=document.getElementById("inp");const l=document.getElementById("log");i.addEventListener("input",()=>l.textContent+="i");i.addEventListener("change",()=>l.textContent+="c");</script></body></html>',
+        pageUrl('<html><body><input id="inp" type="text"><span id="log"></span><script>const i=document.getElementById("inp");const l=document.getElementById("log");i.addEventListener("input",()=>l.textContent+="i");i.addEventListener("change",()=>l.textContent+="c");</script></body></html>'),
       );
       const handle = await page.$('#inp');
       expect(handle).not.toBeNull();
@@ -146,7 +148,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
   describe('hover()', () => {
     it('should hover over an element', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="hover" style="width:100px;height:100px;" onmouseenter="this.textContent=\'entered\'" onmouseleave="this.textContent=\'left\'">no</div></body></html>',
+        pageUrl('<html><body><div id="hover" style="width:100px;height:100px;" onmouseenter="this.textContent=\'entered\'" onmouseleave="this.textContent=\'left\'">no</div></body></html>'),
       );
       const handle = await page.$('#hover');
       expect(handle).not.toBeNull();
@@ -157,7 +159,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should throw if element has no box (display:none)', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="hidden" style="display:none;">Hidden</div></body></html>',
+        pageUrl('<html><body><div id="hidden" style="display:none;">Hidden</div></body></html>'),
       );
       const handle = await page.$('#hidden');
       expect(handle).not.toBeNull();
@@ -168,7 +170,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
   describe('press()', () => {
     it('should press a key on focused element', async () => {
       await page.goto(
-        'data:text/html,<html><body><input id="inp" type="text"><div id="log"></div><script>document.getElementById("inp").addEventListener("keydown",e=>{document.getElementById("log").textContent+=e.key;})</script></body></html>',
+        pageUrl('<html><body><input id="inp" type="text"><div id="log"></div><script>document.getElementById("inp").addEventListener("keydown",e=>{document.getElementById("log").textContent+=e.key;})</script></body></html>'),
       );
       const handle = await page.$('#inp');
       expect(handle).not.toBeNull();
@@ -181,7 +183,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should handle special keys', async () => {
       await page.goto(
-        'data:text/html,<html><body><input id="inp" type="text"><span id="log"></span><script>document.getElementById("inp").addEventListener("keydown",e=>{if(e.key==="Enter")document.getElementById("log").textContent="enter";})</script></body></html>',
+        pageUrl('<html><body><input id="inp" type="text"><span id="log"></span><script>document.getElementById("inp").addEventListener("keydown",e=>{if(e.key==="Enter")document.getElementById("log").textContent="enter";})</script></body></html>'),
       );
       const handle = await page.$('#inp');
       expect(handle).not.toBeNull();
@@ -194,7 +196,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
   describe('screenshot()', () => {
     it('should take element screenshot and return Buffer', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="target" style="width:200px;height:100px;background:red;">Content</div></body></html>',
+        pageUrl('<html><body><div id="target" style="width:200px;height:100px;background:red;">Content</div></body></html>'),
       );
       const handle = await page.$('#target');
       expect(handle).not.toBeNull();
@@ -205,7 +207,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should throw if element has no box', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="hidden" style="display:none;">x</div></body></html>',
+        pageUrl('<html><body><div id="hidden" style="display:none;">x</div></body></html>'),
       );
       const handle = await page.$('#hidden');
       expect(handle).not.toBeNull();
@@ -216,7 +218,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
   describe('boundingBox()', () => {
     it('should return {x, y, width, height} for visible element', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="target" style="width:150px;height:75px;margin:10px;">Box</div></body></html>',
+        pageUrl('<html><body><div id="target" style="width:150px;height:75px;margin:10px;">Box</div></body></html>'),
       );
       const handle = await page.$('#target');
       expect(handle).not.toBeNull();
@@ -230,7 +232,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should return null for hidden element (display:none)', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="hidden" style="display:none;">x</div></body></html>',
+        pageUrl('<html><body><div id="hidden" style="display:none;">x</div></body></html>'),
       );
       const handle = await page.$('#hidden');
       expect(handle).not.toBeNull();
@@ -242,7 +244,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
   describe('isVisible()', () => {
     it('should return true for visible element', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="visible" style="width:100px;height:100px;">V</div></body></html>',
+        pageUrl('<html><body><div id="visible" style="width:100px;height:100px;">V</div></body></html>'),
       );
       const handle = await page.$('#visible');
       expect(handle).not.toBeNull();
@@ -252,7 +254,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should return false for display:none element', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="dn" style="display:none;">x</div></body></html>',
+        pageUrl('<html><body><div id="dn" style="display:none;">x</div></body></html>'),
       );
       const handle = await page.$('#dn');
       expect(handle).not.toBeNull();
@@ -262,7 +264,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should return false for visibility:hidden element', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="vh" style="visibility:hidden;width:50px;height:50px;">x</div></body></html>',
+        pageUrl('<html><body><div id="vh" style="visibility:hidden;width:50px;height:50px;">x</div></body></html>'),
       );
       const handle = await page.$('#vh');
       expect(handle).not.toBeNull();
@@ -272,7 +274,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should return false for zero-size element', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="zero" style="width:0;height:0;overflow:hidden;">x</div></body></html>',
+        pageUrl('<html><body><div id="zero" style="width:0;height:0;overflow:hidden;">x</div></body></html>'),
       );
       const handle = await page.$('#zero');
       expect(handle).not.toBeNull();
@@ -284,7 +286,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
   describe('isEnabled()', () => {
     it('should return true for enabled element', async () => {
       await page.goto(
-        'data:text/html,<html><body><button id="btn">Enabled</button></body></html>',
+        pageUrl('<html><body><button id="btn">Enabled</button></body></html>'),
       );
       const handle = await page.$('#btn');
       expect(handle).not.toBeNull();
@@ -293,7 +295,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should return false for disabled element', async () => {
       await page.goto(
-        'data:text/html,<html><body><button id="btn" disabled>Disabled</button></body></html>',
+        pageUrl('<html><body><button id="btn" disabled>Disabled</button></body></html>'),
       );
       const handle = await page.$('#btn');
       expect(handle).not.toBeNull();
@@ -302,7 +304,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should return true for enabled input', async () => {
       await page.goto(
-        'data:text/html,<html><body><input id="inp" type="text"></body></html>',
+        pageUrl('<html><body><input id="inp" type="text"></body></html>'),
       );
       const handle = await page.$('#inp');
       expect(handle).not.toBeNull();
@@ -311,7 +313,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should return false for disabled input', async () => {
       await page.goto(
-        'data:text/html,<html><body><input id="inp" type="text" disabled></body></html>',
+        pageUrl('<html><body><input id="inp" type="text" disabled></body></html>'),
       );
       const handle = await page.$('#inp');
       expect(handle).not.toBeNull();
@@ -322,7 +324,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
   describe('textContent()', () => {
     it('should return text content of element', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="target">Hello Text</div></body></html>',
+        pageUrl('<html><body><div id="target">Hello Text</div></body></html>'),
       );
       const handle = await page.$('#target');
       expect(handle).not.toBeNull();
@@ -332,7 +334,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should return nested text content', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="outer"><span>A</span><span>B</span></div></body></html>',
+        pageUrl('<html><body><div id="outer"><span>A</span><span>B</span></div></body></html>'),
       );
       const handle = await page.$('#outer');
       expect(handle).not.toBeNull();
@@ -342,7 +344,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should return null for empty element', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="empty"></div></body></html>',
+        pageUrl('<html><body><div id="empty"></div></body></html>'),
       );
       const handle = await page.$('#empty');
       expect(handle).not.toBeNull();
@@ -354,7 +356,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
   describe('innerText()', () => {
     it('should return inner text of element', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="target">Inner Text</div></body></html>',
+        pageUrl('<html><body><div id="target">Inner Text</div></body></html>'),
       );
       const handle = await page.$('#target');
       expect(handle).not.toBeNull();
@@ -364,7 +366,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should return text with line breaks for block elements', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="target"><p>Line1</p><p>Line2</p></div></body></html>',
+        pageUrl('<html><body><div id="target"><p>Line1</p><p>Line2</p></div></body></html>'),
       );
       const handle = await page.$('#target');
       expect(handle).not.toBeNull();
@@ -377,7 +379,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
   describe('innerHTML()', () => {
     it('should return inner HTML of element', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="target"><span class="inner">text</span></div></body></html>',
+        pageUrl('<html><body><div id="target"><span class="inner">text</span></div></body></html>'),
       );
       const handle = await page.$('#target');
       expect(handle).not.toBeNull();
@@ -387,7 +389,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should return empty for element with no children', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="empty"></div></body></html>',
+        pageUrl('<html><body><div id="empty"></div></body></html>'),
       );
       const handle = await page.$('#empty');
       expect(handle).not.toBeNull();
@@ -399,7 +401,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
   describe('getAttribute()', () => {
     it('should return existing attribute value', async () => {
       await page.goto(
-        'data:text/html,<html><body><a id="link" href="https://example.com" target="_blank">Link</a></body></html>',
+        pageUrl('<html><body><a id="link" href="https://example.com" target="_blank">Link</a></body></html>'),
       );
       const handle = await page.$('#link');
       expect(handle).not.toBeNull();
@@ -409,7 +411,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should return null for non-existent attribute', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="target">x</div></body></html>',
+        pageUrl('<html><body><div id="target">x</div></body></html>'),
       );
       const handle = await page.$('#target');
       expect(handle).not.toBeNull();
@@ -418,7 +420,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should handle special characters in attribute values', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="target" title="Hello &amp; &quot;World&quot;">x</div></body></html>',
+        pageUrl('<html><body><div id="target" title="Hello &amp; &quot;World&quot;">x</div></body></html>'),
       );
       const handle = await page.$('#target');
       expect(handle).not.toBeNull();
@@ -431,7 +433,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
   describe('scrollIntoViewIfNeeded()', () => {
     it('should not throw for visible element', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="target" style="width:50px;height:50px;">x</div></body></html>',
+        pageUrl('<html><body><div id="target" style="width:50px;height:50px;">x</div></body></html>'),
       );
       const handle = await page.$('#target');
       expect(handle).not.toBeNull();
@@ -440,7 +442,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should scroll element into view', async () => {
       await page.goto(
-        'data:text/html,<html><body><div style="height:2000px;"></div><div id="bottom" style="width:50px;height:50px;">Bottom</div></body></html>',
+        pageUrl('<html><body><div style="height:2000px;"></div><div id="bottom" style="width:50px;height:50px;">Bottom</div></body></html>'),
       );
       await page.setViewportSize({ width: 800, height: 600 });
       const handle = await page.$('#bottom');
@@ -452,7 +454,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should not throw on disposed element', async () => {
       await page.goto(
-        'data:text/html,<html><body><div id="target">x</div></body></html>',
+        pageUrl('<html><body><div id="target">x</div></body></html>'),
       );
       const handle = await page.$('#target');
       expect(handle).not.toBeNull();
@@ -464,7 +466,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
   describe('dispose()', () => {
     it('should mark handle as disposed', async () => {
       await page.goto(
-        'data:text/html,<html><body><button id="btn">Click</button></body></html>',
+        pageUrl('<html><body><button id="btn">Click</button></body></html>'),
       );
       const handle = await page.$('#btn');
       expect(handle).not.toBeNull();
@@ -474,7 +476,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should not affect other handles of same element', async () => {
       await page.goto(
-        'data:text/html,<html><body><button id="btn" onclick="this.textContent=\'ok\'">Click</button></body></html>',
+        pageUrl('<html><body><button id="btn" onclick="this.textContent=\'ok\'">Click</button></body></html>'),
       );
       const handle1 = await page.$('#btn');
       const handle2 = await page.$('#btn');
@@ -489,7 +491,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
 
     it('should cause fill() to throw', async () => {
       await page.goto(
-        'data:text/html,<html><body><input id="inp" type="text"></body></html>',
+        pageUrl('<html><body><input id="inp" type="text"></body></html>'),
       );
       const handle = await page.$('#inp');
       expect(handle).not.toBeNull();
@@ -501,7 +503,7 @@ describe('CDP Driver ElementHandle', { timeout: TEST_TIMEOUT, hookTimeout: 60_00
   describe('multiple handles via $$()', () => {
     it('should interact with each handle independently', async () => {
       await page.goto(
-        'data:text/html,<html><body><input class="inp" type="text" value=""><input class="inp" type="text" value=""><input class="inp" type="text" value=""></body></html>',
+        pageUrl('<html><body><input class="inp" type="text" value=""><input class="inp" type="text" value=""><input class="inp" type="text" value=""></body></html>'),
       );
       const handles = await page.$$('.inp');
       expect(handles).toHaveLength(3);

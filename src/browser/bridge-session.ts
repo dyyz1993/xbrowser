@@ -1007,6 +1007,10 @@ export async function findOrCreateBridgeSession(
   const store = metaStore ?? realMetaStore;
   const meta = store.read(name);
   if (meta?.kind !== 'bridge' && !opts?.preferBridge) return null;
+  if (name.startsWith('acct-')) {
+    const { localAccount, accountRouteError } = await import('./local-accounts.js');
+    if (localAccount(name)) throw accountRouteError(name);
+  }
 
   // 内存命中：直接复用（并发命令共享同一会话对象）
   const inMemory = sessions.find(name);

@@ -192,6 +192,15 @@ describe('xbrowser plugin update — a look, nothing else', () => {
     expect(existsSync(join(dir, STATE_FILE))).toBe(false);
   });
 
+  it('does not claim a malformed release is current or offer it as an upgrade', async () => {
+    installed({ name: 'odd', version: '1.0.0' });
+    market({ odd: '1.1.0broken' });
+    const out = await stdoutOf(() => handlePlugin(['update', 'odd'], {}, 'text'));
+    expect(out).toContain('odd  1.0.0  版本无法比较');
+    expect(out).not.toContain('已是最新');
+    expect(mockCoreUpdate).not.toHaveBeenCalled();
+  });
+
   it('text: what cannot be had says why, and an old install says what to do', async () => {
     installed({ name: 'gone', version: '1.0.0' }, { name: 'old', version: '0.9.0', legacy: true });
     market({ old: '1.0.0' });

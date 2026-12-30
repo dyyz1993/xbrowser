@@ -180,15 +180,24 @@ export class MarketplaceSourceKind {
   private async unpack(baseUrl: string, slug: string, context: AcquireContext): Promise<void> {
     const tarballUrl = `${baseUrl}/api/plugins/${slug}/tarball`;
     const response = await context.fetch(tarballUrl, { redirect: 'manual' });
-    if (!response.ok) {
+    // A manual redirect has ok=false in the Fetch API. npm-backed market
+    // entries use that response, while R2 can return the package inline.
+    const redirect = [301, 302, 303, 307, 308].includes(response.status);
+    if (!response.ok && !redirect) {
       throw new PluginNotFoundError(`Failed to get tarball for "${slug}" (HTTP ${response.status})`);
     }
 
-    // The marketplace redirects to the package: a tarball, or a gzipped file list
-    const location = response.headers?.get('location') ?? null;
-    if (location) {
+    if (redirect) {
+      const location = response.headers.get('location');
+      if (!location || !URL.canParse(location, tarballUrl)) {
+        throw new PluginInvalidError(`Marketplace returned a redirect without a valid location for "${slug}"`);
+      }
+      const target = new URL(location, tarballUrl);
+      if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password) {
+        throw new PluginInvalidError(`Invalid package download URL for "${slug}"`);
+      }
       const tarballPath = join(context.workDir, `${slug}.tar.gz`);
-      await downloadToFile(location, tarballPath, { fetch: context.fetch, timeoutMs: context.timeoutMs });
+      await downloadToFile(target.href, tarballPath, { fetch: context.fetch, timeoutMs: context.timeoutMs });
       this.unpackDownload(readFileSync(tarballPath), slug, context);
       return;
     }
@@ -226,10 +235,20 @@ function hasEntry(dir: string): boolean {
 type ManifestFile = { path: string; content: string };
 
 function isManifestArray(data: unknown): data is ManifestFile[] {
-  return Array.isArray(data) && data.length > 0 && typeof data[0].path === 'string' && typeof data[0].content === 'string';
+  return Array.isArray(data) && data.length > 0 &&
+    data.every((file: unknown) => file !== null && typeof file === 'object' &&
+      'path' in file && typeof file.path === 'string' &&
+      'content' in file && typeof file.content === 'string');
 }
 
 function extractManifestToDir(manifest: ManifestFile[], targetDir: string): void {
+  // Manifest paths are relative, portable file names within this plugin.
+  for (const { path } of manifest) {
+    const parts = path.split(/[\\/]/);
+    if (parts.includes('..') || !parts[0] || /^[a-z]:/i.test(path) || path.includes('\0')) {
+      throw new PluginInvalidError('Expected a relative file name in the marketplace package');
+    }
+  }
   if (existsSync(targetDir)) {
     rmSync(targetDir, { recursive: true, force: true });
   }
@@ -282,7 +301,7 @@ function writeMarketplacePackageJson(listing: MarketplaceListing, baseUrl: strin
     version: listing.version,
     description: String(listing.description ?? ''),
     author: String(listing.authorName ?? 'Unknown'),
-    license: String(listing.license ?? 'MIT'),
+    license: String(listing.license || 'UNLICENSED'),
     homepage: listing.homepageUrl || undefined,
     repository: listing.repositoryUrl ? { url: listing.repositoryUrl } : undefined,
     xbrowser,

@@ -206,11 +206,14 @@ export async function routeCommand(
   const protectedArgv = cleanArgv.map(a => (NEGATIVE_NUMBER.test(a) ? `\x00${a}` : a));
 
   // --full too: as a value flag it would swallow the command word (`xbrowser --full goto <url>`)
-  const parsed = parseArgs(protectedArgv, { booleanFlags: ['json', 'yaml', 'bridge', 'headless', 'headed', 'cloud', 'full'] });
+  const booleanFlags = ['json', 'yaml', 'bridge', 'headless', 'headed', 'cloud', 'full'];
+  // Keep these local to plugin check: a plugin may take a value for the same option.
+  if (protectedArgv[0] === 'plugin' && protectedArgv[1] === 'check') booleanFlags.push('offline', 'strict');
+  const parsed = parseArgs(protectedArgv, { booleanFlags });
   const { positional, options } = parsed;
   // 旗标的原始 token：parseArgs 会把 `[a,b]` 形态的值变成数组，内置命令的路由要按
   // schema 还原本该是字符串的参数（`--selector "[role='tab']"`，#562）——见 utils/raw-options.ts
-  const rawOptions = collectRawOptionValues(protectedArgv);
+  const rawOptions = collectRawOptionValues(protectedArgv, booleanFlags);
   // 还原被保护的负数（positional 与旗标值两条通道都可能承载）
   for (let i = 0; i < positional.length; i++) {
     if (positional[i].startsWith('\x00')) positional[i] = positional[i].slice(1);

@@ -8,10 +8,9 @@ name: Release
 #   1. verify  — tag 必须与 package.json 版本一致（v1.33.0 == 1.33.0）
 #   2. test    — 全量验证：typecheck + lint + build + 全量测试 + e2e + 产物冒烟
 #   3. publish — npm publish（幂等：已发布版本跳过）
-#   4. marketplace — 变更过的插件自动上架/更新（比版本号，本地 > 线上才发）
-#      插件上架后 xbrowser.dev 网站数据自动更新（服务端 DB 驱动，无需部署前端）
 #
-# 所需 secrets：XBROWSER_MARKETPLACE_TOKEN（插件上架）。npm 发布走 Trusted Publishing（OIDC），
+# 插件只由 dyyz1993/xbrowser-plugins 发布，CLI 的 .xcli/plugins 仅供回滚。
+# npm 发布走 Trusted Publishing（OIDC），
 #   不用 NPM_TOKEN（需要 environment production + permissions id-token: write + node 24）。
 
 on:
@@ -24,17 +23,13 @@ on:
         type: boolean
         default: false
       gate_only:
-        description: '只验证审批门：跳过 tag/npm/marketplace，但执行真实 production gate'
+        description: '只验证审批门：跳过 tag/npm，但执行真实 production gate'
         type: boolean
         default: false
       notify_run_id:
         description: '仅向已有审批 run 重发 Drel 通知（不跑测试/发布）'
         type: string
         default: ''
-      skip_marketplace:
-        description: '跳过插件上架（仅发 npm）'
-        type: boolean
-        default: false
 
 concurrency:
   group: release-${{ github.ref }}
@@ -140,6 +135,8 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install chromium
       - run: npm run build
+      - name: Smoke test the packaged CLI and plugin starters
+        run: node --test tests/release/*.test.mjs
       - run: npm link
       - run: npm run typecheck
       - run: npm run lint
@@ -160,7 +157,7 @@ jobs:
             npm run test:e2e
           fi
         env:
-          XBROWSER_REGISTRY: https://marketplace.xbrowser.dev
+          XBROWSER_REGISTRY: https://xbrowser.dev
           XBROWSER_CHROMIUM_PATH: ''
           PLAYWRIGHT_BROWSERS_PATH: /home/runner/.cache/ms-playwright
       # 产物冒烟：验证构建产物能启动（v1.0.3 ESM 事故教训）
@@ -367,38 +364,10 @@ jobs:
           echo "sha=${{ github.sha }}"
           echo "No npm, marketplace, tag, or release command is defined in this job."
 
-  # ── 发布 2：变更插件自动上架 marketplace ────────────────────────────
-  # 本地插件版本 > 线上版本的自动 publish；插件上架后 xbrowser.dev 数据
-  # 自动更新（服务端 DB 驱动）。跳过条件：手动 dispatch 勾选 skip_marketplace。
-  publish-marketplace:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    needs: publish-npm
-    # 只由手动 skip_marketplace 控制——npm 已发布（重打 tag 幂等跳过）时
-    # 插件上架仍要跑（补上架场景，v1.33.0 实测踩过）
-    if: ${{ !github.event.inputs.skip_marketplace }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm run build
-
-      - name: Publish changed plugins to marketplace
-        env:
-          XBROWSER_MARKETPLACE_TOKEN: ${{ secrets.XBROWSER_MARKETPLACE_TOKEN }}
-          https_proxy: ''
-          http_proxy: ''
-        run: |
-          set -e
-          node scripts/release/publish-plugins.mjs
-
   # ── 汇总：发布失败时的显式中止标记 ─────────────────────────────────
   release-summary:
     runs-on: ubuntu-latest
-    needs: [verify, test, publish-npm, publish-marketplace, approval-gate]
+    needs: [verify, test, publish-npm, approval-gate]
     # Renotify is a notification-only dispatch for an existing run. It has no
     # release jobs by design and must not be summarized as a failed release.
     if: always() && inputs.notify_run_id == ''
@@ -408,7 +377,7 @@ jobs:
       - name: Result
         id: verdict
         run: |
-          echo "verify=${{ needs.verify.result }} test=${{ needs.test.result }} npm=${{ needs.publish-npm.result }} marketplace=${{ needs.publish-marketplace.result }} approval-gate=${{ needs.approval-gate.result }} dry_run=${{ inputs.dry_run }} gate_only=${{ inputs.gate_only }}"
+          echo "verify=${{ needs.verify.result }} test=${{ needs.test.result }} npm=${{ needs.publish-npm.result }} approval-gate=${{ needs.approval-gate.result }} dry_run=${{ inputs.dry_run }} gate_only=${{ inputs.gate_only }}"
           if [ "${{ needs.verify.result }}" != "success" ] || [ "${{ needs.test.result }}" != "success" ]; then
             echo "all_green=false" >> "$GITHUB_OUTPUT"
             echo "::error::release 未完成（见上）"
@@ -438,13 +407,13 @@ jobs:
   release-evidence:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [verify, test, publish-npm, publish-marketplace, release-summary]
+    needs: [verify, test, publish-npm, release-summary]
     # A skipped job skips every job after it in the dependency chain unless that job opts out.
     # approval-gate is skipped whenever the production gate was approved on the deployment itself,
     # and that skip travelled through release-summary to here: no GitHub Release was created for
     # any release from v1.35.0 to v1.48.0 (reproduced with a probe workflow, 2026-12-09). With
     # !cancelled() this job is evaluated instead of skipped, so the stages it needs are named.
-    if: ${{ !cancelled() && needs.release-summary.outputs.all_green == 'true' && needs.publish-npm.result == 'success' && needs.publish-marketplace.result == 'success' && inputs.gate_only != true }}
+    if: ${{ !cancelled() && needs.release-summary.outputs.all_green == 'true' && needs.publish-npm.result == 'success' && inputs.gate_only != true }}
     permissions:
       contents: write
     steps:
@@ -482,14 +451,13 @@ jobs:
 
           ## 流水线证据
 
-          tag 驱动：verify → test → npm → marketplace。
+          tag 驱动：verify → test → npm。
 
           | 阶段 | 结果 |
           |---|---|
           | verify（tag=版本） | ✅ |
           | test（typecheck/lint/build/全量/e2e/冒烟） | ✅ |
           | publish-npm | ✅（@xbrowser/cli@${VERSION}，OIDC provenance） |
-          | publish-marketplace | ${{ needs.publish-marketplace.result }} |
 
           **附件说明**
           - \`xbrowser-cli-${VERSION}.tgz\` — npm 包本体（下载后可本地安装审计）

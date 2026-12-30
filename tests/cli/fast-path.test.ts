@@ -1,9 +1,19 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createServer, type Server } from 'node:http';
-import { parseFastBrowserCommand, parseFastChain, tryFastPath } from '../../src/cli/fast-path.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parseFastBrowserCommand, parseFastChain, parseFastManifest, tryFastPath } from '../../src/cli/fast-path.js';
 import { version as cliVersion, buildId as cliBuildId } from '../../src/version.js';
 
 describe('parseFastBrowserCommand (#582)', () => {
+  it.each(['text', 'html'])('keeps the selector for %s on the warm path', command => {
+    for (const args of [['h1'], ['-s', 'h1'], ['--selector', 'h1']]) {
+      expect(parseFastBrowserCommand([command, ...args])).toMatchObject({ command, params: { selector: 'h1' } });
+    }
+    expect(parseFastBrowserCommand([command, '--unknown'])).toBeNull();
+  });
+
   it('parses common zero-arg and single-command browser invocations', () => {
     expect(parseFastBrowserCommand(['--session', 's1', 'title'])).toMatchObject({
       command: 'title',
@@ -147,6 +157,29 @@ describe('parseFastBrowserCommand (#582)', () => {
   });
 });
 
+describe('parseFastManifest', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('limits the warm route to canonical JSON job files with supported flags', () => {
+    const argv = ['run', './jobs.json', '--json'];
+    expect(parseFastManifest(argv)).toEqual({ file: './jobs.json', limit: undefined });
+    expect(parseFastManifest([...argv, '--parallel', '2'])).toEqual({ file: './jobs.json', limit: 2 });
+    expect(parseFastManifest(['run', 'jobs.json', '--parallel', '8', '--json'])?.limit).toBe(8);
+    for (const args of [['--parallel', '9'], ['--bridge'], ['--full'], ['--help'], ['--session', 'other'], ['--yaml'], ['--json']]) {
+      expect(parseFastManifest([...argv, ...args])).toBeNull();
+    }
+    for (const args of [['run', 'jobs.json'], ['run', 'jobs.yaml', '--json'], ['run', '--help', '--json']]) {
+      expect(parseFastManifest(args)).toBeNull();
+    }
+  });
+
+  it.each([['XBROWSER_CDP', 'http://127.0.0.1'], ['XBROWSER_FAST_PATH', 'off'], ['XBROWSER_FAST_CHAIN', 'off']])(
+    'respects %s', (key, value) => {
+      vi.stubEnv(key, value);
+      expect(parseFastManifest(['run', 'jobs.json', '--json'])).toBeNull();
+    });
+});
+
 describe('tryFastPath (#582)', () => {
   let server: Server | undefined;
   let port = 0;
@@ -162,6 +195,41 @@ describe('tryFastPath (#582)', () => {
     if (server) {
       await new Promise<void>((resolve) => server!.close(() => resolve()));
       server = undefined;
+    }
+  });
+
+  it('never redispatches a manifest after an RPC failure or starts dependent jobs', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'xb-fast-'));
+    try {
+      const file = join(root, 'jobs.json');
+      const first = { session: 'acct-east', title: 'check', chain: 'title', handoffTimeoutSec: 7 };
+      writeFileSync(file, JSON.stringify({ jobs: [first, { session: 'acct-south', chain: 'title', dependsOn: ['acct-east'] }] }));
+      const calls: unknown[] = [];
+      server = createServer((req, res) => {
+        res.setHeader('Content-Type', 'application/json');
+        if (req.url === '/health') {
+          res.end(JSON.stringify({ status: 'ok', version: cliVersion, buildId: cliBuildId }));
+          return;
+        }
+        let body = '';
+        req.on('data', chunk => { body += chunk; });
+        req.on('end', () => {
+          calls.push(JSON.parse(body));
+          res.end(JSON.stringify({ success: false, message: 'stopped after first step' }));
+        });
+      });
+      await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve));
+      process.env.XBROWSER_DAEMON_PORT = String((server.address() as { port: number }).port);
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      expect(await tryFastPath(['run', file, '--parallel', '2', '--json'])).toBe('fast:daemon:run');
+      expect(process.exitCode).toBe(1);
+      expect(calls).toMatchObject([{ method: 'session:run', params: first }]);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({
+        success: false, data: { jobs: [{ success: false }, { success: false, skipped: true }] },
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

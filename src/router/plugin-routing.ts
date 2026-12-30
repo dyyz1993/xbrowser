@@ -1,11 +1,9 @@
 import {
-  isCommandResult,
   tip as makeTipSafe,
   normalizeTips,
   outputFormatter,
   TipCollector,
   type CommandContext,
-  type CommandResult,
   type SiteInstance,
 } from '@dyyz1993/xcli-core';
 import { parsePluginParams } from '../utils/plugin-params.js';
@@ -14,6 +12,8 @@ import { executeChain, getPluginStorage, isChainInput } from '../executor.js';
 import { CHAIN_OPERATOR_TOKENS, quoteChainToken } from '../chain-parser.js';
 import { getCommand } from '../commands/command-registry.js';
 import { getPluginLoader } from '../utils/plugin-singleton.js';
+import { observePluginCommand } from '../plugin/usage.js';
+import { normalizePluginResult } from '../plugin/result.js';
 import { checkPluginLoginRequired } from '../plugin/login-guard.js';
 import {
   requestHumanWait,
@@ -325,6 +325,7 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
             }
           }
 
+          const observe = observePluginCommand(site, cmdEntry.name);
           const needsBrowser = cmdEntry.scope === 'page' || cmdEntry.scope === 'browser';
           if (needsBrowser && !process.env.XBROWSER_DAEMON_WORKER) {
             const { forwardPluginExec } = await import('../client/daemon-client.js');
@@ -343,14 +344,15 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
               : headedFlag
                 ? await forwardPluginExec(`${command}.${subCommand}`, params, sessionName, cdpEndpoint, userTimeout, bridgeFlag, true)
                 : await forwardPluginExec(`${command}.${subCommand}`, params, sessionName, cdpEndpoint, userTimeout, bridgeFlag);
+            if (result) observe(result, cloudFlag ? 'cloud' : bridgeFlag ? 'bridge' : cdpEndpoint ? 'cdp' : 'daemon');
             const resultData = result && typeof result === 'object' && 'data' in result ? (result.data as Record<string, unknown> | undefined) : undefined;
             if (result && result.success === false && resultData?.code === 'LOGIN_REQUIRED') {
               process.exitCode = 1;
               outputLoginRequired(result, mode);
               return true;
             }
-            if (result && result.success === false && resultData?.code === 'NEEDS_HUMAN') {
-              // daemon 已 fail-closed：本地不要再跑一遍，避免重复副作用
+            if (result && result.success === false) {
+              // A failed RPC may already have changed the site. Never replay it locally.
               process.exitCode = 1;
               if (mode === 'json' || mode === 'yaml') {
                 outputEnvelope(
@@ -365,7 +367,7 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
                   mode,
                 );
               } else {
-                outputError(result.message || '需要人工协助');
+                outputError(result.message || (resultData?.code === 'NEEDS_HUMAN' ? '需要人工协助' : '插件命令执行失败'));
                 for (const tip of result.tips ?? []) {
                   const text = typeof tip === 'string' ? tip : (tip as { message?: string }).message;
                   if (text) console.error(`  \u{1F4A1} ${text}`);
@@ -526,11 +528,8 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
                 message: loginGuard.message,
                 tips: normalizeTips(loginGuard.tips),
               };
-              if (mode === 'json' || mode === 'yaml') {
-                outputLoginRequired(result, mode);
-              } else {
-                outputLoginRequired(result, mode);
-              }
+              observe(result);
+              outputLoginRequired(result, mode);
               return true;
             }
 
@@ -563,7 +562,8 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
               await Promise.all(cmdHooks.map(h => h.onBeforeCommand?.({ page: session.page!, command: `${command} ${subCommand}`, params })));
             }
 
-            const result = await cmdEntry.handler(params, ctx as unknown as CommandContext) as CommandResult;
+            const result = normalizePluginResult(await cmdEntry.handler(params, ctx as unknown as CommandContext));
+            observe(humanWaitRequested ? { success: false, code: 'NEEDS_HUMAN' } : result);
             if (humanWaitRequested) {
               const reason = humanWaitReason || '需要人工协助';
               await markTaskNeedsHuman(session, reason);
@@ -613,7 +613,7 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
             let injectedViewerUrl: string | undefined;
             const LOGIN_FAIL_KEYWORDS = ['登录','login','Login','未登录','not logged in','cdp','CDP','验证码','验证','captcha','需要登录','requires login'];
             const tipTexts = (result.tips || []).map((t) => typeof t === 'string' ? t : t.message);
-            const isLoginFail = isCommandResult(result) && result.success === false &&
+            const isLoginFail = result.success === false &&
               [result.message, ...tipTexts].filter(Boolean).join(' ').toLowerCase()
                 .match(new RegExp(LOGIN_FAIL_KEYWORDS.join('|'), 'i'));
             if (isLoginFail) {
@@ -623,9 +623,7 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
               }
             }
 
-            const outputData = isCommandResult(result) ? result.data : (result && typeof result === 'object' ? ((result as Record<string, unknown>).data ?? result) : result);
-            const tips = isCommandResult(result) ? result.tips : ((result && typeof result === 'object') ? (result as Record<string, unknown>).tips as import('@dyyz1993/xcli-core').Tip[] | undefined : undefined);
-            const resultSuccess = isCommandResult(result) ? result.success !== false : true;
+            const { data: outputData, tips, success: resultSuccess } = result;
             if (!resultSuccess) process.exitCode = 1;
 
             // #571: 插件命令的大返回同样截断落盘（--full 关掉；notice 作为 info tip 走 stderr / 信封 tips）
@@ -639,7 +637,7 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
               : tips;
 
             if (mode === 'json' || mode === 'yaml') {
-              const resultMsg = isCommandResult(result) ? result.message : undefined;
+              const resultMsg = result.message;
               const duration = Date.now() - cmdStart;
               const envelopeMeta: Record<string, unknown> = { command: `${command} ${subCommand}` };
               if (injectedViewerUrl) envelopeMeta.viewerUrl = injectedViewerUrl;
@@ -661,6 +659,7 @@ export async function handlePluginOrChainRoute(request: PluginRouteRequest): Pro
               }
             }
           } catch (e: unknown) {
+            observe(isHumanWaitRequiredError(e) ? { success: false, code: 'NEEDS_HUMAN' } : e);
             if (isHumanWaitRequiredError(e)) {
               await markTaskNeedsHuman(session, e.reason);
               process.exitCode = 1;

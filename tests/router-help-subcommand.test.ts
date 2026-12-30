@@ -106,13 +106,14 @@ describe('help 子命令（#564）', () => {
 // 两个子命令没写进去——发出去的 v1.51.0 里，帮助中找不到它们（文档和 README 里都有）。
 describe('`xbrowser plugin --help`', () => {
   it('lists update and marketplace among the plugin sub-commands', async () => {
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const logSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     try {
       await routeCommand(['plugin', '--help']);
 
       const text = logSpy.mock.calls.map((call) => call.join(' ')).join('\n');
       expect(text).toContain('update');
       expect(text).toContain('marketplace');
+      expect(text).toContain('validate <directory> [--publish]');
     } finally {
       logSpy.mockRestore();
     }

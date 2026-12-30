@@ -1,4 +1,5 @@
 import type { BrowserContext, Page } from '../browser-shim.js';
+import { accountRouteError, localAccount } from './local-accounts.js';
 import { createBrowser } from './connection.js';
 import { findSession } from './lifecycle.js';
 import { waitForFingerprintToSettle } from '../cloud/page-ready.js';
@@ -54,6 +55,10 @@ export async function createSessionImpl(
   // Enforce name uniqueness: close any existing session with the same name.
   // A session name is a unique identifier — there can be only one per name.
   const existing = findSession(name);
+  const account = localAccount(name);
+  if (options?.localAccount || account || existing?.account) {
+    if (!account || options?.localAccount !== name || existing) throw accountRouteError(name);
+  }
   if (existing) {
     deps.logSessionEvent('replace_session', `name="${name}" id="${existing.id}" — closing existing session before creating new one`);
     await deps.closeSessionByName(name);
@@ -66,7 +71,20 @@ export async function createSessionImpl(
 
   let reusedExistingPage = false;
   let cloudLogins: LoginSyncOutcome[] | undefined;
-  if (isCDP) {
+  if (account) {
+    // newContext() is incognito. Use the default context of this account's
+    // own headless process so Chromium, not xbrowser, persists site storage.
+    try {
+      await b.discoverContexts();
+      context = b.contexts()[0];
+      if (!context || b.contexts().length !== 1) throw new Error('无法确认独立账号的浏览器上下文。');
+      page = context.pages().find((p) => p.url() === 'about:blank') ?? await context.newPage();
+      await page.setViewportSize({ width: 1280, height: 800 });
+    } catch (error) {
+      await b.close().catch(() => {});
+      throw error;
+    }
+  } else if (isCDP) {
     // Defense (2026-08-15 rung-2, browser-agent-product 真实站点冒烟):
     // attach 后 contexts 枚举出的 page 的 url() 可能为 null（内部 target info
     // 异步填充，实测 5s 内不出现）——原固定 sleep 500ms×2 后页面匹配全落空 →
@@ -207,7 +225,7 @@ export async function createSessionImpl(
           targetPage = existing;
         } else {
           targetPage = await context.newPage();
-          await targetPage.goto(matchTarget.url, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+          if (!options?.deferNavigation) await targetPage.goto(matchTarget.url, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
         }
       }
     }
@@ -251,7 +269,7 @@ export async function createSessionImpl(
     page = await context.newPage();
   }
 
-  if (url && page.url() !== url) {
+  if (url && !options?.deferNavigation && page.url() !== url) {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
   }
 
@@ -260,6 +278,7 @@ export async function createSessionImpl(
     context,
     page,
     browser: b,
+    ...(account ? { account } : {}),
     isCDP,
     cdpEndpoint: options?.cdpEndpoint,
     ...(isCDP ? { reusedExistingPage } : {}),

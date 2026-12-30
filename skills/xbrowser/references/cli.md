@@ -79,6 +79,8 @@ xbrowser preview --session s1  # Preview specific session
 ```bash
 xbrowser plugin search <站点>                      # 搜已装的、市场上的和 npm 上的
 xbrowser plugin install <名字>                     # 裸名字先问市场，没有再按 npm 包名装
+xbrowser plugin check <名字> --json                # 只读核对版本、环境要求和本地运行记录
+xbrowser plugin check --offline                    # 跳过市场查询，检查本地所有安装
 xbrowser plugin update                             # 只检查：哪些插件有新版本
 xbrowser plugin update <名字>                      # 才真的更新；--all 是全部
 xbrowser plugin marketplace list                   # 市场列表，按查找顺序
@@ -90,5 +92,6 @@ XBROWSER_PLUGIN_AUTO_INSTALL=off xbrowser <名字> <命令>   # 只给这一次�
 
 - 多个市场**按顺序查**，第一个有这个插件的市场就是来源；一个市场挂了不影响问下一个。只有**官方市场**（`xbrowser.dev` 及其子域）上 `approved` 的条目才算已审核，第三方市场的 `approved` 不算。
 - 更新时新版本要的权限比现在装着的多（访问面变大），不直接换，要加 `--yes`。
+- **判断是否仍可用**。先查 `plugin check`。`outdated` 表示有更高版本，`runtime.state=suspect` 表示同一命令在 7 天内连续至少 3 次出现结构异常。登录、人工确认、限流和缺少记录都不能证明插件失效。查看 `runtime.commands`，避免用有副作用的命令反复试跑。旧版 CLI 没有 `check` 时，用不带名字的 `plugin update` 只查版本。
 - **按需安装**（`plugins.autoInstall`，默认开）：敲 `xbrowser <名字> <命令>`，名字不是已装的插件、也不是内置命令时，先问市场（最多 3 秒），有就装、加载进当前进程，命令照常执行，stderr 说一声装了什么。访问闸门照旧：拦下时不装（要确认的插件不会自动装上），文本模式在 stderr 写一行 `插件 "<名字>" 需要你确认才能装：xbrowser plugin install <名字> --yes`；`--json` / `--yaml` 下不写 stderr，这句在那条「未知命令」的报错里。市场没列出、挂了、超时（3 秒内没答就当没有），就照常报未知命令。在终端里闸门会先问一句 `Install "<名字>" anyway? [y/N]`（和 `xbrowser plugin install` 一样）：答 y 照常装上，答 n 给这一行。
 - 按需安装只管 `xbrowser <名字> …` 这一种敲法：带引号的整条命令链和 stdin 里的命令不经过它，那种写法下先把插件装好。

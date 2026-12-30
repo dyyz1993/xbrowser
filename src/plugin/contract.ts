@@ -1,3 +1,4 @@
+import { reflectV4Fields, summarizeV4Result } from './zod-v4.js';
 import {
   unwrapZod,
   fieldsFromZodObjectReflected,
@@ -97,7 +98,7 @@ export function buildCommandContract(command: CommandLike, options: { siteRequir
 }
 
 export function fieldsFromZodObject(schema: unknown): PluginFormField[] {
-  const reflected = fieldsFromZodObjectReflected(schema);
+  const reflected = reflectV4Fields(schema) ?? fieldsFromZodObjectReflected(schema);
   return reflected.map(field => {
     const widget = widgetFor(field.type, field.enum);
     return {
@@ -158,6 +159,8 @@ function widgetFor(type: string, enumValues: string[] | undefined): PluginFormWi
 }
 
 function summarizeZod(schema: unknown): unknown {
+  const v4 = summarizeV4Result(schema);
+  if (v4 !== undefined) return v4;
   const unwrapped = unwrapZod(schema);
   if (unwrapped.typeName === 'ZodArray') {
     const def = (unwrapped.schema as ZodLike)?._def;

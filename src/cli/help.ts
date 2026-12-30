@@ -47,8 +47,8 @@ Commands:
   waitFor --text <t>                Wait for text/url/selector predicate
   title                             Get page title
   url                               Get current URL
-  html [--selector <sel>]           Get HTML content
-  text [--selector <sel>]           Get text content
+  html [selector]                   Get HTML content
+  text [selector]                   Get text content
   find <strategy> <value> [--action click|fill|hover]  Find element by text/role/label
 
   set-viewport <width> <height>     Set viewport size
@@ -100,14 +100,21 @@ Commands:
   plugin install <source>           Install plugin
   plugin uninstall <name>           Uninstall plugin
   plugin list                       List plugins
+  plugin check [name] [--offline]   Check plugin versions, compatibility and recent local results
   plugin reload <name>              Reload plugin
-  create <name> --template <type>   Create plugin
+  create <name> [--template <type>]  Create plugin (try --template hello)
   serve [--port <p>] [--host <h>] [--token <t>] [--cors-origins <csv>] Start HTTP server (loopback by default)
   remote <url> [command] [--token <t>] Execute on remote server
   run <file> [--headless]           Execute commands from a text file
-  run <jobs.json> [--parallel N]    Run named headless jobs concurrently
-  viewer [--name <n>]               Generate viewer URL
-  overview [--port <n>]             Print the visual session overview URL (/sessions)
+  run <jobs.json> [--parallel N]    Run named jobs with optional dependsOn
+                                    Local account job step: guard <key> assert.assert
+                                    --type count --selector "ul li" --expected 4
+  viewer [--session <name>]         Print the Viewer or local account URL
+  overview [--port <n>]             Local browser panel, accounts and handoff (/sessions)
+  session handoff <name>            Print the link to take over a browser
+  session events <name> [cursor] [seconds]  Read handoff and workflow events (0–25s)
+  session work <name>               List local flows, queued tasks and plugin timings
+  session queue <name> <steps...>   Enqueue flow keys or review steps
   skill [name] [--list] [--json]   Print the agent guide, or one of its references
   cloud status|sessions|release|gc  极云浏览器 account: credits, live sessions, release them
   console-panel [--port <n>]       Readonly Console Facade overview

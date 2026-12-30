@@ -58,7 +58,7 @@ vi.mock('../../src/utils/plugin-singleton.js', () => ({
 }));
 
 vi.mock('../../src/builtins/index.js', () => ({
-  allBuiltins: [],
+  createBuiltin: { execute: async () => { throw new Error('Usage: xbrowser create <name>'); } },
   handlePluginHelp: vi.fn(() => 'plugin help text'),
 }));
 
@@ -524,10 +524,10 @@ describe('plugin-routes', () => {
 
 
   describe('handlePlugin - default', () => {
-    it('should show help for unknown subcommand', async () => {
+    it('should show help with no subcommand', async () => {
       const consoleSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
 
-      await handlePlugin(['unknown-sub'], {}, 'text');
+      await handlePlugin([], {}, 'text');
 
       expect(consoleSpy.mock.calls.map((c) => String(c[0])).join('')).toContain('plugin help text');
       consoleSpy.mockRestore();
@@ -535,16 +535,20 @@ describe('plugin-routes', () => {
   });
 
   describe('handleCreate', () => {
-    it('should output error when no name provided', () => {
-      expect(() => handleCreate([], {})).toThrow();
+    it('should output error when no name provided', async () => {
+      await handleCreate([], {}, 'json');
+      expect(mockOutputEnvelope).toHaveBeenCalledWith(
+        expect.objectContaining({ success:false, message:expect.stringContaining('Usage:') }),
+        {command:'create'}, 'json',
+      );
     });
   });
 
   describe('handleDaemon', () => {
-    it('should show usage for unknown daemon subcommand', () => {
+    it('should show usage for bare daemon command', () => {
       const consoleSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
 
-      handleDaemon(['unknown'], {}, 'text');
+      handleDaemon([], {}, 'text');
 
         expect(
           consoleSpy.mock.calls.map((c) => String(c[0])).join(''),
@@ -714,39 +718,21 @@ describe('plugin-routes', () => {
   });
 
 
-  describe('handlePlugin - publish/register/login/whoami/logout', () => {
-    // Marketplace publisher was removed in 216f151; these subcommands must
-    // report the removal honestly instead of redirecting to a non-existent
-    // `xbrowser marketplace` command.
-    it('should report removal for publish', async () => {
-      await expect(
-        handlePlugin(['publish'], {}, 'json')
-      ).rejects.toThrow('"plugin publish" is no longer available');
-    });
+  it.each(['publish','login','register','whoami','logout'])('explains the replacement for plugin %s', async sub => {
+    await handlePlugin([sub], {}, 'json');
+    expect(mockOutputEnvelope).toHaveBeenCalledWith(
+      expect.objectContaining({success:false, message:expect.stringContaining('https://xbrowser.dev/zh/publish')}),
+      {command:'plugin ' + sub}, 'json',
+    );
+  });
 
-    it('should report removal for register', async () => {
-      await expect(
-        handlePlugin(['register'], {}, 'text')
-      ).rejects.toThrow('"plugin register" is no longer available');
-    });
-
-    it('should report removal for login', async () => {
-      await expect(
-        handlePlugin(['login'], {}, 'text')
-      ).rejects.toThrow('"plugin login" is no longer available');
-    });
-
-    it('should report removal for whoami', async () => {
-      await expect(
-        handlePlugin(['whoami'], {}, 'json')
-      ).rejects.toThrow('"plugin whoami" is no longer available');
-    });
-
-    it('should report removal for logout', async () => {
-      await expect(
-        handlePlugin(['logout'], {}, 'text')
-      ).rejects.toThrow('"plugin logout" is no longer available');
-    });
+  it.each(['plugin','daemon'])('reports an unknown %s subcommand as an error', async command => {
+    if(command==='plugin') await handlePlugin(['typo'], {}, 'json');
+    else handleDaemon(['typo'], {}, 'json');
+    expect(mockOutputEnvelope).toHaveBeenCalledWith(
+      expect.objectContaining({success:false,message:expect.stringContaining('typo')}),
+      {command:command + ' typo'}, 'json',
+    );
   });
 
   describe('handleDaemon - start/stop', () => {

@@ -1,10 +1,10 @@
 # xbrowser
 
-> **Scraping a page, filling in a form, or grabbing a screenshot shouldn't take a Playwright project — environment setup, a script, and selectors to maintain.**
-> **xbrowser turns each one into a single command line.** No code to write: run it in your terminal, chain steps together, or let your AI agent call it.
->
-> **抓取一个页面、填写一张表单、截一张图，不该为此搭一个 Playwright 工程——配环境、写脚本，还要长期维护选择器。**
-> **xbrowser 把每一件事都变成一行命令。** 不用写代码：终端里直接跑，多步用命令链串起来，也可以让 AI Agent 直接调用。
+Open a page, inspect it, save a screenshot or run a plugin from your terminal. Each command can reuse a named Chrome session. Use the same tools from Node.js, HTTP or an AI agent.
+
+用一条命令打开网页、读取内容、保存截图。多步操作可以复用同一个浏览器会话，还可以写成插件，在命令行和程序中调用。
+
+[快速开始](docs/quickstart.md) · [完整文档](https://docs.xbrowser.dev) · [插件市场](https://xbrowser.dev/zh/marketplace) · [编写插件](docs/plugin-guide.md) · [Node.js API](docs/api.md)
 
 [![CI Status](https://github.com/dyyz1993/xbrowser/workflows/CI/badge.svg)](https://github.com/dyyz1993/xbrowser/actions)
 [![codecov](https://codecov.io/gh/dyyz1993/xbrowser/branch/master/graph/badge.svg)](https://codecov.io/gh/dyyz1993/xbrowser)
@@ -13,28 +13,32 @@
 
 ## Features
 
+- **[Local browser panel](docs/browser-panel.md)** — Run `xbrowser overview` to manage isolated accounts, take over one browser and return its next step to the agent.
+
 - **One command instead of a script** — 62 built-in commands (`scrape`, `click`, `fill`, `search`, `screenshot`, …), each a one-liner
 - **Command chains** — string steps together with `&&`, `->`, `,`, `+`, `||`, or pipe and heredoc a whole workflow
 - **Loops that look at the page** — `xbrowser code` runs one script where every `xb` call is a command: scroll, read, until nothing new appears, in one call ([docs/code.md](docs/code.md))
 - **Record & replay** — record a flow once to YAML, replay it in CI or export it as a standalone Playwright script; stale selectors re-resolve themselves ([self-healing replay](docs/recording.md))
-- **117 site plugins + built-in packs** — publish, search, and collect on real sites (Dev.to, Juejin, CSDN, GitHub, …), one plugin per site: `xbrowser plugin install <name>`, or scaffold your own with `xbrowser create my-plugin`
+- **[Site plugins](https://github.com/dyyz1993/xbrowser-plugins) and built-in packs** — publish, search, and collect on real sites (Dev.to, Juejin, CSDN, GitHub, …), one plugin per site: `xbrowser plugin install <name>`, or scaffold your own with `xbrowser create my-plugin --template hello`
 - **Built for AI agents** — built-in MCP server (`xbrowser mcp`), `--json` output, token-friendly page snapshots
 - **Use the browser you already have** — attach to a running Chrome over CDP and keep your logins; multi-session, daemon mode, and a [stealth layer](docs/stealth.md)
 
 ## 特性
 
+- **[多浏览器工作台](docs/browser-panel.md)** — 用 `xbrowser overview` 打开本机面板。账号独立登录，后台运行，接管其中一个时其余任务可继续。
+
 - **一条命令替代一个脚本** — 62 个内置命令（`scrape`、`click`、`fill`、`search`、`screenshot` 等），每个都是一行
 - **命令链** — 用 `&&`、`->`、`,`、`+`、`||` 串联多步，整条流程也可以走管道和 Heredoc
 - **会看页面的循环** — `xbrowser code` 跑一段脚本，每次 `xb` 调用就是一条命令：滚一页、读一次、读到没有新的为止，只占一次调用（[docs/code.md](docs/code.md)）
 - **录制 / 回放** — 录一次存成 YAML，CI 里随时回放，也可导出成独立的 Playwright 脚本；选择器失效会自动重新定位（[自愈回放](docs/recording.md)）
-- **117 个站点插件 + 内置插件包** — 在真实站点上发布、搜索、采集（Dev.to、掘金、CSDN、GitHub 等），一个站点一个插件：`xbrowser plugin install <name>` 安装，或用 `xbrowser create my-plugin` 脚手架写自己的
+- **[站点插件](https://github.com/dyyz1993/xbrowser-plugins)和内置命令包** — 在真实站点上发布、搜索、采集（Dev.to、掘金、CSDN、GitHub 等），一个站点一个插件：`xbrowser plugin install <name>` 安装，或用 `xbrowser create my-plugin --template hello` 脚手架写自己的
 - **为 AI Agent 而生** — 内置 MCP Server（`xbrowser mcp`）、`--json` 输出、对 token 友好的页面快照
 - **复用你已有的浏览器** — 通过 CDP 连接正在运行的 Chrome、保留登录态；多会话并行、Daemon 常驻、[Stealth 伪装层](docs/stealth.md)
 
 ## Quick start
 
 ```bash
-# Install — needs Node.js >= 18 and a local Chrome or Chromium (auto-detected on macOS/Linux)
+# Install — needs Node.js >= 20.18.1 and a local Chrome or Chromium (auto-detected on macOS/Linux)
 npm install -g @xbrowser/cli
 
 # Three steps, one line, zero scripts
@@ -100,9 +104,9 @@ xbrowser search "playwright alternative 2025" --engine bing --recency month
 **Browser Automation for AI Agents**
 ```bash
 # Record browser actions, replay in CI/CD
-xbrowser record start --url https://example.com --name my-flow
-# …click through the flow in the browser, then:
-xbrowser record stop --output workflow.yaml
+xbrowser record start --url https://example.com --session my-flow
+xbrowser click a --session my-flow
+xbrowser record stop --session my-flow --output workflow.yaml
 xbrowser replay workflow.yaml
 
 # Chain commands for complex workflows
@@ -141,11 +145,11 @@ The full write → cover → publish loop that promotes xbrowser is itself built
 npm install -g @xbrowser/cli
 ```
 
-> ⚠️ **正确的包名是 `@xbrowser/cli`**（scoped package）。`xbrowser`（无 scope）和 `@dyyz1993/xbrowser` 都不是最新版本。
+安装包名为 `@xbrowser/cli`。运行 `xbrowser --version` 和 `xbrowser plugin list --json` 确认当前终端能加载 CLI。
 
 ### 最低要求
 
-- Node.js >= 18
+- Node.js >= 20.18.1
 - Chromium 或 Google Chrome（自动探测 macOS / Linux 常见路径，优先 `/Applications/Chromium.app/Contents/MacOS/Chromium`；其它路径用环境变量 `XBROWSER_CHROMIUM_PATH` 指定）
 
 ### 第一次使用
@@ -167,6 +171,19 @@ xbrowser screenshot
 # 关闭会话
 xbrowser session close
 ```
+
+### 多账号与人工接管
+
+运行 `xbrowser overview`，在本机打开输出的 `/sessions` 链接。点「新建浏览器」，给第一个账号填标识 `east`。接管完成登录后，交还给 Agent 使用。
+
+```bash
+xbrowser --session acct-east title
+xbrowser session handoff acct-east
+```
+
+接管需进入全屏。退出全屏会结束本次操作，未确认任务保持暂停。点「交还 Agent 继续」才会放行。可把「展开筛选 → 本月」等操作保存到流程库，明确授权后由 `jobs.json` 中的 `assist monthly` 在匹配时复用。`handoff` 始终由人完成。详见[任务编排、操作复用与异常恢复](docs/browser-panel.md)。
+
+在「资产中心」选择账号、运行检查，按执行记录查看初检、回放、复检和人工等待耗时。托管任务中的 `guard` 可以调用已安装的 `assert.assert` 1.0.0 验证数量或可见性。条件未满足时尝试一次已授权的操作，需要时等人接管。原检查通过后才继续。参见[用文档首页演示自动恢复](docs/browser-panel.md#先检查页面再决定是否恢复)。
 
 ### 单行命令链
 
@@ -259,6 +276,11 @@ xbrowser --cdp auto "goto https://example.com , title"
 
 | 命令 | 说明 | 示例 |
 |------|------|------|
+| `overview` | 打印本机多浏览器面板地址 | `xbrowser overview` |
+| `session handoff <name>` | 打印接管入口 | `xbrowser session handoff acct-east` |
+| `session events` | 查看接管和任务事件 | `xbrowser session events acct-east --json` |
+| `session work` | 查看本机流程和队列 | `xbrowser session work acct-east --json` |
+| `session queue` | 排入流程与人工确认 | `xbrowser session queue acct-east monthly review` |
 | `session close` | 关闭当前会话 | `xbrowser session close` |
 | `session close --session work` | 关闭指定会话 | `xbrowser session close --session work` |
 | `session close --all` | 关闭所有会话 | `xbrowser session close --all` |
@@ -412,7 +434,7 @@ xbrowser 会在本地记录每次命令尝试（含敲错的命令名和参数�
 - **怎么关**：环境变量 `XBROWSER_USAGE_TELEMETRY=off`，或 `xbrowser config set usage.enabled false`
 - **怎么看**：`xbrowser usage [--days N] [--json]` —— 调用量与失败率按命令、头部失败类别、未知命令排行、写错的参数键排行
 
-## 录制与回放
+### 录制与回放命令
 
 | 命令 | 说明 | 示例 |
 |------|------|------|
@@ -433,63 +455,46 @@ xbrowser 会在本地记录每次命令尝试（含敲错的命令名和参数�
 
 ### 插件管理
 
-| 命令 | 说明 | 示例 |
-|------|------|------|
-| `plugin search <query>` | 搜索已装的、市场上的和 npm 上的插件 | `xbrowser plugin search scraper` |
-| `plugin search <query> --tag <tag>` | 按标签搜索 | `xbrowser plugin search ecommerce --tag scraper` |
-| `plugin search <query> --site <site>` | 按站点搜索 | `xbrowser plugin search amazon --site amazon.com` |
-| `plugin install <path>` | 安装插件 | `xbrowser plugin install xbrowser-plugin-scraper` |
-| `plugin install <path> --name my-plugin` | 指定名称安装 | `xbrowser plugin install ./my-plugin --name my-plugin` |
-| `plugin install <path> --force` | 强制重新安装 | `xbrowser plugin install ./my-plugin --force` |
-| `plugin uninstall <name>` | 卸载插件 | `xbrowser plugin uninstall my-plugin` |
-| `plugin list` | 列出已安装插件 | `xbrowser plugin list` |
-| `plugin list --json` | JSON 格式输出 | `xbrowser plugin list --json` |
-| `plugin reload <name>` | 重新加载插件 | `xbrowser plugin reload my-plugin` |
+先在[插件市场](https://xbrowser.dev/zh/marketplace)查看来源、命令、权限与登录要求。安装会加载插件代码，执行前请核对作者、依赖及访问报告。
 
-**插件搜索**：
-
-使用 `xbrowser plugin search` 搜索 xbrowser 兼容插件（已装的、市场上的和 npm 上的）：
-
-```bash
-# 搜索所有插件
-xbrowser plugin search
-
-# 按关键词搜索
-xbrowser plugin search scraper
-
-# 按标签过滤
-xbrowser plugin search --tag ecommerce
-
-# 按站点过滤
-xbrowser plugin search --site amazon.com
-
-# 组合搜索
-xbrowser plugin search scraper --tag data-extraction --limit 10
+```sh
+xbrowser plugin search baidu
+xbrowser plugin info baidu
+xbrowser plugin install baidu --from-marketplace
+xbrowser plugin schema baidu search --json
+xbrowser baidu search --query "TypeScript" --pages 1 --json
 ```
 
-搜索结果会显示插件名称、描述、版本、作者、标签、主页和 npm 链接。
+| 任务 | 命令 |
+| --- | --- |
+| 查已安装插件与市场配置 | `xbrowser plugin list --json`、`xbrowser plugin marketplace list` |
+| 检查本地项目 | `xbrowser plugin validate . --json`、`xbrowser plugin inspect . --json` |
+| 更新自己的测试副本 | `xbrowser plugin install . --force` |
+| 核对已装版本、环境和本地运行记录 | `xbrowser plugin check baidu --json`、`xbrowser plugin check --offline` |
+| 查看可用更新 | `xbrowser plugin update` |
+| 更新或卸载一个插件 | `xbrowser plugin update baidu`、`xbrowser plugin uninstall baidu` |
+
+`xbrowser plugin check` 只读检查所有已安装插件，指定名字也不会更新或执行插件。`--offline` 跳过市场查询。`--strict` 可让待更新、查询失败、版本不可比较、安装异常、不兼容或疑似页面变化返回退出码 1。近期运行结果只取自本地、当前安装的同版本记录，连续结构异常才标为疑似失效。详见[查看检查结果](https://docs.xbrowser.dev/plugins/using-plugins#check)。
+
+裸标识会按配置查找来源。要限定为市场来源，使用 `--from-marketplace`。关闭运行未知命令时的自动安装可用 `xbrowser config set plugins.autoInstall off` 或设置 `XBROWSER_PLUGIN_AUTO_INSTALL=off`。
 
 ### 创建插件
 
-```bash
-# 从模板创建
-xbrowser create my-plugin --template static
-xbrowser create my-plugin --template dynamic
-xbrowser create my-plugin --template login
-xbrowser create my-plugin --template api
+在空工作目录里创建一个离线命令。以下命令仅针对自己生成的项目。确认 `xbrowser create --help` 包含 `hello`。如果已安装版本还没有这个模板，可按[手写示例](https://docs.xbrowser.dev/plugins/plugin-guide)创建。
 
-# 强制覆盖已有目录
-xbrowser create my-plugin --template static --force
+```sh
+xbrowser create hello-local --template hello
+cd hello-local
+npm install
+npm run typecheck
+xbrowser plugin validate . --publish --json
+xbrowser plugin inspect . --json
+xbrowser plugin install .
+xbrowser hello-local hello --name Alice --json
+xbrowser plugin uninstall hello-local
 ```
 
-可用模板：
-
-| 模板 | 说明 | 适用场景 |
-|------|------|----------|
-| `static` | 静态页面采集插件 | 简单页面数据提取 |
-| `dynamic` | 动态交互插件 | 导航 + 交互的复杂场景 |
-| `login` | 带登录/登出的插件 | 需要登录才能访问的站点 |
-| `api` | API 集成插件 | 调用外部 API |
+结果中应包含 `Hello, Alice!`。继续阅读[插件系统](#插件系统)，了解如何声明命令、打包并发布。
 
 ## 命令链语法
 
@@ -575,106 +580,39 @@ claude mcp add xbrowser -- xbrowser mcp
 
 ## 插件系统
 
-### 插件加载顺序
+插件是有独立入口、版本和命令清单的目录。`xbrowser hello-local hello --name Alice` 中，`hello-local` 是站点名，`hello` 是命令名。`--name` 对应输入字段 `name`。
 
-xbrowser 按以下顺序扫描插件目录：
+### 入口示例
 
-1. `./.xcli/plugins/` — 当前目录
-2. `~/.xbrowser/plugins/` — xbrowser 专属全局目录
+把下面的代码放入上面模板的 `index.ts`。在插件目录重新运行 `npm run typecheck` 和 `xbrowser plugin install . --force`，再用 `xbrowser plugin schema hello-local --json` 核对。
 
-同名插件：本地优先于全局，后加载覆盖先加载。
+```ts
+import { ok, type XCLIAPI } from '@dyyz1993/xcli-core'
+import { z } from 'zod/v4'
 
-### 插件结构
-
-```
-.xcli/plugins/<plugin-name>/
-├── index.ts          # 插件入口（必须）
-├── package.json      # 包配置（必须，至少含 name）
-└── README.md         # 说明文档（推荐）
-```
-
-### 插件入口示例
-
-```typescript
-import { z } from 'zod';
-import type { XCLIAPI } from '@dyyz1993/xcli-core';
-
-export default function (xcli: XCLIAPI): void {
-  const site = xcli.createSite({
-    name: 'my-plugin',
-    url: 'https://example.com',
-    description: '我的第一个插件',
-    requiresLogin: false,
-  });
-
-  site.command('scrape', {
-    description: '采集页面数据',
-    scope: 'browser',
-    parameters: z.object({
-      selector: z.string().optional().default('body'),
-    }),
-    examples: [
-      { cmd: 'xbrowser my-plugin scrape', description: '采集页面内容' },
-    ],
-    handler: async (params, ctx) => {
-      const page = (ctx as Record<string, unknown>).page as import('playwright').Page;
-      if (!page) throw new Error('需要浏览器页面');
-
-      const text = await page.evaluate(
-        (sel: string) => document.querySelector(sel)?.textContent ?? '',
-        params.selector
-      );
-
-      return {
-        data: { text },
-        tips: ['采集完成'],
-      };
-    },
-  });
-
-  // 可选：登录/登出
-  site.login(async (ctx) => {
-    const page = (ctx as Record<string, unknown>).page as import('playwright').Page;
-    if (!page) return;
-    await page.goto('https://example.com/login');
-    await page.fill('#username', 'user');
-    await page.fill('#password', 'pass');
-    await page.click('#submit');
-    await ctx.storage.set('auth_token', { loggedIn: true, at: Date.now() });
-  });
-
-  site.logout(async (ctx) => {
-    await ctx.storage.delete('auth_token');
-  });
+export default function register(xcli: XCLIAPI) {
+  const site = xcli.createSite({ name: 'hello-local', url: '' })
+  site.command('hello', {
+    scope: 'project',
+    description: '向指定名字问好',
+    parameters: z.object({ name: z.string().trim().min(1).default('World') }),
+    result: z.object({ message: z.string() }),
+    handler: async ({ name }) => ok({ message: 'Hello, ' + name + '!' })
+  })
 }
 ```
 
-### 常用插件
+### 开发与分发
 
-插件不随 npm 包分发，从市场装：`xbrowser plugin install <name>`（裸名字先问市场，市场没有再按 npm 包名装）。敲一个还没装的插件的命令时，默认也会先去市场上找它（`plugins.autoInstall`，默认开；3 秒内没答就当没有，照常报未知命令；需要确认的插件不会自动装）。不想这样：`xbrowser config set plugins.autoInstall off`，或设环境变量 `XBROWSER_PLUGIN_AUTO_INSTALL=off`。几个例子：
+| 需要做什么 | 参考 |
+| --- | --- |
+| 从第一条命令开始，理解页面、会话和登录 | [插件开发指南](docs/plugin-guide.md) |
+| 核对标识、依赖、权限、参数、返回字段 | [插件清单和命令说明](docs/plugin-metadata.md) |
+| 编写使用当前浏览器页面的命令 | [页面插件示例](https://docs.xbrowser.dev/plugins/page-plugin) |
+| 维护官方插件、公共工具或测试 | [xbrowser-plugins](https://github.com/dyyz1993/xbrowser-plugins) |
+| 提交自己的插件 | [发布指南](https://docs.xbrowser.dev/plugins/publish-guide) · [投稿页](https://xbrowser.dev/zh/publish) |
 
-| 插件 | 命令 | 说明 |
-|------|------|------|
-| **baidu** | `search`, `hotsearch`, `suggest`, `news` | 百度搜索、热搜、建议词、新闻 |
-| **douyin** | `videos`, `profile`, `detail`, `comments`, `search`, `download`, `ai-subtitle` | 抖音数据采集：作品、资料、评论、下载、AI 字幕 |
-| **github** | `update-profile`, `add-social-link`, `create-gist`, `get-profile`, `create-repo`, `edit-readme` | GitHub 个人资料与仓库管理 |
-| **content** | `cases`, `draft`, `cover` | 内容营销：内置推广 case 渲染成文 + 浏览器自渲染封面 |
-
-使用插件命令：
-
-```bash
-# 安装并使用百度搜索插件
-xbrowser plugin install baidu
-xbrowser goto https://www.baidu.com
-xbrowser baidu search --query "AI 编程"
-
-# 百度热搜
-xbrowser baidu hotsearch
-
-# GitHub 资料获取
-xbrowser goto https://github.com
-xbrowser github get-profile
-```
+主仓库的 `.xcli/plugins/` 是历史副本。官方插件源码和发布工作流由插件仓库维护。个人插件可独立开发，使用 `npm pack` 生成压缩包后投稿，也可以登记已公开的 npm 版本。
 
 ## 录制与回放
 
@@ -828,64 +766,31 @@ xbrowser config set browser.executablePath /usr/bin/chromium
 
 ## 程序化 API
 
-xbrowser 可以作为 Node.js 库使用：
+在 Node.js 项目中运行 `npm install @xbrowser/cli`，将以下代码保存为 `title.mjs`，执行 `node title.mjs`。本例独占浏览器，结束时释放它。
 
-```typescript
+```js
 import {
-  executeCommand,
-  executeChain,
-  openSession,
-  closeSession,
-  registerCommand,
-} from '@xbrowser/cli';
+  openSession, closeSession, destroyBrowser,
+  executeCommand, executeChain
+} from '@xbrowser/cli'
+
+const sessionName = 'report'
+try {
+  await openSession(sessionName, 'https://example.com')
+  const title = await executeCommand('title', {}, sessionName)
+  if (!title.success) throw new Error(title.message)
+  console.log(title.data)
+
+  const result = await executeChain('title && text --selector h1', { sessionName })
+  if (!result.success) throw new Error(result.stoppedReason || '读取失败')
+  console.log(result.steps.map(step => step.data))
+} finally {
+  await closeSession(sessionName)
+  await destroyBrowser()
+}
 ```
 
-### 执行单条命令
-
-```typescript
-import { openSession, executeCommand, closeAllBrowserSessions } from '@xbrowser/cli';
-
-// 创建会话
-await openSession('default', 'https://example.com');
-
-// 执行命令
-const result = await executeCommand('title', {}, 'default');
-console.log(result);
-// { success: true, data: { ok: true, title: 'Example Domain' }, duration: 42 }
-
-// 清理
-await closeAllBrowserSessions();
-```
-
-### 执行命令链
-
-```typescript
-import { executeChain } from '@xbrowser/cli';
-
-const result = await executeChain('goto https://example.com && title && screenshot');
-console.log(result.success);   // true
-console.log(result.steps);     // [{ command: 'goto', success: true, ... }, ...]
-console.log(result.totalDuration); // 1523
-```
-
-### 自定义命令
-
-```typescript
-import { registerCommand } from '@xbrowser/cli';
-import { z } from 'zod';
-
-registerCommand({
-  name: 'countLinks',
-  description: 'Count all links on page',
-  scope: 'page',
-  handler: async (_params, ctx) => {
-    const count = await ctx.page.evaluate(() => document.querySelectorAll('a').length);
-    return { ok: true, count };
-  },
-});
-```
-
-完整 API 文档见 [docs/api.md](docs/api.md)。
+同名的本进程会话和 CLI 后台会话可能指向不同的标签页。`openSession` 后的调用会优先使用当前进程里打开的会话。参阅 [Node.js API](docs/api.md) 与 [HTTP 服务](https://docs.xbrowser.dev/api/http)。
 
 ## 实战示例
 
@@ -941,16 +846,17 @@ done
 ### 示例 6：使用插件采集百度热搜
 
 ```bash
-xbrowser goto https://www.baidu.com
-xbrowser baidu hotsearch --category tech
-xbrowser session close
+xbrowser plugin info baidu
+xbrowser plugin install baidu --from-marketplace
+xbrowser baidu hotsearch --category tech --session trends
+xbrowser session close --session trends
 ```
 
 ## 开发
 
 ```bash
 # 安装依赖
-npm install
+npm ci
 
 # 开发模式（监听文件变化）
 npm run dev
@@ -989,7 +895,9 @@ xbrowser/
 │   ├── builtins/        # CLI 内置命令（config, plugin, session, create）
 │   ├── recorder/        # 录制引擎（录制器 + 回放器）
 │   ├── session/         # 会话管理
-│   ├── plugin/          # 插件加载器 + 安装器
+│   ├── plugin/          # 插件模板、静态检查、加载器和安装器
+│   ├── plugin-packs/    # 随 CLI 分发的内置包
+│   ├── sdk.ts           # 程序化命令入口
 │   ├── daemon/          # 守护进程管理
 │   ├── cli/             # CLI 路由与输出
 │   ├── router.ts        # 命令路由
@@ -1002,7 +910,7 @@ xbrowser/
 │   └── config.ts        # 配置管理
 ├── bin/
 │   └── cli.ts           # CLI 入口
-├── .xcli/plugins/       # 站点插件（117 个）+ src/plugin-packs/（内置包）
+├── .xcli/plugins/       # 历史插件副本，只读。站点插件由 xbrowser-plugins 仓库维护
 ├── tests/               # 测试
 └── docs/                # 文档
 ```
@@ -1015,7 +923,7 @@ xbrowser/
 | **Setup** | `npm i -g` — 0 config | Install + browser download | Install + browser download | Install + WebDriver + drivers |
 | **Web Scraping** | Built-in (`scrape`, `crawl`, `map`) | Write custom scripts | Write custom scripts | Write custom scripts |
 | **Search** | Built-in multi-engine (`search`) | No | No | No |
-| **Plugin Ecosystem** | 117 plugins + built-in packs | Limited | Limited | No |
+| **Plugin Ecosystem** | [Marketplace](https://xbrowser.dev/en/marketplace) + built-in packs | Limited | Limited | No |
 | **No Code Required** | ✅ CLI commands | ❌ Must write JS/TS | ❌ Must write JS/TS | ❌ Must write code |
 | **Headless Mode** | ✅ Default | ✅ | ✅ | ✅ |
 | **Record/Replay** | ✅ Built-in (`record`/`replay`) | ✅ Codegen | ❌ | ❌ |
@@ -1040,6 +948,8 @@ xbrowser/
 | **@dyyz1993/xcli-core** | 通用 CLI 框架 | xbrowser 依赖的核心框架 |
 | **@dyyz1993/xpage (mpage)** | 浏览器自动化引擎 | 独立项目，xbrowser **不依赖** mpage |
 | **xbrowser** | 浏览器自动化 CLI | 自包含，自带 CDP 驱动（不依赖 Playwright） |
+
+插件维护在 [xbrowser-plugins](https://github.com/dyyz1993/xbrowser-plugins)，市场网站在 [xbrowser-marketplace](https://github.com/dyyz1993/xbrowser-marketplace)，在线文档在 [xbrowser-docs](https://github.com/dyyz1993/xbrowser-docs)。
 
 ## 🔑 Keywords
 

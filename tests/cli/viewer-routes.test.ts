@@ -3,17 +3,19 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const {
   mockOutputResult,
   mockOutputError,
-  mockGetDaemonConfig,
   mockGetDaemonProcessStatus,
   mockStartDaemonProcess,
   mockForwardViewerCheckSelector,
 } = vi.hoisted(() => ({
   mockOutputResult: vi.fn(),
   mockOutputError: vi.fn(),
-  mockGetDaemonConfig: vi.fn().mockReturnValue({ configDir: '/tmp/.xbrowser', workerEntryPath: '', basePort: 9224 }),
   mockGetDaemonProcessStatus: vi.fn().mockReturnValue({ running: true, pid: 123, port: 9224, info: null }),
   mockStartDaemonProcess: vi.fn().mockResolvedValue(undefined),
   mockForwardViewerCheckSelector: vi.fn().mockResolvedValue({ found: false }),
+}));
+
+vi.mock('../../src/browser/local-accounts.js', () => ({
+  localAccount: (name: string) => name === 'acct-east' ? { name } : undefined,
 }));
 
 vi.mock('../../src/cli/output.js', () => ({
@@ -23,7 +25,6 @@ vi.mock('../../src/cli/output.js', () => ({
 }));
 
 vi.mock('../../src/daemon/daemon.js', () => ({
-  getDaemonConfig: mockGetDaemonConfig,
   getDaemonProcessStatus: mockGetDaemonProcessStatus,
   startDaemonProcess: mockStartDaemonProcess,
 }));
@@ -40,6 +41,7 @@ describe('viewer-routes', () => {
     mockOutputError.mockImplementation(() => { throw new Error('EXIT'); });
     mockGetDaemonProcessStatus.mockReturnValue({ running: true, pid: 123, port: 9224, info: null });
     mockForwardViewerCheckSelector.mockResolvedValue({ found: false });
+    delete process.env.XBROWSER_DAEMON_PORT;
     delete process.env.XBROWSER_SESSION;
   });
 
@@ -87,6 +89,18 @@ describe('viewer-routes', () => {
       expect.objectContaining({ url: 'http://localhost:9224/preview/default' }),
       'json'
     );
+  });
+
+  it('starts an account link on its configured daemon without claiming it or probing a selector', async () => {
+    mockGetDaemonProcessStatus.mockReturnValue({ running: false, pid: 0, port: 0, info: null });
+    process.env.XBROWSER_DAEMON_PORT = '19630';
+    await handleViewer([], { session: 'acct-east', selector: 'input' }, 'json');
+    expect(mockStartDaemonProcess).toHaveBeenCalledWith(19630);
+    expect(mockGetDaemonProcessStatus).toHaveBeenCalledWith(19630);
+    expect(mockForwardViewerCheckSelector).not.toHaveBeenCalled();
+    expect(mockOutputResult).toHaveBeenCalledWith({
+      name: 'acct-east', url: 'http://localhost:19630/sessions?session=acct-east', focused: false,
+    }, 'json');
   });
 
   it('should append #focus= selector when element exists via RPC', async () => {
@@ -185,6 +199,7 @@ describe('handleOverview', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('timeout'));
     try {
       await handleOverview([], { port: '9330' }, 'json');
+      expect(mockGetDaemonProcessStatus).toHaveBeenCalledWith(9330);
       expect(mockStartDaemonProcess).toHaveBeenCalledWith(9330);
       expect(mockOutputResult).toHaveBeenCalledWith(
         { url: 'http://localhost:9330/sessions', port: 9330 },

@@ -483,12 +483,13 @@ describeE2E('E2E: viewer browser workspace toolbar, tabs and handoff', () => {
     // Late join: this viewer connects AFTER the handoff started, so it must
     // learn the waiting state from workspace_state.handoffWaiting.
     const viewer = await openViewer();
-    await waitForStatusText(viewer, '已连接');
+    // The initial workspace state can already be waiting. '已连接' is
+    // transient and may have been replaced before the first poll.
+    await waitForStatusText(viewer, '等待人工继续');
     // The observer also polls explicitly — workspace_request replies go only
     // to the requester, so it must ask to see the late-join waiting state.
     ws.send(JSON.stringify({ type: 'workspace_request' }));
     await waitForState(state => state.handoffWaiting === true);
-    await waitForStatusText(viewer, '等待人工继续');
     await viewer.waitForFunction(
       () => document.querySelector('#workspace-status')?.getAttribute('data-state') === 'waiting',
       { timeout: 10_000 },

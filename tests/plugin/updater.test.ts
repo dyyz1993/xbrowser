@@ -192,7 +192,7 @@ function autoDeps(installer: UpdaterInstaller, marketplace: { lookup: ReturnType
 
 // ---- looking ---------------------------------------------------------------------------------------
 
-describe('checkUpdates — the five states of a plugin', () => {
+describe('checkUpdates — the states of a plugin', () => {
   it('outdated: the marketplace lists a newer version than the one installed', async () => {
     const { installer } = fakeInstaller([fromMarketplace('twitter', '4.1.4')]);
     const marketplace = fakeMarketplace({ twitter: listing('twitter', '4.2.1') });
@@ -213,13 +213,13 @@ describe('checkUpdates — the five states of a plugin', () => {
     expect(checks[0].latestVersion).toBe('4.2.1');
   });
 
-  it('current, saying so, when the two versions cannot be compared', async () => {
+  it('unknown when the two versions cannot be compared', async () => {
     const { installer } = fakeInstaller([fromMarketplace('odd', '1.0')]);
     const marketplace = fakeMarketplace({ odd: listing('odd', '1.0.1') });
 
     const checks = await checkUpdates({ installer, marketplace });
 
-    expect(checks).toMatchObject([{ name: 'odd', state: 'current', installedVersion: '1.0', latestVersion: '1.0.1' }]);
+    expect(checks).toMatchObject([{ name: 'odd', state: 'unknown', installedVersion: '1.0', latestVersion: '1.0.1' }]);
     expect(checks[0].note).toContain('compare');
   });
 

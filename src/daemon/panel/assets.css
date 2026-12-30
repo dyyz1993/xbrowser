@@ -1,0 +1,189 @@
+/* Execution overview and account-scoped inventory. Use a single scale for the
+   header, totals, timing plot and the aligned drill-down rows. */
+.assets {
+  --pad: 20px; --row: 45px; --space: 23px;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space);
+  font-size: 16px; font-variant-numeric: tabular-nums;
+}
+.asset-controls, .asset-line, .asset-item, .duration-keys, .receipt-line {
+  display: flex; align-items: center; gap: 16px;
+}
+.asset-controls { margin: 7px 0 -3px; justify-content: space-between; border-bottom: 1px solid var(--line) }
+.asset-tabs { gap: clamp(14px, 1.9vw, 27px) }
+.asset-tabs .filter { padding: 0 .32em; min-height: 56px; font-size: 18px }
+.asset-tabs .filter[aria-pressed=true]::after { height: 3px }
+.asset-picker { margin-left: auto; position: relative; display: flex; min-width: 0; align-items: center }
+.asset-picker select {
+  appearance: none; font: inherit; font-size: 16px; color: #263454; width: 154px; max-width: 100%;
+  border-radius: 10px; background: white; border: 1px solid #cbd3e6; cursor: pointer;
+  padding: 0 37px 0 13px; height: 38px; overflow: hidden; text-overflow: ellipsis;
+}
+.asset-picker select:hover { border-color: #8a82ca }
+.asset-picker select:focus-visible { outline: 3px solid #8172ff; outline-offset: 2px }
+.asset-picker svg { pointer-events: none; position: absolute; right: 11px; width: 18px; height: 18px }
+.asset-panel {
+  background: white; padding: var(--pad); border: 1px solid #d0d9ea; border-radius: 15px;
+  box-shadow: 0 1px 2px #1a367303;
+}
+.asset-panel h2 { font-size: 23px; line-height: 1.42; letter-spacing: -.4px }
+.asset-metrics {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0;
+  padding-bottom: calc(var(--pad) + 2px); border-bottom: 1px solid var(--line);
+}
+.asset-metrics > div { padding-left: 7px }
+.asset-metrics > div + div { padding-left: 12%; border-left: 1px solid var(--line) }
+.asset-metrics dt { font-size: 18px; color: #445272 }
+.asset-metrics dd { margin: 8px 0 0; font: 720 34px/1.15 system-ui, "Noto Sans CJK SC", sans-serif; letter-spacing: -.8px }
+.timing > .asset-line { margin-top: var(--pad); gap: 19px }
+.asset-latest { margin-left: auto; color: #374563; font-size: 18px }
+.duration-bar { display: flex; height: 24px; border-radius: 6px; overflow: hidden; background: var(--base); margin: 22px 0 19px }
+.duration-bar i { flex: 0 1 0 }
+.breakdown .check { background: #c6b5ff }
+.breakdown .replay { background: #5033ed }
+.breakdown .verify { background: #83e4af }
+.duration-keys { gap: clamp(12px, 4.4vw, 64px); padding: 0 4px; font-size: 17px }
+.duration-keys span { display: flex; align-items: center; gap: 8px; white-space: nowrap }
+.duration-keys b { font-weight: 500 }
+.duration-keys i { width: 19px; height: 19px; border-radius: 5px; margin-right: 3px }
+.wait-time { margin-left: auto; color: #404d6b }
+.run-list { padding: 13px calc(var(--pad) - 2px) var(--pad) }
+.run-list .asset-line { margin: 0 0 15px 3px }
+.run-grid {
+  display: grid; grid-template-columns: 1.24fr 1fr 1.36fr 1fr 1.04fr .75fr 18px;
+  width: 100%; align-items: center; min-height: var(--row); padding: 0 15px;
+  gap: 12px; text-align: left; border-radius: 0;
+}
+.run-head { font-weight: 600; color: #42516c; background: #f2f5fa; border-radius: 8px }
+.run-entry { border-bottom: 1px solid #e1e6ef; color: #17223a }
+.run-entry:hover, .run-entry:focus-visible { background: #f5f4ff; color: #3521ac }
+.run-entry svg { width: 17px; height: 17px }
+.when { font-size: .94em; letter-spacing: -.1px }
+.outcome {
+  justify-self: start; display: inline-flex; align-items: center; gap: 6px; line-height: 1.45;
+  padding: 4px 10px; border-radius: 7px; font-size: 15px; font-weight: 600; white-space: nowrap;
+}
+.outcome.automatic { color: #05713c; background: #e2f8e9 }
+.outcome.direct { color: #106261; background: #ddf1f1 }
+.outcome.human { color: #4931c3; background: #eeebff }
+.outcome.blocked { color: #944900; background: #fff1cc }
+.run-entry .automatic::before { content: ""; width: 8px; height: 8px; background: #119e52; border-radius: 100% }
+.outcome i { display: flex; align-items: center; justify-content: center; background: #0c9947; color: white; border-radius: 50%; width: 19px; height: 19px }
+.outcome i svg { width: 14px; height: 14px; stroke-width: 2.5 }
+.asset-empty { padding: 55px 20px; text-align: center; color: var(--muted) }
+.asset-empty h2 { margin-bottom: 10px; color: var(--ink) }
+.asset-empty button { margin-top: 22px }
+.more-runs { display: flex; margin: 14px auto 0 }
+.asset-caption { color: var(--muted); font-size: 14px; line-height: 1.6; margin: -10px 0 0 3px }
+.asset-list .asset-caption { margin: 0 0 12px }
+.asset-item { padding: 17px 6px }
+.asset-item + .asset-item { border-top: 1px solid var(--line) }
+.asset-name { min-width: 0; flex: 1 }
+.asset-name strong { display: block; font-size: 18px }
+.asset-note, .asset-name p { font-size: 15px; color: var(--muted) }
+.asset-name p { margin-top: 3px }
+.asset-note { padding-right: 15px }
+.receipt { margin: 0; border-top: 1px solid var(--line) }
+.receipt-line { justify-content: space-between; min-height: 37px; font-size: 15px; margin-block: 1px }
+.receipt-line dt { flex-shrink: 0; color: var(--muted) }
+.receipt-line dd { margin: 0; text-align: right; overflow-wrap: anywhere }
+dialog .duration-bar { height: 15px; margin: 10px 0 14px }
+dialog .duration-keys { padding: 0; font-size: 14px; gap: 8px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) }
+dialog .duration-keys i { width: 12px; height: 12px; margin-right: 0 }
+dialog .wait-time { margin-left: 0 }
+.receipt-info { font-size: 14px; color: var(--muted); padding-top: 12px; margin-top: 15px; border-top: 1px solid var(--line) }
+@media (min-width: 1550px) and (min-height: 920px) {
+  .assets { --pad: 23px; --row: 51px; --space: 28px; font-size: 18px }
+  .asset-panel h2 { font-size: 25px }
+  .asset-metrics dt, .asset-tabs .filter, .asset-latest { font-size: 20px }
+  .asset-metrics dd { font-size: 38px }
+  .asset-controls { margin-top: 13px }
+  .asset-tabs .filter { min-height: 63px }
+  .asset-picker select { font-size: 18px; width: 171px; height: 42px }
+  .duration-bar { height: 27px; margin: 24px 0 21px }
+  .assets .duration-keys { font-size: 19px }
+  .assets .outcome { font-size: 17px }
+}
+@media (max-width: 1320px) {
+  .assets { --pad: 17px; --space: 20px; font-size: 15px }
+  .asset-tabs .filter { font-size: 17px }
+  .asset-metrics dt, .asset-latest { font-size: 16px }
+  .asset-metrics dd { font-size: 30px }
+  .asset-panel h2 { font-size: 21px }
+  .assets .duration-keys { font-size: 16px; gap: 32px }
+  .run-grid { padding: 0 10px; gap: 9px; grid-template-columns: 158px 1fr 1.26fr 1fr 1fr .73fr 16px }
+  .outcome { font-size: 14px }
+}
+@media (max-width: 1120px) {
+  .asset-tabs .filter { font-size: 16px }
+  .asset-tabs { gap: 9px }
+  .asset-controls { gap: 10px }
+  .asset-picker select { font-size: 15px; width: 132px; height: 38px }
+  .assets .duration-keys { gap: 20px; font-size: 15px }
+  .asset-metrics dd { font-size: 26px }
+  .run-grid { grid-template-columns: 100px 1fr 1.2fr 1fr 92px 72px 14px; min-height: 55px; font-size: 14px; gap: 8px }
+  .run-head { min-height: 41px }
+  .when { white-space: normal; line-height: 1.35; color: var(--muted) }
+  .asset-note { padding-right: 0; font-size: 14px }
+}
+@media (max-width: 930px) and (min-width: 821px), (max-width: 710px) {
+  .assets { --pad: 15px; --space: 15px }
+  .asset-controls { align-items: normal; gap: 5px; flex-wrap: wrap-reverse; border: 0; margin-top: 0 }
+  .asset-controls .asset-picker { margin: 9px 0 -2px; width: 100% }
+  .asset-controls .asset-picker select { width: 100% }
+  .asset-tabs { width: 100%; justify-content: space-between; gap: 0; border-bottom: 1px solid var(--line) }
+  .asset-tabs .filter { font-size: 15px; padding: 0 .15em; min-height: 44px }
+  .asset-tabs .filter span { font-size: 13px }
+  .asset-metrics { grid-template-columns: 1fr 1fr; row-gap: 17px }
+  .asset-metrics > div { padding-left: 3px }
+  .asset-metrics > div:nth-child(3) { padding-left: 3px; border: none }
+  .asset-metrics dt { font-size: 14px }
+  .asset-metrics dd { font-size: 25px; margin-top: 3px; letter-spacing: -.4px }
+  .timing > .asset-line { gap: 8px; flex-wrap: wrap }
+  .asset-panel h2 { font-size: 18px }
+  .asset-latest { max-width: 100%; font-size: 14px }
+  .assets .duration-keys { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; padding: 0; font-size: 14px }
+  .duration-bar { height: 18px; margin: 14px 0 }
+  .duration-keys span { gap: 6px }
+  .duration-keys i { width: 13px; height: 13px; margin: 0 }
+  .wait-time { margin: 0 }
+  .wait-time::before { content: ""; width: 13px; height: 13px; background: #e9edf4; border-radius: 4px }
+  .run-list { padding-bottom: 8px }
+  .run-list .asset-line { margin: 0 0 8px }
+  .run-list .asset-picker select { width: 118px; height: 36px; font-size: 14px }
+  .run-head { display: none }
+  .run-entry {
+    grid-template-columns: minmax(0, 1fr) auto 15px; grid-template-areas: "who status next" "what ms next" "when why next";
+    padding: 12px 0; gap: 4px 7px; border-top: 1px solid var(--line); border-bottom: none;
+  }
+  .when { grid-area: when; white-space: nowrap; font-size: 12px }
+  .who { grid-area: who; font-weight: 600; font-size: 16px }
+  .what { grid-area: what; font-size: 14px }
+  .why { grid-area: why; color: var(--muted); font-size: 12px; text-align: right }
+  .why::before { content: "首检 " }
+  .how-long { grid-area: ms; text-align: right; font-weight: 600 }
+  .run-entry .outcome { grid-area: status; justify-self: end }
+  .run-entry svg { grid-area: next }
+  .outcome { font-size: 13px; padding: 3px 7px }
+  .asset-item { flex-wrap: wrap; padding: 16px 0; gap: 10px }
+  .asset-name { flex: 1 0 calc(100% - 58px) }
+  .asset-note { margin-right: auto }
+  .asset-name strong { font-size: 16px }
+  .asset-item button { margin-left: auto }
+  .asset-caption { font-size: 13px; margin: 0 }
+}
+@media (max-width: 430px) {
+  .asset-latest { flex-basis: 100% }
+  .timing > .asset-line { gap: 7px 12px }
+  .asset-tabs .filter { font-size: 14px; gap: 3px }
+  .assets .duration-keys, dialog .duration-keys { font-size: 13px; column-gap: 4px }
+  .duration-keys span { gap: 4px }
+  .asset-item .outline { font-size: 14px }
+}
+@media (max-width: 365px) {
+  .assets { --pad: 11px }
+  .asset-tabs .filter { font-size: 13px; gap: 0; padding-inline: 0 }
+  .asset-tabs .filter span { margin-left: 2px; font-size: 11px }
+  .assets .duration-keys, dialog .duration-keys { font-size: 12px }
+  .asset-metrics dd { font-size: 22px }
+  .asset-picker select { font-size: 14px }
+}

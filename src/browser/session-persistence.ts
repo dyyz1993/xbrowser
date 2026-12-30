@@ -1,5 +1,7 @@
 /** Explicit login snapshots for self-launched sessions. */
 
+import { sanitizeSessionName } from '../utils/session-name.js';
+export { sanitizeSessionName };
 import {
   lstatSync,
   existsSync,
@@ -96,21 +98,6 @@ export interface RestoreLoginOptions extends PersistenceDirOptions {
 export function savedSessionsDir(): string {
   return process.env.XBROWSER_SAVED_SESSIONS_DIR
     || join(homedir(), '.xbrowser', 'saved-sessions');
-}
-
-export function sanitizeSessionName(name: string): string {
-  if (!name || name === '.' || name === '..') {
-    throw new Error(`Invalid session name "${name}": must be a non-empty file-safe name`);
-  }
-  if (name.length > 64) {
-    throw new Error(`Invalid session name: too long (max 64 chars, got ${name.length})`);
-  }
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
-    throw new Error(
-      `Invalid session name "${name}": only [A-Za-z0-9._-] allowed and it must start with an alphanumeric character`,
-    );
-  }
-  return name;
 }
 
 function pageOrigin(url: string): string {

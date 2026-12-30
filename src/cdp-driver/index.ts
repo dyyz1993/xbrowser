@@ -89,7 +89,7 @@ export async function launch(options: XBLaunchOptions = {}): Promise<LaunchResul
 
   // The environment decides like the CLI routes do: XBROWSER_CLOUD=1 sends a
   // self-launched session to 极云浏览器 unless the caller asked for something else.
-  const cloudByEnv = !options.cloud && !options.cdpEndpoint && process.env.XBROWSER_CLOUD === '1';
+  const cloudByEnv = !options.accountDownloads && !options.cloud && !options.cdpEndpoint && process.env.XBROWSER_CLOUD === '1';
   if (options.cloud || cloudByEnv) {
     cloud = await createCloudSession(resolveCloudConfig(), options.cloudOptions);
     wsEndpoint = cloud.wsEndpoint;
@@ -102,6 +102,7 @@ export async function launch(options: XBLaunchOptions = {}): Promise<LaunchResul
       hidden: options.hidden,
       args: options.args,
       userDataDir: options.userDataDir,
+      ...(options.accountDownloads ? { accountProfile: true } : {}),
       timeout: options.timeout,
       env: options.env,
     });
@@ -114,6 +115,12 @@ export async function launch(options: XBLaunchOptions = {}): Promise<LaunchResul
   const conn = new CDPConnection(wsEndpoint);
   try {
     await conn.ready();
+    if (options.accountDownloads) {
+      // Configure the persistent default context before opening any page.
+      await conn.send('Browser.setDownloadBehavior', {
+        behavior: 'allowAndName', downloadPath: options.accountDownloads, eventsEnabled: false,
+      });
+    }
 
     // sup-W4: UA-CH 档案按真实二进制版本派生（Chrome 自动升级免疫）——
     // Browser.getVersion 拿 product 版本串（spawn 与 attach 双路径都覆盖）；
@@ -147,6 +154,7 @@ export async function launch(options: XBLaunchOptions = {}): Promise<LaunchResul
     const browser = new XBBrowserImpl(conn, childProcess, tmpDir, httpEndpoint, {
       ...(stealthOpts ?? {}),
       ...(options.hidden ? { hidden: true } : {}),
+      ...(options.accountDownloads ? { persistentAccount: true } : {}),
       // A page the cloud browser gets from us starts with the container's own
       // fingerprint; navigation waits until the machine's injection has landed.
       ...(cloud ? { pageReady: async (page) => { await waitForFingerprintToSettle(page); } } : {}),

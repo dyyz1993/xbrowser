@@ -4,7 +4,6 @@ import {
   normalizeTips,
   unquote,
   type CommandContext,
-  type CommandResult,
   type SiteInstance,
 } from '@dyyz1993/xcli-core';
 import {
@@ -15,10 +14,13 @@ import {
   type ManagedSession,
 } from '../browser.js';
 import { parseCommandChain, splitCommand, parseCommandArgs } from '../chain-parser.js';
+import { accountRouteError, localAccount } from '../browser/local-accounts.js';
 import { findOrCreateBridgeSession } from '../browser/bridge-session.js';
 import { buildRestoreTips, buildSessionDiskMeta, SessionRestoreError } from '../browser/restore-types.js';
 import { getPluginLoader } from '../utils/plugin-singleton.js';
 import { getCommand } from '../commands/command-registry.js';
+import { observePluginCommand } from '../plugin/usage.js';
+import { normalizePluginResult } from '../plugin/result.js';
 import { checkPluginLoginRequired } from '../plugin/login-guard.js';
 import { loadHooks } from '../hooks/loader.js';
 import { parsePluginParams } from '../utils/plugin-params.js';
@@ -27,12 +29,10 @@ import { getPluginStorage, recordArchive, tipsToMessages } from './foundation.js
 import type { ChainOptions } from './types.js';
 import type { ChainExecutionResult, ChainStepResult, HookOutput } from './types.js';
 import { pref } from '../utils/prefs.js';
+import { screenshotOutput } from '../utils/daemon-request.js';
 
-export async function executeChain(
-  input: string,
-  options?: ChainOptions,
-  executeCommand?: (name: string, params: Record<string, unknown>, session: string, opts?: { cdpEndpoint?: string; skipCleanup?: boolean; headed?: boolean; cloud?: boolean; bridge?: boolean }) => Promise<{ success: boolean; data: unknown; message?: string; tips?: ChainStepResult['tips']; hookOutputs?: HookOutput[] }>
-): Promise<ChainExecutionResult> {
+/** Resolve inline --session before the daemon admits this chain to a browser. */
+export function parseSessionChain(input: string, options?: ChainOptions) {
   const pipelines = parseCommandChain(input, { fileMode: options?.fileMode });
 
   // #453：`--session X` 写在链内 = 用户意图是全局会话。此前被当作 per-command
@@ -67,6 +67,28 @@ export async function executeChain(
     pipeline.pipeline = cleaned;
   }
 
+  return { pipelines, sessionName };
+}
+
+export async function executeChain(
+  input: string,
+  options?: ChainOptions,
+  executeCommand?: (name: string, params: Record<string, unknown>, session: string, opts?: { inProcess?: boolean; cdpEndpoint?: string; skipCleanup?: boolean; headed?: boolean; cloud?: boolean; bridge?: boolean }) => Promise<{ success: boolean; data: unknown; message?: string; tips?: ChainStepResult['tips']; hookOutputs?: HookOutput[] }>
+): Promise<ChainExecutionResult> {
+  const { pipelines, sessionName } = parseSessionChain(input, options);
+  // A persistent account belongs to the running daemon. Forward the entire
+  // chain before local session restoration so the daemon can pause between
+  // steps, including when the CLI takes the slow route (e.g. --json).
+  if (!options?.inProcess && !process.env.XBROWSER_DAEMON_WORKER && localAccount(sessionName)) {
+    if (options?.cdpEndpoint || options?.bridge || options?.cloud || options?.headed) {
+      return { success: false, steps: [], totalDuration: 0, stoppedReason: accountRouteError(sessionName).message };
+    }
+    const { forwardChain } = await import('../client/daemon-client.js');
+    return forwardChain(input, sessionName, undefined, undefined, undefined, {
+      frame: options?.frame, fileMode: options?.fileMode,
+    });
+  }
+  const total = pipelines.reduce((n, entry) => n + entry.pipeline.length, 0);
   const results: ChainStepResult[] = [];
   const totalStart = Date.now();
 
@@ -132,6 +154,50 @@ export async function executeChain(
         if (parts.length === 0) continue;
         const cmdName = parts[0];
         const cmdArgs = parts.slice(1);
+        const assist = cmdName === 'assist' && options?.assist;
+        const guard = cmdName === 'guard' && options?.guard;
+        const flowKey = (assist && cmdArgs.length === 1) || (guard && cmdArgs.length) ? unquote(cmdArgs[0]) : undefined;
+        if (cmdName === 'guard' && (!guard || !flowKey || !/^[a-z][a-z0-9_-]{0,31}$/.test(flowKey) || flowKey === 'review')) {
+          return stoppedChain(false, results, totalStart, results.length + 1, 'Use guard <flow-key> assert.assert in a managed account run');
+        }
+        if (assist && cmdArgs.length && (!flowKey || !/^[a-z][a-z0-9_-]{0,31}$/.test(flowKey) || flowKey === 'review')) {
+          return stoppedChain(false, results, totalStart, results.length + 1, 'Usage: assist [flow-key]');
+        }
+        if (options?.beforeStep) {
+          try {
+            await options.beforeStep({ step: results.length + 1, total, command: cmdName, ...(flowKey ? { flowKey } : {}) });
+          } catch (error) {
+            return stoppedChain(false, results, totalStart, results.length + 1, errMsg(error));
+          }
+        }
+        if (guard) {
+          const started = Date.now();
+          let outcome;
+          try {
+            outcome = await guard(flowKey ?? '', cmdArgs.slice(1).map(unquote));
+          } catch (err) {
+            outcome = { success: false, data: null, message: errMsg(err) };
+          }
+          results.push({ command: 'guard', raw: 'guard', ...outcome, duration: Date.now() - started });
+          if (!outcome.success || type === 'or') {
+            return stoppedChain(outcome.success, results, totalStart, results.length, outcome.message);
+          }
+          continue;
+        }
+        if (assist) {
+          const started = Date.now();
+          try {
+            const outcome = await assist(flowKey);
+            const message = outcome.success ? 'Assistance completed' : 'Assistance stopped';
+            results.push({ command: cmdName, raw: cmdStr, success: outcome.success, data: outcome, message, duration: Date.now() - started });
+            if (!outcome.success || type === 'or') return stoppedChain(outcome.success, results, totalStart, results.length, message);
+          } catch (err) {
+            const message = errMsg(err);
+            results.push({ command: cmdName, raw: cmdStr, success: false, data: null, message, duration: Date.now() - started });
+            return stoppedChain(false, results, totalStart, results.length, message);
+          }
+          continue;
+        }
         if (options?.handoff && cmdName === 'handoff' && cmdArgs.length === 0) {
           const started = Date.now();
           const solved = await options.handoff();
@@ -155,6 +221,8 @@ export async function executeChain(
             results,
             totalStart,
             session: sessionForInProcess,
+            onPlugin: options?.onPlugin,
+            inProcess: options?.inProcess,
             sessionName,
             // --cloud（链级）：插件步转发 daemon 时也带上云路由（仅设置时多传第 8 个参数）
             cloud: options?.cloud === true,
@@ -181,9 +249,11 @@ export async function executeChain(
         // A goto step creates the session where it runs, with the step's routing
         // options (see executeCommand) — nothing to create ahead of it here.
 
-        const result = await executeCommand!(cmdName, params, sessionName, {
+        const args = options?.outputDir ? screenshotOutput(cmdName, params, options.outputDir) : params;
+        const result = await executeCommand!(cmdName, args, sessionName, {
           cdpEndpoint: options?.cdpEndpoint,
           skipCleanup: true,
+          ...(options?.inProcess ? { inProcess: true } : {}),
           ...(options?.cloud ? { cloud: true } : options?.headed ? { headed: true } : {}),
           // --bridge（链级）：每一步都在用户浏览器里执行；以前这里不带它，链首步会落进本地浏览器
           ...(options?.bridge ? { bridge: true } : {}),
@@ -240,6 +310,8 @@ async function lookupPluginSite(cmdName: string): Promise<SiteInstance | undefin
 }
 
 interface PluginChainContext {
+  onPlugin?: ChainOptions['onPlugin'];
+  inProcess?: boolean;
   site: SiteInstance;
   cmdName: string;
   cmdArgs: string[];
@@ -272,7 +344,18 @@ async function executePluginChainStep(context: PluginChainContext): Promise<Chai
     return undefined;
   }
 
-  const pluginArgs = cmdArgs.slice(1);
+  const started = performance.now();
+  const report = observePluginCommand(site, cmdEntry.name);
+  let reported = false;
+  const observe: typeof report = (value, channel) => {
+    if (reported) return;
+    reported = true;
+    report(value, channel);
+    context.onPlugin?.(site, cmdEntry.name, value, performance.now() - started);
+  };
+  // splitCommand preserves the surrounding quotes. Plugin handlers, like
+  // builtins, must receive the argument value rather than the shell syntax.
+  const pluginArgs = cmdArgs.slice(1).map(unquote);
   const pluginParams = parsePluginParams(pluginArgs, cmdEntry.parameters!);
   if (cmdEntry.parameters) {
     const schemaCheck = cmdEntry.parameters.safeParse(pluginParams);
@@ -290,7 +373,7 @@ async function executePluginChainStep(context: PluginChainContext): Promise<Chai
   // daemon 侧（XBROWSER_DAEMON_WORKER=1）与 project scope 保持 in-process；
   // 转发返回 null/undefined（daemon 不可达契约）时回退本地，与独立调用路径一致。
   const needsBrowser = cmdEntry.scope === 'page' || cmdEntry.scope === 'browser';
-  if (needsBrowser && !process.env.XBROWSER_DAEMON_WORKER) {
+  if (needsBrowser && !context.inProcess && !process.env.XBROWSER_DAEMON_WORKER) {
     const { forwardPluginExec } = await import('../client/daemon-client.js');
     const userTimeout = typeof pluginParams.timeout === 'number' && pluginParams.timeout > 0
       ? pluginParams.timeout * 1000 + 30000
@@ -306,6 +389,7 @@ async function executePluginChainStep(context: PluginChainContext): Promise<Chai
           : await forwardPluginExec(`${cmdName}.${subCommand}`, pluginParams, sessionName, undefined, userTimeout)
     ) as unknown as { success?: boolean; data?: unknown; message?: string; tips?: unknown } | null | undefined;
     if (fwd != null) {
+      observe(fwd, cloud ? 'cloud' : bridge ? 'bridge' : 'daemon');
       const fwdOk = fwd.success !== false;
       results.push({
         command: `${cmdName} ${subCommand}`,
@@ -360,6 +444,7 @@ async function executePluginChainStep(context: PluginChainContext): Promise<Chai
     if (!loginGuard.ok) {
       const duration = Date.now() - start;
       const data = loginGuard.data ?? null;
+      observe({ success: false, code: 'LOGIN_REQUIRED' });
       recordArchive(session?.id, sessionName, {
         step: results.length,
         command: `${cmdName} ${subCommand}`,
@@ -387,7 +472,8 @@ async function executePluginChainStep(context: PluginChainContext): Promise<Chai
     if (hooks.length > 0 && session?.page) {
       await Promise.all(hooks.map((hook) => hook.onBeforeCommand?.({ page: session.page!, command: `${cmdName} ${subCommand}`, params: pluginParams })));
     }
-    const raw = await cmdEntry.handler(pluginParams, pluginCtx as unknown as CommandContext) as CommandResult;
+    const raw = normalizePluginResult(await cmdEntry.handler(pluginParams, pluginCtx as unknown as CommandContext));
+    observe(raw);
     const duration = Date.now() - start;
     let hookOutputs: HookOutput[] | undefined;
     if (hooks.length > 0 && session?.page) {
@@ -399,7 +485,7 @@ async function executePluginChainStep(context: PluginChainContext): Promise<Chai
       if (outputs.length > 0) hookOutputs = outputs;
     }
     const success = raw?.success !== false;
-    const data = raw?.data ?? (success ? raw : null);
+    const data = raw.data;
     const message = success ? undefined : (raw.message ?? 'Plugin command failed');
     recordArchive(session?.id, sessionName, {
       step: results.length,
@@ -423,6 +509,7 @@ async function executePluginChainStep(context: PluginChainContext): Promise<Chai
     if (!success && type === 'and') return stoppedChain(false, results, totalStart, results.length, message!);
     if (success && type === 'or') return stoppedChain(true, results, totalStart, results.length, `Command '${cmdName} ${subCommand}' succeeded (|| chain)`);
   } catch (error) {
+    observe(error);
     const duration = Date.now() - start;
     const message = errMsg(error);
     recordArchive(session?.id, sessionName, {

@@ -8,6 +8,7 @@ export interface FocusInfo {
   tag?: string;
   placeholder?: string;
   isFileInput?: boolean;
+  password?: boolean;
   seq?: number;
 }
 
@@ -91,10 +92,11 @@ export class ElementMonitor {
         if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.contentEditable === 'true') {
           
           window.__xb_focus_seq = ((window.__xb_focus_seq as number) || 0) + 1;
-          const info: { selector: string; tag: string; value: string; placeholder: string; isFileInput?: boolean; seq: number } = {
+          const info: { selector: string; tag: string; value: string; placeholder: string; isFileInput?: boolean; password: boolean; seq: number } = {
             selector: '',
             tag: el.tagName,
-            value: (el as HTMLInputElement).value || '',
+            password: (el as HTMLInputElement).type === 'password',
+            value: (el as HTMLInputElement).type === 'password' ? '' : (el as HTMLInputElement).value || '',
             placeholder: (el as HTMLInputElement).placeholder || '',
             seq: window.__xb_focus_seq as number,
           };
@@ -127,7 +129,8 @@ export class ElementMonitor {
             focused: true,
             selector: sel,
             tag: active.tagName,
-            value: (active as HTMLInputElement).value || '',
+            password: (active as HTMLInputElement).type === 'password',
+            value: (active as HTMLInputElement).type === 'password' ? '' : (active as HTMLInputElement).value || '',
             placeholder: (active as HTMLInputElement).placeholder || '',
             isFileInput: active.tagName === 'INPUT' && (active as HTMLInputElement).type === 'file',
           };
@@ -141,7 +144,7 @@ export class ElementMonitor {
         if (info.isFileInput) {
           this.onFocusChange({ type: 'file_input_clicked', selector: info.selector });
         } else {
-          this.onFocusChange({ type: 'input_focused', selector: info.selector, value: info.value || '', tag: info.tag || '', placeholder: info.placeholder });
+          this.onFocusChange({ type: 'input_focused', selector: info.selector, value: info.password ? '' : info.value || '', tag: info.tag || '', placeholder: info.placeholder, ...(info.password ? { password: true } : {}) });
         }
       } else {
         this.onFocusChange({ type: 'input_blur', selector: '' });

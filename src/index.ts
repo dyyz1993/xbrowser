@@ -8,7 +8,9 @@ export {
   type BridgeServerSource,
   type BridgeServerSources,
 } from './bridge/server-path.js';
-export { executeCommand, executeChain, isChainInput, setWSServer, type ExecutionResult, type ChainStepResult, type ChainExecutionResult } from './executor.js';
+export { executeCommand, executeChain } from './sdk.js';
+export type { ChainOptions } from './executor/types.js';
+export { isChainInput, setWSServer, type ExecutionResult, type ChainStepResult, type ChainExecutionResult } from './executor.js';
 export {
   getBrowser,
   findSession,

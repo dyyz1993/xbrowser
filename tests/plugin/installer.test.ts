@@ -158,6 +158,37 @@ describe('PluginInstaller.install — what is passed on', () => {
     expect(manifest()[0]).toMatchObject({ name: result.name, source: { type: 'local' } });
   });
 
+  it.each(['path', 'file URL'])('uses the local slug for a %s and uninstalls it by the same name', async (kind) => {
+    const { installer } = makeInstaller();
+    const pkg = { ...JSON.parse(META), xbrowser: { slug: 'hello-demo', commands: ['run'] } };
+    const src = pluginSource({ 'package.json': JSON.stringify(pkg), 'index.ts': PLAIN });
+    const result = await installer.install(kind === 'path' ? src : 'file://' + src);
+    expect(result.name).toBe('hello-demo');
+    expect(manifest()[0].name).toBe(result.name);
+    await installer.uninstall('hello-demo');
+    expect(existsSync(result.path)).toBe(false);
+    expect(existsSync(src)).toBe(true);
+  });
+
+  it('honours an explicit install name over a local slug', async () => {
+    const { installer } = makeInstaller();
+    const pkg = { ...JSON.parse(META), xbrowser: { slug: 'hello-demo' } };
+    const src = pluginSource({ 'package.json': JSON.stringify(pkg), 'index.ts': PLAIN });
+    const result = await installer.install(src, { name: 'demo-alias' });
+    expect(result.name).toBe('demo-alias');
+    await installer.uninstall('demo-alias');
+  });
+
+  it('reserves runtime directories during installs and uninstalls', async () => {
+    const { installer, coreInstall } = makeInstaller();
+    const src = pluginSource({ 'package.json': META, 'index.ts': PLAIN });
+    for (const name of ['shared', 'node_modules']) {
+      await expect(installer.install(src, { name, force: true })).rejects.toThrow('reserved directory');
+      await expect(installer.uninstall(name)).rejects.toThrow('reserved directory');
+    }
+    expect(coreInstall).not.toHaveBeenCalled();
+  });
+
   it('a bare name that is a directory in the current directory is a local source, as xbrowser has always read it', async () => {
     const { installer, coreInstall } = makeInstaller();
     const cwd = process.cwd();
@@ -503,7 +534,16 @@ describe('PluginInstaller — shared/ for plugins that import it', () => {
     const { installer } = makeInstaller();
     stubKind(installer, 'npm', { 'index.ts': "import { x } from '../shared/ssr-detect.js';\nexport default function () {}", 'package.json': META });
 
-    await installer.install('needs-shared');
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      await installer.install('needs-shared');
+      expect(stderr.mock.calls.flat().join('')).toContain('ssr-detect.ts');
+      expect(stdout).not.toHaveBeenCalled();
+    } finally {
+      stderr.mockRestore();
+      stdout.mockRestore();
+    }
 
     // the import says `.js`; the repository's sources are `.ts`, and that is what is copied
     expect(existsSync(join(pluginsDir, 'shared', 'ssr-detect.ts'))).toBe(true);

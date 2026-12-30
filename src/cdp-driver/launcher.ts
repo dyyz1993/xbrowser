@@ -65,6 +65,7 @@ export interface ChromeLaunchOptions {
   args?: string[];
   /** User data directory for persistent profile */
   userDataDir?: string;
+  accountProfile?: boolean;
   /** Launch timeout in ms (default: `DEFAULT_LAUNCH_TIMEOUT_MS`, or `XBROWSER_LAUNCH_TIMEOUT` when set) */
   timeout?: number;
   /** Environment variables */
@@ -200,12 +201,13 @@ export async function launchChrome(options: ChromeLaunchOptions = {}): Promise<L
   let tmpDir: string | undefined;
   if (!userDataDir) {
     // Use temp directory and ensure it exists
-    const { mkdirSync } = await import('node:fs');
-    tmpDir = `/tmp/xbrowser-chrome-${process.pid}-${Date.now()}`;
-    mkdirSync(tmpDir, { recursive: true });
+    const { mkdtempSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    tmpDir = mkdtempSync(join(tmpdir(), `xbrowser-chrome-${process.pid}-`));
   }
 
-  const allArgs = composeLaunchArgs({ headless, port, userDataDir, profileDir: tmpDir, extraArgs });
+  const allArgs = composeLaunchArgs({ headless, port, userDataDir, profileDir: tmpDir, extraArgs, accountProfile: options.accountProfile });
 
   // A hidden launch hands the start to LaunchServices (macOS `open`), which can
   // only start an app bundle — anywhere else, or with a bare binary or a wrapper
@@ -248,6 +250,7 @@ export async function launchChrome(options: ChromeLaunchOptions = {}): Promise<L
         env: childEnv,
       })
     : spawn(chromePath, allArgs, {
+        windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
         env: childEnv,
       });
@@ -311,16 +314,23 @@ export function composeLaunchArgs(input: {
   headless: boolean;
   port: number;
   userDataDir?: string;
+  accountProfile?: boolean;
   /** Temp profile used when no userDataDir is given */
   profileDir?: string;
   extraArgs?: string[];
 }): string[] {
+  // Long-lived accounts retain Chromium's sandbox, keychain and CDP origin checks.
+  const accountArgs = [
+    '--no-first-run', '--no-default-browser-check', '--disable-dev-shm-usage',
+    '--disable-extensions', '--disable-sync', '--disable-background-networking',
+    '--disable-notifications', '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
+  ];
   const allArgs: string[] = [
-    ...DEFAULT_ARGS,
+    ...(input.accountProfile ? accountArgs : DEFAULT_ARGS),
     `--remote-debugging-port=${input.port}`,
-    '--remote-allow-origins=*',
+    ...(input.accountProfile ? [] : ['--remote-allow-origins=*', '--disable-features=Translate,PasswordLeakDetection']),
     '--disable-session-crashed-bubble',
-    '--disable-features=Translate,PasswordLeakDetection',
   ];
 
   if (input.headless) {

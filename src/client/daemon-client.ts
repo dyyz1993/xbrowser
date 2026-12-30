@@ -1,3 +1,4 @@
+import { daemonRequest } from '../utils/daemon-request.js';
 import type { ExecutionResult } from '../executor.js';
 import { forwardedEnv } from '../utils/prefs.js';
 import { errMsg } from '../utils/error.js';
@@ -198,7 +199,7 @@ async function rpcCall<T = unknown>(
   // 300s REGARDLESS of AbortSignal — long RPCs (vision-task, replay) died at
   // exactly 5:01. Only the explicit timeoutMs applies here.
   return new Promise<T>((resolve, reject) => {
-    const body = JSON.stringify({ method, params });
+    const body = daemonRequest(method, params);
     const req = httpRequest(
       {
         hostname: '127.0.0.1',
@@ -288,12 +289,28 @@ export interface SessionListEntry {
   id: string;
   name: string;
   url: string | null;
-  /** 'headless' | 'hidden' | 'cdp' | 'bridge' */
+  controller?: 'agent' | 'human' | 'paused';
+  lastEvent?: import('../daemon/control-events.js').ControlEvent;
+  account?: import('../browser/local-accounts.js').LocalAccount;
+  control?: Omit<import('../daemon/session-control.js').PanelStatus, 'requestId'>;
+  progress?: import('../daemon/session-control.js').StepInfo;
+  /** 'headless' | 'hidden' | 'cdp' | 'bridge' | 'cloud' */
   mode?: string;
   /** present for a hidden (--headed) session: the macOS app bundle it runs in */
   appBundle?: string;
   /** present for a hidden (--headed) session: the PID of its browser process */
   pid?: number;
+}
+
+export async function forwardSessionWork(session: string, steps?: string[]) {
+  return steps
+    ? rpcCall<{ id: string }>('session:work', { session, action: 'enqueue', steps, title: steps[0] === 'review' ? '人工核对' : steps[0] }, 10_000)
+    : rpcCall<import('../daemon/flows/model.js').WorkView>('session:work', { session, action: 'list' }, 10_000);
+}
+
+export async function forwardSessionEvents(session: string, cursor?: string, wait = 0) {
+  return rpcCall<Awaited<ReturnType<import('../daemon/control-events.js').ControlEvents['read']>>>(
+    'session:events', { session, cursor, wait }, 30_000);
 }
 
 export async function forwardSessionList(): Promise<SessionListEntry[]> {
@@ -363,8 +380,9 @@ export async function forwardChain(
   cdpEndpoint?: string,
   headed?: boolean,
   cloud?: boolean,
-): Promise<unknown> {
-  const params: Record<string, unknown> = { chain: input, session };
+  options?: { frame?: string; fileMode?: boolean },
+): Promise<import('../executor.js').ChainExecutionResult> {
+  const params: Record<string, unknown> = { chain: input, session, ...options };
   if (cdpEndpoint) params.cdpEndpoint = cdpEndpoint;
   if (headed) params.headed = true;
   if (cloud) params.cloud = true;
@@ -377,8 +395,11 @@ export async function forwardChain(
   }
 }
 
-export async function forwardManagedRun(chain: string, session: string, fileMode = false): Promise<import('../executor.js').ChainExecutionResult> {
-  return rpcCall('session:run', { chain, session, fileMode, env: forwardedEnv() }, 20 * 60_000);
+export async function forwardManagedRun(
+  chain: string, session: string, fileMode = false,
+  metadata?: { title?: string; handoffReason?: string; handoffTimeoutSec?: number },
+): Promise<import('../executor.js').ChainExecutionResult> {
+  return rpcCall('session:run', { chain, session, fileMode, ...metadata, env: forwardedEnv() }, 20 * 60_000);
 }
 
 export async function forwardSessionState(action: 'save' | 'restore', session: string): Promise<unknown> {

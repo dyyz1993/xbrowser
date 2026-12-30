@@ -7,7 +7,7 @@ description: >
   scrolling a page, extracting content, clicking and typing, taking a screenshot, checking
   or reusing a login; doing any of that in the user's own already-open Chrome (chrome-bridge,
   `--bridge`), in the cloud browser (`--cloud`) or over a debugging port (`--cdp`);
-  AND when developing xbrowser plugins, writing/modifying .xcli/plugins/,
+  AND when developing xbrowser plugins, maintaining xbrowser-plugins/plugins/,
   installing or updating plugins from the marketplace, building/testing xbrowser core, debugging CDP connections,
   recording/replaying browser flows, implementing login/captcha handling, adding new commands,
   understanding project architecture, writing plugin tests.
@@ -46,12 +46,13 @@ Over MCP the same rules apply: `browser_batch` for steps you can plan, `browser_
 
 | The task | What to type |
 |----------|--------------|
+| The user specifies a browser panel account | Keep the supplied `--session acct-…` on every command. On `HUMAN_HANDOFF`, stop writes. Watch `session events` for explicit return. Exiting fullscreen does not approve work. For a guarded check, wait for the original plugin to pass after return. See [local account handoff](references/session-lifecycle.md#local-browser-panel). |
 | A public page, and nothing said about a browser | Nothing extra: the first command starts a headless browser (`xbrowser goto https://example.com`). `--headed` for a real window, `--session <name>` to keep tasks apart |
 | 「用我现有的浏览器」「我当前的浏览器」「别开新的浏览器」「复用登录态」「在我的 Chrome 里」, "use my own browser", "my logins" — the Chrome the user is using now | The chrome-bridge extension channel, **not `--cdp`**: the three steps below, then `--bridge` on the first command |
 | 「连 9222」— an instance started with `--remote-debugging-port` | `xbrowser --cdp <port>` (`--cdp auto` to discover) |
 | A local browser is a cost: the machine is a remote desktop or CI builder, or several browsers should run in parallel | `xbrowser --cloud --session work goto …` — the browser runs elsewhere and is billed per minute, so `xbrowser session close --session work` when done. Not for pages served on this machine ([references/cloud.md](references/cloud.md)) |
 
-Most sites need a login, and a fresh headless browser has none: for anything behind a login, use the user's own Chrome.
+If the user selected a local account, reuse that browser. Otherwise, for a site that requires the user's existing login, use their own Chrome.
 
 **The user's own Chrome, in three steps** — do these whenever they say "my browser":
 
@@ -151,4 +152,4 @@ See [references/command-reference.md](references/command-reference.md) for full 
 | Uploading a file | [file-upload/SKILL.md](file-upload/SKILL.md) |
 | Publishing an article with xbrowser's own plugins | [content-marketing/SKILL.md](content-marketing/SKILL.md) |
 | Developing xbrowser itself: architecture, build and test, writing a plugin, lint rules | [references/development.md](references/development.md) |
-| Where xbrowser's own plugins live and how they reach the marketplace | `AGENTS.md` in the repository, sections 10.0.9.1 and 13 |
+| Where xbrowser's own plugins live and how they reach the marketplace | [Plugin development](references/plugin-development.md) and the [official plugin repo](https://github.com/dyyz1993/xbrowser-plugins) |

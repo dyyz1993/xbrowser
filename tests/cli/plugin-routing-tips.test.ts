@@ -248,6 +248,22 @@ describe('plugin-routing tips rendering (#439)', () => {
     );
   });
 
+  it('preserves a failed daemon result without executing a second time', async () => {
+    setupLoaderWithSites([createMockSite()]);
+    mockForwardPluginExec.mockResolvedValue({
+      success: false, data: { code: 'SELECTOR_NOT_FOUND' }, message: 'element not found', duration: 1,
+    });
+
+    await handlePluginOrChainRoute(buildRequest({ mode: 'json' }));
+
+    expect(mockOutputEnvelope).toHaveBeenCalledWith(
+      expect.objectContaining({ success: false, data: { code: 'SELECTOR_NOT_FOUND' }, message: 'element not found' }),
+      { command: 'mysite mycmd' }, 'json',
+    );
+    expect(mockCommandHandler).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  });
+
   it('does not re-run a daemon-forwarded NEEDS_HUMAN locally', async () => {
     setupLoaderWithSites([createMockSite()]);
     mockForwardPluginExec.mockResolvedValue({
@@ -373,6 +389,20 @@ describe('plugin-routing tips rendering (#439)', () => {
     expect(output).toContain('tip-from-tip-object');
     expect(output).toContain('tip-from-plain-string');
     expect(output).not.toContain('[object Object]');
+  });
+
+  it('keeps an explicitly failed local result without a tips field', async () => {
+    process.env.XBROWSER_DAEMON_WORKER = '1';
+    setupLoaderWithSites([createMockSite()]);
+    mockCommandHandler.mockResolvedValue({ success: false, data: { code: 'NEEDS_HUMAN' }, message: 'Please confirm' });
+
+    await handlePluginOrChainRoute(buildRequest({ mode: 'json' }));
+
+    expect(mockOutputEnvelope).toHaveBeenCalledWith(
+      expect.objectContaining({ success: false, data: { code: 'NEEDS_HUMAN' }, message: 'Please confirm' }),
+      { command: 'mysite mycmd' }, 'json',
+    );
+    expect(process.exitCode).toBe(1);
   });
 
   it('renders Tip objects as .message for locally-executed command results', async () => {

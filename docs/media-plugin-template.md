@@ -1,6 +1,6 @@
 # Media Plugin Template
 
-媒体生成插件统一使用 `.xcli/plugins/shared/media-contract.ts` 返回
+媒体生成插件统一使用 `@xbrowser/plugin-kit/media-contract` 返回
 `MediaTaskResult` / `MediaDownloadResult`。不要发明第二套 `url/localPath`
 返回字段，也不要保留旧的 `songs[]`、`clips[]`、`songs[].audioUrl` 兼容层。
 
@@ -13,7 +13,7 @@
 import { z } from 'zod/v4';
 import type { XCLIAPI, CommandContext } from '@dyyz1993/xcli-core';
 import { ok, fail } from '@dyyz1993/xcli-core';
-import type { Page } from '../types.js';
+import type { Page } from '@xbrowser/plugin-kit/types';
 
 const SITE_URL = 'https://example.com';
 const CREATE_URL = 'https://example.com/create';
@@ -21,10 +21,11 @@ const CREATE_URL = 'https://example.com/create';
 import {
   buildMediaDownload,
   buildMediaTask,
+  createMediaAdapterRuntime,
   mediaCommandDownloadSchema,
   mediaCommandResultSchema,
   type MediaAdapterRuntime,
-} from '../shared/media-plugin-template.js';
+} from '@xbrowser/plugin-kit/media-plugin-template';
 
 const runtime: MediaAdapterRuntime = createMediaAdapterRuntime();
 ```
@@ -120,7 +121,7 @@ return ok(buildMediaDownload({
 ## 5. 测试模板
 
 ```ts
-import plugin from '../../.xcli/plugins/example/index.ts';
+import plugin from '../../plugins/example/index.ts';
 
 const command = vi.fn();
 plugin({ createSite: vi.fn(() => ({ command, login: vi.fn(), logout: vi.fn() })) } as never);
@@ -138,10 +139,12 @@ it('media commands use unified contract', () => {
 
 ## 6. 完成前检查
 
-```bash
-npm run typecheck:plugins
-npm run lint:plugins
-npm run lint:media-constraints
-npx vitest run tests/plugins/<name>.test.ts tests/plugins/shared/media-contract.test.ts
-npm run validate
+在 [xbrowser-plugins](https://github.com/dyyz1993/xbrowser-plugins) 仓库根目录运行，接着运行自己插件的行为测试。
+
+```sh
+pnpm typecheck
+pnpm typecheck:plugins
+pnpm check:contracts
+pnpm exec vitest run tests/plugins/shared/media-contract.test.ts tests/plugins/shared/media-plugin-template.test.ts
+pnpm test
 ```

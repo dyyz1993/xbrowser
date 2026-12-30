@@ -9,6 +9,7 @@
 
 import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import { launch, type XBBrowser, type XBPage } from '../../src/cdp-driver/index.js';
+import { htmlFixture } from './html-fixture.js';
 
 const TEST_TIMEOUT = 30_000;
 const CDP_ENDPOINT = process.env.CDP_ENDPOINT || '';
@@ -20,6 +21,7 @@ const LAUNCH_OPTS = CDP_ENDPOINT
     };
 
 describe('CDP Driver Advanced Features', { timeout: TEST_TIMEOUT, hookTimeout: 60_000 } as never, () => {
+  const pageUrl = htmlFixture(CDP_ENDPOINT);
   let browser: XBBrowser;
   let page: XBPage;
 
@@ -67,7 +69,7 @@ describe('CDP Driver Advanced Features', { timeout: TEST_TIMEOUT, hookTimeout: 6
     });
 
     it('should timeout if no matching response arrives', async () => {
-      await page.goto('data:text/html,<html><body>no requests here</body></html>');
+      await page.goto(pageUrl('<html><body>no requests here</body></html>'));
 
       await expect(
         page.waitForResponse('**/never-matches', { timeout: 1000 }),
@@ -93,7 +95,7 @@ describe('CDP Driver Advanced Features', { timeout: TEST_TIMEOUT, hookTimeout: 6
     });
 
     it('should timeout if no matching request arrives', async () => {
-      await page.goto('data:text/html,<html><body>no requests</body></html>');
+      await page.goto(pageUrl('<html><body>no requests</body></html>'));
 
       await expect(
         page.waitForRequest('**/never-matches', { timeout: 1000 }),
@@ -201,7 +203,7 @@ describe('CDP Driver Advanced Features', { timeout: TEST_TIMEOUT, hookTimeout: 6
   describe('setInputFiles', () => {
     it('should upload a single file to input[type=file]', async () => {
       await page.goto(
-        'data:text/html,<html><body><input id="upload" type="file"><div id="result"></div><script>document.getElementById("upload").addEventListener("change", async (e)=>{const f=e.target.files[0];document.getElementById("result").textContent=f.name+":"+f.size})</script></body></html>',
+        pageUrl('<html><body><input id="upload" type="file"><div id="result"></div><script>document.getElementById("upload").addEventListener("change", async (e)=>{const f=e.target.files[0];document.getElementById("result").textContent=f.name+":"+f.size})</script></body></html>'),
       );
 
       // Create a temporary file
@@ -226,7 +228,7 @@ describe('CDP Driver Advanced Features', { timeout: TEST_TIMEOUT, hookTimeout: 6
 
     it('should upload multiple files', async () => {
       await page.goto(
-        'data:text/html,<html><body><input id="multi" type="file" multiple><div id="count"></div><script>document.getElementById("multi").addEventListener("change", (e)=>{document.getElementById("count").textContent=String(e.target.files.length)})</script></body></html>',
+        pageUrl('<html><body><input id="multi" type="file" multiple><div id="count"></div><script>document.getElementById("multi").addEventListener("change", (e)=>{document.getElementById("count").textContent=String(e.target.files.length)})</script></body></html>'),
       );
 
       await page.setInputFiles('#multi', [
@@ -250,21 +252,22 @@ describe('CDP Driver Advanced Features', { timeout: TEST_TIMEOUT, hookTimeout: 6
 
   describe('waitForURL', () => {
     it('should wait for URL to match a string predicate', async () => {
+      const target = pageUrl('<html><body>Page2</body></html>');
       // Set up waitForURL BEFORE the navigation
       const waitPromise = page.waitForURL(
-        (url: string) => url.includes('Page2'),
+        (url: string) => url === target,
         { timeout: 10000 },
       );
 
       // Navigate to trigger the URL change
-      await page.goto('data:text/html,<html><body>Page2</body></html>');
+      await page.goto(target);
 
       await waitPromise;
-      expect(page.url()).toContain('Page2');
+      expect(page.url()).toBe(target);
     });
 
     it('should timeout if URL never matches', async () => {
-      await page.goto('data:text/html,<html><body>Stable</body></html>');
+      await page.goto(pageUrl('<html><body>Stable</body></html>'));
 
       await expect(
         page.waitForURL('**/never-happens', { timeout: 1000 }),
@@ -276,7 +279,7 @@ describe('CDP Driver Advanced Features', { timeout: TEST_TIMEOUT, hookTimeout: 6
 
   describe('dragAndDrop', () => {
     it('should drag and drop between two elements', async () => {
-      await page.goto(`data:text/html,<html><body>
+      await page.goto(pageUrl(`<html><body>
         <div id="source" draggable="true" style="width:100px;height:100px;background:red;">Source</div>
         <div id="target" style="width:100px;height:100px;background:blue;margin-top:50px;">Target</div>
         <div id="result"></div>
@@ -287,7 +290,7 @@ describe('CDP Driver Advanced Features', { timeout: TEST_TIMEOUT, hookTimeout: 6
           target.addEventListener('drop', (e) => { e.preventDefault(); document.getElementById('result').textContent = e.dataTransfer.getData('text'); });
           target.addEventListener('dragover', (e) => e.preventDefault());
         </script>
-      </body></html>`);
+      </body></html>`));
 
       await page.dragAndDrop('#source', '#target');
 

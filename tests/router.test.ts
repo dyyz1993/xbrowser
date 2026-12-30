@@ -36,6 +36,7 @@ vi.mock('@dyyz1993/xcli-core', async (importOriginal) => {
     outputFormatter: vi.fn(),
     isCommandResult: vi.fn(),
     splitCommand: actual.splitCommand,
+    fieldsFromZodObjectReflected: actual.fieldsFromZodObjectReflected,
     unquote: actual.unquote,
     // xcli-core 导出的是实例（helpGenerator.generate(...)），不是工厂
     helpGenerator: { generate: vi.fn() },
@@ -236,7 +237,8 @@ describe('router', () => {
     await routeCommand(['create', 'my-project']);
     expect(handleCreate).toHaveBeenCalledWith(
       ['my-project'],
-      expect.any(Object)
+      expect.any(Object),
+      'text'
     );
   });
 

@@ -36,7 +36,7 @@ export async function dispatchSubcommand(request: SubcommandRequest): Promise<bo
       await handlePlugin(cmdArgs, options, mode);
       return true;
     case 'create':
-      handleCreate(cmdArgs, options);
+      await handleCreate(cmdArgs, options, mode);
       return true;
     case 'kill':
       await handleSession(['kill-all'], options, mode);

@@ -1,5 +1,8 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Page } from '../src/browser-shim.js';
+import { beginHandoffGate, endHandoffGate } from '../src/human-handoff-gate.js';
 import { WSServer } from '../src/websocket-server.js';
 
 function createMockPage(): Page {
@@ -54,6 +57,27 @@ describe('WSServer', () => {
     }
   });
 
+  it.each([true, false])('uses the bound viewer port when attached before listen: %s', async before => {
+    const host = createServer();
+    const started = vi.fn();
+    server.on('started', started);
+    try {
+      if (before) await server.attachToServer(host);
+      const listening = once(host, 'listening');
+      host.listen(0, '127.0.0.1');
+      await listening;
+      if (!before) await server.attachToServer(host);
+      const address = host.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a bound HTTP port');
+      expect(server.getPort()).toBe(address.port);
+      expect(started).toHaveBeenCalledTimes(1);
+      expect(started).toHaveBeenCalledWith({ port: address.port, path: '/preview' });
+    } finally {
+      await server.stop();
+      host.close();
+    }
+  });
+
   it('should reject double start', async () => {
     await server.start();
     await expect(server.start()).rejects.toThrow('already running');
@@ -86,6 +110,119 @@ describe('WSServer', () => {
 
     afterEach(() => {
       server.unregisterSession(sessionId);
+    });
+
+function pauseFirstMove() {
+      const page = getSM(server).getPageForSession(sessionId)!;
+      let resume!: () => void;
+      const blocked = new Promise<void>(resolve => { resume = resolve; });
+      vi.mocked(page.mouse.move).mockImplementationOnce(() => blocked);
+      return { page, resume };
+    }
+
+    it('orders mouse and keyboard input before handback even when the first move is slow', async () => {
+      const { page, resume } = pauseFirstMove();
+      const order: string[] = [];
+      vi.mocked(page.mouse.down).mockImplementation(async () => { order.push('down'); });
+      vi.mocked(page.mouse.up).mockImplementation(async () => { order.push('up'); });
+      vi.mocked(page.keyboard.press).mockImplementation(async () => { order.push('key'); });
+      server.on('human-solved', () => order.push('solved'));
+
+      const down = server['handleInboundMessage'](clientId, { type: 'input_mouse', action: 'down', x: 4, y: 8 });
+      const up = server['handleInboundMessage'](clientId, { type: 'input_mouse', action: 'up', x: 4, y: 8 });
+      const key = server['handleInboundMessage'](clientId, { type: 'keypress', key: 'Tab' });
+      const solved = server['handleInboundMessage'](clientId, { type: 'solved', handoffId: 'round-1' });
+      await Promise.resolve();
+      resume();
+      await Promise.all([down, up, key, solved]);
+      expect(order).toEqual(['down', 'up', 'key', 'solved']);
+    });
+
+    it('does not stall another page or a health check while a viewer input is pending', async () => {
+      const { resume } = pauseFirstMove();
+      const sm = getSM(server);
+      const other = createMockPage();
+      server.registerSession('other', other);
+      sm.addClient({ ...sm.getClient(clientId)!, id: 'second', sessionId: 'other' });
+      const move = server['handleInboundMessage'](clientId, { type: 'input_mouse', action: 'move', x: 1, y: 2 });
+      try {
+        await server['handleInboundMessage']('second', { type: 'input_mouse', action: 'click', x: 3, y: 6 });
+        await server['handleInboundMessage'](clientId, { type: 'health_ping', ts: 25 });
+        expect(other.mouse.click).toHaveBeenCalledOnce();
+        expect(sm.getClient(clientId)!.ws.send).toHaveBeenCalledWith(JSON.stringify({ type: 'health_pong', ts: 25 }));
+      } finally {
+        resume();
+        await move;
+        server.unregisterSession('other');
+      }
+    });
+
+    it('drops queued inputs and handback if their viewer is rebound', async () => {
+      const { page, resume } = pauseFirstMove();
+      const other = createMockPage();
+      server.registerSession('other', other);
+      const done = vi.fn();
+      server.on('human-solved', done);
+      const move = server['handleInboundMessage'](clientId, { type: 'input_mouse', action: 'move', x: 1, y: 2 });
+      const click = server['handleInboundMessage'](clientId, { type: 'input_mouse', action: 'click', x: 1, y: 2 });
+      const solved = server['handleInboundMessage'](clientId, { type: 'solved', handoffId: 'old' });
+      getSM(server).bindClientToSession(clientId, 'other');
+      resume();
+      await Promise.all([move, click, solved]);
+      expect(page.mouse.click).not.toHaveBeenCalled();
+      expect(other.mouse.click).not.toHaveBeenCalled();
+      expect(done).not.toHaveBeenCalled();
+      server.unregisterSession('other');
+    });
+
+    it('does not dispatch a mouse message sent before valid frame coordinates are available', async () => {
+      const page = getSM(server).getPageForSession(sessionId)!;
+      await server['handleInboundMessage'](clientId, JSON.parse('{"type":"input_mouse","action":"move","x":null,"y":null}'));
+      expect(page.mouse.move).not.toHaveBeenCalled();
+    });
+
+it('does not press a button after its handoff changes mid-move', async () => {
+      const handoffId = beginHandoffGate({ session: sessionId, reason: 'test' });
+      const { page, resume } = pauseFirstMove();
+      const down = server['handleInboundMessage'](clientId, { type: 'input_mouse', action: 'down', x: 1, y: 2 });
+      const solved = vi.fn();
+      server.on('human-solved', solved);
+      const done = server['handleInboundMessage'](clientId, { type: 'solved', handoffId });
+      endHandoffGate(handoffId);
+      resume();
+      await Promise.all([down, done]);
+      expect(page.mouse.down).not.toHaveBeenCalled();
+      expect(solved).not.toHaveBeenCalled();
+    });
+
+    it('does not let a queued confirmation overtake a failed write, and the queue recovers', async () => {
+      const page = getSM(server).getPageForSession(sessionId)!;
+      const solved = vi.fn();
+      server.on('human-solved', solved);
+      vi.mocked(page.mouse.click).mockRejectedValueOnce(new Error('page changed'));
+      const click = server['handleInboundMessage'](clientId, { type: 'click', x: 0, y: 1 });
+      const done = server['handleInboundMessage'](clientId, { type: 'solved' });
+      const states = await Promise.allSettled([click, done]);
+      expect(states.map(s => s.status)).toEqual(['rejected', 'rejected']);
+      expect(solved).not.toHaveBeenCalled();
+      await server['handleInboundMessage'](clientId, { type: 'keypress', key: 'Tab' });
+      expect(page.keyboard.press).toHaveBeenCalledOnce();
+    });
+
+    it('coalesces only adjacent queued moves from the same client, never across a button', async () => {
+      const { page, resume } = pauseFirstMove();
+      const move = (x: number) => server['handleInboundMessage'](clientId, { type: 'input_mouse', action: 'move', x, y: 0 });
+      const pending = [
+        move(1), move(2), move(3),
+        server['handleInboundMessage'](clientId, { type: 'input_mouse', action: 'down', x: 4, y: 0 }),
+        move(5), move(6),
+        server['handleInboundMessage'](clientId, { type: 'input_mouse', action: 'up', x: 7, y: 0 }),
+      ];
+      resume();
+      await Promise.all(pending);
+      expect(vi.mocked(page.mouse.move).mock.calls.map(args => args[0])).toEqual([1, 3, 4, 6, 7]);
+      expect(page.mouse.down).toHaveBeenCalledOnce();
+      expect(page.mouse.up).toHaveBeenCalledOnce();
     });
 
     it('should emit human-solved on solved message', async () => {

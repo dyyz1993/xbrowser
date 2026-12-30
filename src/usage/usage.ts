@@ -7,7 +7,7 @@
  * that executed; nothing recorded the misses).
  *
  * So every command attempt appends one line to
- * `~/.xbrowser/usage/YYYY-MM-DD.jsonl` with NAMES ONLY: the command word,
+ * `~/.xbrowser/usage/YYYY-MM-DD.jsonl` with NAMES ONLY: the command word, installed plugin name and version when applicable,
  * the parameter *keys* (never values — no URLs, no selectors, no page text),
  * success/failure, the failure class, the duration and the channel.
  *
@@ -28,6 +28,9 @@ export interface UsageEntry {
   kind: UsageKind;
   /** The command word as typed (`html`, `twitter replies`, `notacommand`). */
   command: string;
+  /** The installed package that registered this site, never a path or CLI argument. */
+  pluginName?: string;
+  pluginVersion?: string;
   /** Parameter KEYS as typed (no dashes, no values). */
   paramKeys?: string[];
   success?: boolean;
@@ -38,7 +41,7 @@ export interface UsageEntry {
 }
 
 /** The exact keys a log line may carry — the write path drops everything else. */
-const ENTRY_KEYS = ['ts', 'kind', 'command', 'paramKeys', 'success', 'errorClass', 'durationMs', 'channel'] as const;
+const ENTRY_KEYS = ['ts', 'kind', 'command', 'pluginName', 'pluginVersion', 'paramKeys', 'success', 'errorClass', 'durationMs', 'channel'] as const;
 
 export function usageDir(): string {
   const configured = process.env.XBROWSER_USAGE_DIR;

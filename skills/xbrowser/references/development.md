@@ -49,78 +49,22 @@ npm run lint:plugin-contract               # Plugin contract check (~30s)
 
 ## Plugin Development (Quick Start)
 
-### Minimal Plugin
+Use the browser CLI to create a standalone project. Maintain the official plugins and their tests in [xbrowser-plugins](https://github.com/dyyz1993/xbrowser-plugins). In the CLI repository, `.xcli/plugins/` contains a historical rollback copy.
 
-```typescript
-// .xcli/plugins/my-site/index.ts
-import { z } from 'zod';
-import type { XCLIAPI } from '@dyyz1993/xcli-core';
-import { ok, fail } from '@dyyz1993/xcli-core';
-
-export default function (xcli: XCLIAPI): void {
-  const site = xcli.createSite({
-    name: 'my-site',
-    url: 'https://example.com',
-    description: 'Example site plugin',
-    requiresLogin: false,
-  });
-
-  site.command('search', {
-    description: 'Search on site',
-    scope: 'page',
-    parameters: z.object({
-      keyword: z.string().describe('Search keyword'),
-    }),
-    result: z.object({ items: z.array(z.object({ title: z.string() })), total: z.number() }).passthrough(),
-    handler: async (params, ctx) => {
-      const page = (ctx as Record<string, unknown>).page as import('playwright').Page;
-      if (!page) return fail({ reason: 'no page' }, '需要浏览器页面');
-      await page.goto(`https://example.com/search?q=${params.keyword}`);
-      return ok({ items: [], total: 0 }, '搜索完成');
-    },
-  });
-}
+```sh
+xbrowser create hello-local --template hello
+cd hello-local
+npm install
+npm run typecheck
+xbrowser plugin validate . --publish --json
+xbrowser plugin inspect . --json
+xbrowser plugin install .
+xbrowser plugin schema hello-local --json
+xbrowser hello-local hello --name Alice --json
+xbrowser plugin uninstall hello-local
 ```
 
-### Scope Selection
-
-| Scope | Browser? | Page? | Use for |
-|-------|----------|-------|---------|
-| `project` | No | No | API, files, data |
-| `browser` | Yes | No | Multi-tab, viewport, cookies |
-| `page` | Yes | Yes | Navigate, DOM, screenshot, JS |
-| `element` | Yes | Yes | click, fill, hover |
-
-### Naming Convention
-
-- **One site = one plugin** — directory name = domain/brand (e.g. `devto`, `juejin`, `medium`)
-- **Command = action** — no site prefix (e.g. `xbrowser devto publish`, not `xbrowser devto devto-publish`)
-- Use `xbrowser create <name> --template <type>` to scaffold
-
-See [references/plugin-development.md](plugin-development.md) for full guide (loginConfig, isLogin patterns, result schema migration, helpers).
-
-### Media Generation Plugins
-
-媒体/音乐/生图/生视频插件必须复用统一契约：
-
-```typescript
-import {
-  buildMediaDownload,
-  buildMediaTask,
-  mediaCommandDownloadSchema,
-  mediaCommandResultSchema,
-} from '../shared/media-plugin-template.js';
-```
-
-- 任务/状态命令：`result: mediaCommandResultSchema()`
-- 下载命令：`result: mediaCommandDownloadSchema()`
-- 状态：`submitted / processing / completed / failed / timeout`
-- 本地路径只有在真实写盘成功后才能返回
-- 关键 UI 用真实鼠标事件，不用 `element.click()`
-- 受保护媒体用页面上下文 `fetch(..., { credentials: 'include' })`
-
-完整头部、命令模板、禁忌和测试模板见
-[docs/media-plugin-template.md](../../../docs/media-plugin-template.md)。
+See [plugin development](plugin-development.md) for templates, permissions, command documentation and distribution. See [plugin tests](plugin-testing.md) for the checks in the plugin workspace.
 
 ## Lint Rules
 

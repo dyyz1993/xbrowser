@@ -8,12 +8,13 @@
  * This file handles only: HTTP server setup, preview WS, daemon.json writing,
  * signal handling, and the keep-alive loop.
  */
-import { writeFileSync, mkdirSync, appendFileSync, unlinkSync } from 'fs';
+import { writeFileSync, mkdirSync, appendFileSync } from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
-import type { IncomingMessage, ServerResponse } from 'http';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 
-import { startHttpServer } from '@dyyz1993/xcli-core';
+import { isLocalRequest, serveRPC } from './local-http.js';
 import { registerTmpStorageCleanup, sweepStaleTmpStorageDirsAsync } from '../plugin/tmp-storage-cleanup.js';
 import { setGuardAuditSink } from '../cdp-interceptor/logger.js';
 
@@ -26,7 +27,7 @@ import { previewHTML, alignHTML } from './preview-templates.js';
 import { createOverviewRequestHandler } from './overview-api.js';
 import { setAppProcessVisibility } from '../utils/app-visibility.js';
 import { getPluginLoader } from '../utils/plugin-singleton.js';
-import { findSession, getAllSessions, setActivePage } from '../browser.js';
+import { createSession, findSession, getAllSessions, setActivePage } from '../browser.js';
 import { isHumanWaitActive } from '../human-interaction.js';
 import { releaseOrphanedCloudSessions, releaseOwnCloudSessions } from '../cloud/lifecycle.js';
 import { ensureBridgeServer } from '../bridge/ensure-server.js';
@@ -63,26 +64,13 @@ async function main() {
   // ── Create RPC handler and set up HTTP server ──
   const rpcHandler = createRPCHandler();
 
-  const server = startHttpServer({
-    port: daemonPort,
-    rpcHandler,
-    extraRoutes: [
-      {
-        pathname: '/health',
-        handler: (_req: IncomingMessage, res: ServerResponse) => {
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-	          res.end(JSON.stringify(buildHealthPayload({ version, buildId }, startedAt, process.pid)));
-        },
-      },
-    ],
-  });
+  // This server sees private pages and receives real user input.
+  const server = createServer();
 
   // ── Handle EADDRINUSE: port already in use (another daemon won the race) ──
   server.on('error', (err: NodeJS.ErrnoException) => {
     if (err.code === 'EADDRINUSE') {
       log(`Port ${daemonPort} already in use — another daemon instance likely won the startup race. Exiting gracefully.`);
-      // Clean up this port's daemon.json so the parent process can detect the existing daemon
-      try { unlinkSync(join(registryDir, 'daemon.json')); } catch { /* ignore */ }
       process.exit(0);
     }
     log(`Server error: ${err.message}`);
@@ -90,10 +78,17 @@ async function main() {
   });
 
   // ── Preview viewer & session overview HTTP routing ──
-  // Must intercept BEFORE xcli-core's handler (which returns 404 for unknown routes)
+  // The account panel, Viewer and RPC all see the same managed session objects.
   let previewWSRef: WSServer | null = null;
   const handleOverviewRequest = createOverviewRequestHandler({
     getSessions: () => getAllSessions(),
+    control: rpcHandler.control,
+    flows: rpcHandler.flows,
+    openAccount: (name, url) => rpcHandler.control.transition(name, async () => {
+      const session = await createSession(name, url, { localAccount: name });
+      previewWSRef?.registerSession(name, session.page);
+      return session;
+    }),
     findSession: (name) => findSession(name),
     activity: rpcHandler.getActivity(),
     isHumanWaitActive: (name) => (previewWSRef ? isHumanWaitActive(previewWSRef, name) : false),
@@ -102,31 +97,36 @@ async function main() {
     setVisibility: (pid, visible) => setAppProcessVisibility(pid, visible),
   });
 
-  const originalListeners = server.listeners('request').slice();
-  server.removeAllListeners('request');
-  server.on('request', (req: IncomingMessage, res: ServerResponse) => {
-    const urlPath = (req.url || '/').replace(/\?.*$/, '');
-    if (urlPath === '/preview' || urlPath.startsWith('/preview/')) {
-      const sessionId = urlPath.replace(/^\/preview\/?/, '').replace(/\/+$/, '') || 'default';
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(previewHTML(sessionId, req.headers.host || `localhost:${daemonPort}`));
+  server.on('request', (req, res) => {
+    if (!isLocalRequest(req)) { res.writeHead(403).end(); return; }
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const urlPath = (req.url || '/').split('?')[0];
+    if (urlPath === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(buildHealthPayload({ version, buildId }, startedAt, process.pid)));
       return;
     }
-    if (urlPath === '/align' || urlPath.startsWith('/align/')) {
-      const sessionId = urlPath.replace(/^\/align\/?/, '').replace(/\/+$/, '') || 'default';
+    if (/^\/(preview|align)(\/|$)/.test(urlPath)) {
+      const [, route, encoded] = urlPath.split('/');
+      let name: string;
+      try { name = decodeURIComponent(encoded || 'default'); }
+      catch { res.writeHead(400).end(); return; }
+      if (!/^[a-zA-Z0-9._-]+$/.test(name) && route === 'align') { res.writeHead(400).end(); return; }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end(alignHTML(sessionId, req.headers.host || `localhost:${daemonPort}`));
+      const render = route === 'align' ? alignHTML : previewHTML;
+      res.end(render(name, req.headers.host!));
       return;
     }
-    void handleOverviewRequest(req, res).then((handled) => {
-      if (handled) return;
-      // Delegate to original xcli-core handlers
-      for (const listener of originalListeners) {
-        (listener as (req: IncomingMessage, res: ServerResponse) => void).call(server, req, res);
-      }
+    const task = urlPath === '/rpc' ? serveRPC(req, res, rpcHandler) : handleOverviewRequest(req, res);
+    void task.then(handled => {
+      if (handled === false) res.writeHead(404).end('Not Found');
     }).catch((err: unknown) => {
       if (!res.headersSent) {
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
       }
     });
@@ -174,6 +174,10 @@ async function main() {
       log(`Reconnect failed: ${e instanceof Error ? e.message : String(e)}`);
     });
   });
+
+  // A freshly returned handoff link must be usable immediately, even after a restart.
+  server.listen(daemonPort, '127.0.0.1');
+  await once(server, 'listening');
 
   // ── Write daemon.json for startDaemon() health polling ──
   // In this port's own registry directory (see daemonConfigDir).
@@ -226,8 +230,10 @@ async function main() {
     const owned = getAllSessions()
       .filter((s) => s.cloud)
       .map((s) => ({ id: s.cloud!.id, manager: s.cloud!.manager }));
-    releaseOwnCloudSessions({ ids: owned, timeoutMs: 3000 })
-      .then((result) => {
+    const accounts = getAllSessions().filter(s => s.account);
+    Promise.all([releaseOwnCloudSessions({ ids: owned, timeoutMs: 3000 }),
+      ...accounts.map(s => s.browser.close().catch(() => {}))] as const)
+      .then(([result]) => {
         if (result.failed.length > 0) log(`cloud sessions left unreleased at shutdown: ${result.failed.length} (the next start retries)`);
       })
       .catch(() => { /* the registry keeps them for the next start */ })

@@ -1,492 +1,139 @@
-# 插件元数据标准
+# 插件元数据
 
-本文档定义了 xbrowser 插件的元数据标准，用于插件发现、搜索和安装。
+一份插件有三类信息。`package.json` 说明如何安装，入口文件定义实际行为，结构化命令说明用来展示详情页。修改命令时，记得一起更新三处。
 
----
+## 最小清单
 
-## 概述
-
-xbrowser 插件可以在其 `package.json` 中声明 `xbrowser` 元数据，以便：
-
-- 在 npm registry 中被正确识别为 xbrowser 插件
-- 提供插件描述、作者、命令列表等信息
-- 支持标签和站点过滤搜索
-
----
-
-## 元数据格式
-
-### 完整示例
+下面的清单与[离线示例](plugin-guide.md#读懂入口)配套。`private: true` 防止误发到 npm，依然可以运行 `npm pack`。
 
 ```json
 {
-  "name": "xbrowser-plugin-scraper",
+  "name": "xbrowser-plugin-hello-local",
   "version": "1.0.0",
-  "description": "A powerful web scraper plugin",
-  "keywords": ["xbrowser", "xbrowser-plugin", "scraper", "data-extraction"],
-  "author": "Your Name <email@example.com>",
-  "homepage": "https://github.com/yourname/xbrowser-plugin-scraper",
-  "license": "MIT",
+  "description": "向指定名字问好",
+  "license": "UNLICENSED",
+  "private": true,
+  "type": "module",
+  "main": "index.ts",
+  "files": ["index.ts", "CHANGELOG.md", "MARKET_DESCRIPTION.md"],
+  "engines": { "node": ">=20.18.1" },
+  "dependencies": { "zod": "^3.25.76" },
+  "peerDependencies": { "@dyyz1993/xcli-core": "^0.23.0" },
+  "devDependencies": { "typescript": "^5.9.3", "@types/node": "^22.0.0" },
+  "scripts": { "typecheck": "tsc --noEmit" },
   "xbrowser": {
-    "id": "scraper",
-    "name": "Web Scraper",
-    "description": "Extract data from web pages with advanced selectors",
+    "name": "hello-local",
+    "slug": "hello-local",
     "version": "1.0.0",
-    "author": "Your Name",
-    "homepage": "https://github.com/yourname/xbrowser-plugin-scraper",
-    "commands": ["scrape", "extract", "parse"],
-    "sites": ["example.com", "test.com"],
-    "tags": ["scraper", "data-extraction", "ecommerce"],
-    "screenshot": "https://github.com/yourname/xbrowser-plugin-scraper/raw/main/screenshot.png",
-    "license": "MIT"
+    "description": "向指定名字问好",
+    "sites": [],
+    "permissions": [],
+    "requiresLogin": false,
+    "commands": ["hello"],
+    "commandsDocs": [{
+      "name": "hello",
+      "description": "向指定名字问好",
+      "loginRequired": "none",
+      "parameters": [
+        { "name": "--name", "type": "string", "required": false, "default": "World" }
+      ],
+      "output": [
+        { "name": "message", "type": "string", "required": true }
+      ],
+      "examples": [{ "cmd": "xbrowser hello-local hello --name Alice" }]
+    }]
   }
 }
 ```
 
-### 必填字段
+## 入口与版本
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `id` | string | 插件唯一标识符（kebab-case），用于命令命名 |
-| `name` | string | 插件显示名称，用于列表展示 |
-| `description` | string | 插件描述，用于搜索结果 |
-| `version` | string | 插件版本号，遵循 semver |
-| `author` | string | 作者名称 |
+| 字段 | 使用约定 |
+| --- | --- |
+| `name` | npm 标识，需符合 npm 命名规范。与市场 slug 分开处理。 |
+| `version` | 市场使用稳定的三段版本号，例如 `1.2.0`。更新时递增。 |
+| `main`、`files` | 在包根目录提供 `index.ts` 或 `index.js`，列出需要随包分发的代码与资源。 |
+| `license` | 由作者选择与授权相符的许可。`UNLICENSED` 表示保留所有权利。 |
+| `peerDependencies` | 对照安装的 CLI 所提供的核心库版本。`^0.23.0` 是示例所用的兼容范围。 |
+| `dependencies` | 运行时导入的包放这里。`import type` 所需的类型工具和编译器可以放入 `devDependencies`。 |
+| `engines.node`、`engines.xbrowser` | 分别表示 Node 和 CLI 的兼容范围。只写实际验证过的版本要求。 |
 
-### 可选字段
+## 市场标识和权限
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `homepage` | string | 主页 URL |
-| `commands` | string[] | 插件提供的命令列表 |
-| `sites` | string[] | 插件支持的站点列表 |
-| `tags` | string[] | 插件标签，用于搜索过滤 |
-| `screenshot` | string | 截图 URL |
-| `license` | string | 许可证类型 |
+`xbrowser.slug` 与 `createSite({ name })` 一致，使用小写字母、数字、连字符和下划线。新项目以字母或数字开头。提供 `xbrowser.version` 时须与根版本一致。
 
----
+- `sites` 列出使用的站点，`requiresLogin` 声明是否依赖用户的登录状态。若站点或某些命令需要登录，在清单中声明 `true`，再按命令注明具体条件。默认无需登录时可使用 `false`。
+- `permissions` 记录会用到的系统能力，如 `network`、`filesystem-read`、`filesystem-write`、`clipboard`。保持与实现一致，避免为消除提示而添加不需要的权限。
+- `xbrowser plugin inspect . --json` 提供静态分析，结合 `sites`、`capabilities`、`usesLoginState` 和代码证据逐项检查。权限声明用于说明行为，运行环境不会因此自动隔离插件。
+- `tags`、`homepageUrl` 和 `repositoryUrl` 帮助用户找到分类、源代码和维护者。链接指向实际项目。
 
-## package.json 字段
+## 结构化命令说明
 
-### name
+`xbrowser.commands` 是命令名数组，`xbrowser.commandsDocs` 是说明对象的数组。两者逐项对应。每条说明至少包含 `name` 和非空的 `description`。
 
-插件包名，必须遵循以下约定之一：
+| 说明字段 | 内容 |
+| --- | --- |
+| `loginRequired` | `none`、`optional` 或 `required` |
+| `parameters` | 按命令行形式列参数，如 `--name`。补上类型、必填状态、默认值和说明。 |
+| `output` | 返回字段及其类型。只描述结果结构，示例中避免真实用户数据。 |
+| `examples` | `cmd` 填可复制的完整命令，`description` 解释预期结果。 |
 
-1. **推荐格式**：`xbrowser-plugin-<name>`
-   - 示例：`xbrowser-plugin-scraper`、`xbrowser-plugin-amazon`
+输出名称相对于成功响应里的 `data`。例如 `data` 是文章列表时，`[].title` 表示每篇文章的标题。`[]` 表示列表里的一个值，`$` 表示整个结果。返回值有多个分支时，请说明各分支的条件，例如默认返回列表，传入 `--format csv` 则返回文本。
 
-2. **作用域格式**：`@scope/xbrowser-plugin-<name>`
-   - 示例：`@yourcompany/xbrowser-plugin-scraper`
+对会提交内容、修改账号或读取私人数据的命令，可以用 `xbrowser <插件名> <命令名> --help` 展示参数，在说明中写清运行条件和可能产生的变更。不要把真实凭据放进示例。
 
-3. **自定义名称**：任何有效的 npm 包名（不推荐）
-   - 示例：`my-scraper-plugin`
+上传压缩包时也可以将整个说明数组放在包根目录的 `xbrowser-commands.json` 中。它比内嵌数组优先，使用 `files` 白名单时要把该文件加进去。直接从 npm 登记时，市场只读取指定版本的清单，请使用内嵌数组。
 
-### keywords
+## 让调用方识别站点变化
 
-必须包含以下关键字之一，以便在搜索中被识别：
+`xbrowser plugin validate . --json` 会核对 `engines.node`、`engines.xbrowser` 和 `peerDependencies["@dyyz1993/xcli-core"]`。只声明已测试的兼容范围。在插件返回结果时，把业务空值与解析失败分开。例如，接口约定返回 `items` 数组，`[]` 代表正常的空列表。只有成功响应的字段确实不符合接口约定时，才报告结构变化。
 
-- `xbrowser`：通用 xbrowser 插件
-- `xbrowser-plugin`：明确的 xbrowser 插件标记
+```ts
+import { fail, ok } from '@dyyz1993/xcli-core'
 
-示例：
-
-```json
-{
-  "keywords": [
-    "xbrowser",
-    "xbrowser-plugin",
-    "scraper",
-    "data-extraction",
-    "ecommerce"
-  ]
-}
-```
-
-### author
-
-作者信息可以是：
-
-1. **字符串格式**：
-   ```json
-   "author": "Your Name <email@example.com>"
-   ```
-
-2. **对象格式**：
-   ```json
-   "author": {
-     "name": "Your Name",
-     "email": "email@example.com",
-     "url": "https://example.com"
-   }
-   ```
-
----
-
-## 搜索和发现
-
-`xbrowser plugin search` 同时查三个来源——本机已安装的插件、marketplace、npm——并把同一个插件合并成一条结果，列出每个来源的版本。MCP 的 `plugin_search` / `plugin_info` / `plugin_list` 工具与之共用同一份实现（`src/plugin/discovery.ts`），所以 agent 和终端得到的是同一个答案。
-
-### 命令行搜索
-
-```bash
-xbrowser plugin search juejin                      # 按名字搜（已安装 + marketplace + npm）
-xbrowser plugin search scraper --tag ecommerce     # 按标签过滤
-xbrowser plugin search --site amazon.com --limit 10
-xbrowser plugin search juejin --json               # 结构化输出，供脚本 / agent 使用
-xbrowser plugin info juejin --json                 # 单个插件：各来源版本、命令、站点
-```
-
-### 搜索选项
-
-| 选项 | 说明 | 示例 |
-|------|------|------|
-| `<query>` | 搜索关键词；是插件名时会直接按名字查 marketplace | `juejin` |
-| `--tag <tag>` | 按标签过滤 | `--tag ecommerce` |
-| `--site <site>` | 按站点过滤 | `--site amazon.com` |
-| `--limit <n>` | 限制结果数量（默认 20） | `--limit 10` |
-| `--json` | 输出 JSON（`results[]` 与 `errors[]`） | |
-
-### 搜索结果显示
-
-```
-Found 1 plugin(s) for "juejin":
-
-  1. juejin [installed v4.0.2 · marketplace v4.0.2 · npm v2.0.0]
-     掘金 SEO 外链 - 中文技术社区 (DA 70+, 百度收录好)
-     Author: dyyz-dev · Downloads: 2 · Tags: juejin, developer
-     Commands: login, publish, draft, update-profile, fetch-articles
-     Install: xbrowser plugin install juejin --from-marketplace
-```
-
-- 方括号里是每个来源上的版本；已安装的副本落后于远端时多一行 `update available: vX → vY`。
-- 某个来源不可达时，结果末尾出现 `Warning: <来源>: …`（`--json` 里是 `errors[]`），其余来源照常返回。
-- npm 的搜索接口相关度很松（搜「zhihu」会答 douyin、steam），所以只保留名字 / 关键词（其次描述）里含查询词的包。
-- 已安装的插件不会遮住它在 marketplace / npm 上的条目。
-
----
-
-## 安装和验证
-
-### 从 npm 安装
-
-```bash
-# 安装插件
-xbrowser plugin install xbrowser-plugin-scraper
-
-# 查看安装后的元数据
-xbrowser plugin list
-```
-
-### 安装时验证
-
-安装时会自动验证 `xbrowser` 元数据：
-
-```bash
-$ xbrowser plugin install xbrowser-plugin-scraper
-
-Plugin "xbrowser-plugin-scraper" installed from npm
-  Path: /home/user/.xbrowser/plugins/xbrowser-plugin-scraper
-  Name: Web Scraper
-  Version: 1.0.0
-  Description: A powerful web scraper plugin
-  Author: Your Name
-  Commands: scrape, extract, parse
-  Sites: example.com, test.com
-  Tags: scraper, data-extraction, ecommerce
-```
-
-### 警告信息
-
-如果插件缺少 `xbrowser` 元数据，会显示警告：
-
-```bash
-Plugin "my-plugin" installed from local
-  Path: /home/user/.xbrowser/plugins/my-plugin
-  ⚠️  Warning: No xbrowser metadata found in package.json
-```
-
----
-
-## 最佳实践
-
-### 1. 使用标准的包名
-
-```json
-{
-  "name": "xbrowser-plugin-<your-name>"
-}
-```
-
-### 2. 提供完整的元数据
-
-```json
-{
-  "xbrowser": {
-    "id": "my-plugin",
-    "name": "My Plugin",
-    "description": "A clear description of what the plugin does",
-    "version": "1.0.0",
-    "author": "Your Name",
-    "homepage": "https://github.com/yourname/my-plugin",
-    "commands": ["cmd1", "cmd2"],
-    "sites": ["example.com"],
-    "tags": ["category1", "category2"]
+function readItems(body: { items?: unknown }) {
+  if (!Array.isArray(body.items)) {
+    return { ...fail('缺少 items 数组'), data: { code: 'RESPONSE_SCHEMA_MISMATCH' } }
   }
+  return ok(body.items)
 }
 ```
 
-### 3. 使用有意义的标签
+先单独处理登录、限流、权限和网络错误。页面固定元素缺失可用 `SELECTOR_NOT_FOUND`，确认页面逻辑改变可用 `SITE_CHANGED`。用户传入的选择器写错、关键词无结果、访问需要登录都不适合上报结构异常。请为正常响应、空列表、缺字段和恢复后的成功分别写用例。不要把原始响应、账号信息或凭据放进错误提示。
 
-```json
-{
-  "keywords": [
-    "xbrowser",
-    "xbrowser-plugin",
-    "scraper",
-    "ecommerce",
-    "data-extraction"
-  ]
-}
+参阅[运行状态说明](https://docs.xbrowser.dev/plugins/using-plugins#check)。
+
+## 交叉检查
+
+```sh
+npm run typecheck
+xbrowser plugin validate . --publish --json
+xbrowser plugin inspect . --json
+npm pack --dry-run
 ```
 
-### 4. 提供截图
+本地校验不会执行注册函数，也不查询线上是否已有同名版本。安装你信任的代码后，再通过 `xbrowser plugin schema hello-local --json` 检查实际注册的命令。维护[官方插件仓库](https://github.com/dyyz1993/xbrowser-plugins)时可运行 `pnpm check:contracts` 对照源码与清单。
 
-添加截图 URL，帮助用户了解插件功能：
+## 安装前的访问报告
 
-```json
-{
-  "xbrowser": {
-    "screenshot": "https://github.com/yourname/my-plugin/raw/main/screenshot.png"
-  }
-}
+```sh
+xbrowser plugin inspect . --json
+xbrowser plugin validate . --publish --json
 ```
 
-### 5. 明确许可证
+阅读 `risk`、`capabilities`、`usesLoginState` 和报告中的源码位置。静态检查能发现一部分声明缺失或潜在访问行为，无法覆盖全部间接依赖和运行时行为。插件以当前用户的权限执行，使用登录会话可能会访问个人数据。
 
-```json
-{
-  "license": "MIT",
-  "xbrowser": {
-    "license": "MIT"
-  }
-}
-```
+能力标识包括 `shell`、`dynamic-code`、`env-secrets`、`filesystem-write`、`filesystem-read`、`network`、`cookies`、`clipboard` 和 `process-control`。仅声明确实需要的能力，说明每一项的用途。即使是已审核版本也需要结合代码和来源判断是否安装。
 
----
+如果安装提示需要确认，先阅读访问报告。自动化环境需要在使用者同意后才提供 `--yes`。增加权限的更新可能会等待人工确认。
 
-## 插件列表
+## 发布与更新
 
-### 默认格式
+- `npm pack --dry-run` 用于确认清单，`npm pack` 生成市场可读取的压缩包。`private: true` 可以保留。包根部可以使用 npm 的 `package/` 前缀。
+- 官网[投稿页](https://xbrowser.dev/zh/publish)会预览实际包内容，显示权限、登录和依赖信息。上传时只选一个压缩包，压缩后上限 10 MiB。已公开的 npm 版本可按准确包名和版本登记。
+- 同一作者更新插件时，保持原标识，使用更高的稳定版号。审核阶段用户仍能获取旧的已发布版本。退回时在开发者中心查看原因。
+- [完整发布指南](https://docs.xbrowser.dev/plugins/publish-guide)提供 HTTP 示例和官方仓库的额外条件。
 
-```bash
-$ xbrowser plugin list
+## 校验实现
 
-Installed plugins:
-
-  scraper
-    Source: npm
-    Path: /home/user/.xbrowser/plugins/scraper
-    Description: A powerful web scraper plugin
-    Version: 1.0.0
-    Author: Your Name
-    Commands: scrape, extract, parse
-    Sites: example.com, test.com
-    Tags: scraper, data-extraction, ecommerce
-```
-
-### JSON 格式
-
-```bash
-$ xbrowser plugin list --json
-
-[
-  {
-    "id": "scraper",
-    "name": "scraper",
-    "path": "/home/user/.xbrowser/plugins/scraper",
-    "source": "npm",
-    "installedAt": "",
-    "metadata": {
-      "id": "scraper",
-      "name": "Web Scraper",
-      "description": "A powerful web scraper plugin",
-      "version": "1.0.0",
-      "author": "Your Name",
-      "commands": ["scrape", "extract", "parse"],
-      "sites": ["example.com", "test.com"],
-      "tags": ["scraper", "data-extraction", "ecommerce"]
-    }
-  }
-]
-```
-
----
-
-## 安装前的访问面报告（第三方插件）
-
-插件在 xbrowser 进程里运行，权限等于当前用户，并且能经 chrome-bridge 使用浏览器里已登录的会话。安装别人写的插件之前先看它的访问面：
-
-```bash
-xbrowser plugin inspect <目录|已装插件名> [--json]
-xbrowser plugin validate <目录> [--json]      # 发布前自检，不能用时退出码为 1
-```
-
-报告列出：它访问的站点、是否使用你的登录态、代码里用到的 Node 能力（每项带 `文件:行` 证据）以及总评 `risk`（`low` / `medium` / `high`）。
-
-安装时：`low` 直接装；`high` 需要有人确认——终端里会打印报告并询问，脚本和 agent 没有终端，必须加 `--yes`；`medium` 只在来源未审核时询问。
-
-作者可以在 `package.json` 里声明插件用到的能力，`validate` 会把「用了但没声明」的逐条列出：
-
-```json
-{
-  "xbrowser": {
-    "slug": "my-plugin",
-    "commands": ["search"],
-    "permissions": ["network", "filesystem-write"]
-  }
-}
-```
-
-可选值：`shell`、`dynamic-code`、`env-secrets`、`filesystem-write`、`filesystem-read`、`network`、`cookies`、`clipboard`、`process-control`。
-
-这份报告是对源码的静态阅读，不执行任何代码，也不阻止插件做这些事——它是告知，不是沙箱。
-
----
-
-## 发布插件
-
-### 1. 准备 package.json
-
-确保包含 `xbrowser` 元数据和正确的 `keywords`。
-
-### 2. 测试插件
-
-```bash
-# 本地安装测试
-xbrowser plugin install ./my-plugin
-
-# 验证元数据
-xbrowser plugin list
-```
-
-### 3. 发布到 npm
-
-```bash
-npm publish
-```
-
-### 4. 验证搜索
-
-```bash
-# 等待 npm 索引更新（可能需要几分钟）
-xbrowser plugin search <your-plugin-name>
-```
-
----
-
-## 故障排除
-
-### 插件未出现在搜索结果中
-
-1. 检查 `keywords` 是否包含 `xbrowser` 或 `xbrowser-plugin`
-2. 等待 npm 索引更新（通常需要几分钟到几小时）
-3. 使用完整包名搜索：`xbrowser plugin search xbrowser-plugin-<name>`
-
-### 元数据未显示
-
-1. 检查 `xbrowser` 对象是否存在
-2. 验证必填字段：`id`、`name`、`description`、`version`、`author`
-3. 确认 `package.json` 格式正确（可以使用 JSON 验证器）
-
-### 安装时无警告
-
-如果安装后没有显示元数据，但也没有警告：
-
-1. 检查 `package.json` 是否在插件根目录
-2. 确认 `xbrowser` 对象存在且格式正确
-
----
-
-## 示例插件
-
-### 示例 1：电商爬虫插件
-
-```json
-{
-  "name": "xbrowser-plugin-amazon",
-  "version": "1.0.0",
-  "description": "Extract product data from Amazon",
-  "keywords": ["xbrowser", "xbrowser-plugin", "amazon", "ecommerce", "scraper"],
-  "author": "Your Name",
-  "homepage": "https://github.com/yourname/xbrowser-plugin-amazon",
-  "license": "MIT",
-  "xbrowser": {
-    "id": "amazon",
-    "name": "Amazon Scraper",
-    "description": "Extract product data, reviews, and prices from Amazon",
-    "version": "1.0.0",
-    "author": "Your Name",
-    "homepage": "https://github.com/yourname/xbrowser-plugin-amazon",
-    "commands": ["product", "search", "reviews"],
-    "sites": ["amazon.com", "amazon.cn"],
-    "tags": ["ecommerce", "scraper", "data-extraction", "amazon"],
-    "screenshot": "https://github.com/yourname/xbrowser-plugin-amazon/raw/main/screenshot.png",
-    "license": "MIT"
-  }
-}
-```
-
-### 示例 2：表单填写插件
-
-```json
-{
-  "name": "xbrowser-plugin-form-filler",
-  "version": "2.1.0",
-  "description": "Auto-fill web forms with JSON data",
-  "keywords": ["xbrowser", "xbrowser-plugin", "forms", "automation"],
-  "author": "Your Name",
-  "license": "Apache-2.0",
-  "xbrowser": {
-    "id": "form-filler",
-    "name": "Form Filler",
-    "description": "Automatically fill web forms using JSON templates",
-    "version": "2.1.0",
-    "author": "Your Name",
-    "commands": ["fill", "save-template", "load-template"],
-    "tags": ["forms", "automation", "productivity"],
-    "license": "Apache-2.0"
-  }
-}
-```
-
-### 示例 3：社交媒体插件
-
-```json
-{
-  "name": "@mycompany/xbrowser-plugin-twitter",
-  "version": "1.5.0",
-  "description": "Twitter/X automation plugin",
-  "keywords": ["xbrowser", "xbrowser-plugin", "twitter", "social"],
-  "author": "My Company",
-  "xbrowser": {
-    "id": "twitter",
-    "name": "Twitter Automation",
-    "description": "Automate Twitter actions: tweet, retweet, like, follow",
-    "version": "1.5.0",
-    "author": "My Company",
-    "commands": ["tweet", "retweet", "like", "follow"],
-    "sites": ["twitter.com", "x.com"],
-    "tags": ["social", "twitter", "automation"],
-    "license": "Proprietary"
-  }
-}
-```
-
----
-
-## 参考链接
-
-- [npm Registry API](https://registry.npmjs.org/)
-- [语义化版本 (SemVer)](https://semver.org/)
-- [插件开发指南](./plugin-guide.md)
-- [npm 发布文档](https://docs.npmjs.com/cli/v9/commands/npm-publish)
+参阅[插件静态校验](../src/plugin/validate.ts)、[访问报告](../src/plugin/access-report.ts)和[脚手架](../src/plugin/scaffold.ts)。校验命令不会把文件上传到市场。

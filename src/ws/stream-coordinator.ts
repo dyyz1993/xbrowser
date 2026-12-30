@@ -4,6 +4,7 @@ import type { Page } from '../browser-shim.js';
 import type { ScreencastFrame } from '../screencast.js';
 
 export interface BroadcastSink {
+  localPanelStream?(sessionId: string): boolean;
   broadcastBinaryToSession(sessionId: string, payload: Buffer): void;
 }
 
@@ -19,6 +20,7 @@ interface CropEntry {
  * viewer receive another session's pixels via `replayLastFrame`.
  */
 interface SessionFrameCacheEntry {
+  panelRate?: FrameRateController;
   /** Raw (pre-crop) source frame, base64 — written on every captured frame. */
   uncroppedData: string | null;
   uncroppedViewport: { width: number; height: number } | null;
@@ -90,6 +92,7 @@ export class StreamCoordinator {
   /** Reset the frame-rate controller (e.g. when screencast stops). */
   resetFrameRate(): void {
     this.frameRateController.reset();
+    for (const entry of this.sessionFrames.values()) entry.panelRate?.reset();
   }
 
   /**
@@ -140,9 +143,9 @@ export class StreamCoordinator {
         this.stateManager.onFrameReceived();
         const config = this.stateManager.getConfig();
 
-        if (!this.frameRateController.shouldSendFrame(config.maxFps)) {
-          return;
-        }
+        const local = this.sink.localPanelStream?.(sessionId);
+        const rate = local ? cache.panelRate ??= new FrameRateController() : this.frameRateController;
+        if (!rate.shouldSendFrame(local ? 24 : config.maxFps)) return;
 
         await this.processAndBroadcast(
           data,
@@ -276,7 +279,11 @@ export class StreamCoordinator {
       frameViewport.width,
       frameViewport.height,
     );
-    const processedBuffer = await this.frameProcessor.process(
+    // CDP already encodes the local account stream as a size-bounded JPEG.
+    // Avoid a second, lossy resize as the operator points at small controls.
+    // Even a local viewer must still respect any active crop.
+    const local = this.sink.localPanelStream?.(sessionId);
+    const processedBuffer = local && !crop ? Buffer.from(frameData, 'base64') : await this.frameProcessor.process(
       frameData,
       adjustedConfig,
       // The full viewport maps crop coordinates to source-frame pixels.
@@ -295,7 +302,7 @@ export class StreamCoordinator {
         url: frameUrl,
         viewport: cropConfig ? effectiveViewport : frameViewport,
         streamState: this.stateManager.getState(),
-        fps: this.frameRateController.getCurrentFps(),
+        fps: (local && this.sessionFrames.get(sessionId)?.panelRate || this.frameRateController).getCurrentFps(),
       },
     }), 'utf-8');
     const headerLen = Buffer.alloc(4);

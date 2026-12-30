@@ -19,6 +19,16 @@ These options apply to all commands:
 | `-h, --help` | Show help |
 | `-v, --version` | Show version |
 
+### Browser panel and persistent local accounts
+
+- `xbrowser overview` prints the local panel URL without bringing a window forward. Create a browser there and copy its `--session acct-…` argument. Each account uses a dedicated headless Chromium process, profile and browser download directory.
+- `xbrowser session handoff acct-east` prints an account link. **接管** requires native fullscreen. Exiting fullscreen revokes input and keeps pending work paused. Explicit handback resumes the waiting chain. Re-evaluate separate commands rejected with `HUMAN_HANDOFF`.
+- `xbrowser run jobs.json --parallel 2` accepts a `jobs` array. Each job has `session` and `chain`. Optional fields are `title`, `handoffReason`, `handoffTimeoutSec` and `dependsOn` (session names). Failed dependencies skip downstream jobs.
+- A managed `handoff` step always waits for the operator. In an open panel account, `assist monthly` tries a saved, authorized flow. `assist` requires a single exact match. Review ambiguous or unverified results manually. See [browser panel](browser-panel.md).
+- `xbrowser session events acct-east --json` returns recent events. Pass `data.cursor` to `xbrowser session events acct-east CURSOR 25 --json` for a long poll. Reconcile session and job state when `data.reset` is true.
+- `xbrowser session work acct-east --json` lists flows and tasks. `xbrowser session queue acct-east monthly review --json` queues a flow followed by human review. Persistent queues require manual recovery after restart.
+- The daemon listens on loopback. Keep this port private and use it only with trusted local software.
+
 ### Hidden headed sessions
 
 `--headed` gives the session a headed browser instead of the headless one, started so that it stays out of your way:

@@ -146,12 +146,15 @@ bin/cli.ts
 
 ## Plugin Loading Mechanism
 
+These paths describe the loader at runtime. The source of the official site plugins is `plugins/<slug>` in [xbrowser-plugins](https://github.com/dyyz1993/xbrowser-plugins). Leave the rollback copy inside the CLI repository untouched.
+
 ### Scan Directories (priority order)
 
 ```
 1. <cwd>/.xcli/plugins/       — project-local (highest priority)
-2. ~/.xbrowser/plugins/        — global xbrowser plugins
-3. dist/plugin-packs/          — built-in packs shipped with the npm package (lowest priority)
+2. optional userDir          — when explicitly configured by a caller
+3. ~/.xbrowser/plugins/        — global xbrowser plugins
+4. dist/plugin-packs/          — built-in packs shipped with the npm package (lowest priority)
 ```
 
 ### Loading Flow

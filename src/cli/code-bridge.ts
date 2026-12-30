@@ -9,6 +9,7 @@
  * 这一层不是沙箱，也不假装是：脚本跑在调用方自己的机器、自己的权限下（它本来就能直接跑 node）。这里只做两件事——
  * 把方法调用翻成命令，以及限住步数和时长，写坏的循环占不死 daemon。
  */
+import { daemonRequest } from '../utils/daemon-request.js';
 import { Script as VmScript } from 'node:vm';
 import { withLaunchTimeout } from '../utils/launch-timeout.js';
 import { normalizeSelector } from '../utils/selector.js';
@@ -500,7 +501,7 @@ function bindPage(
       : waitMs;
     // 第一步可能带着浏览器冷启动：下限和单命令、链的转发一样；命令自己设了更长的等待、脚本还剩很多时间，也等得起
     const timeoutMs = Math.max(withLaunchTimeout(120_000), own, budget.deadline - Date.now());
-    const reply = await httpPostRpc<DaemonReply>(config.port, JSON.stringify({ method, params }), timeoutMs);
+    const reply = await httpPostRpc<DaemonReply>(config.port, daemonRequest(method, params), timeoutMs);
     // daemon 没答上：不是某一步的错，整段脚本到此为止。连接层面的错（进程没了、被重启）说清楚是谁不在
     if (!reply.ok) {
       const transport = /ECONNREFUSED|ECONNRESET|EPIPE|ETIMEDOUT|socket hang up/.test(reply.error);

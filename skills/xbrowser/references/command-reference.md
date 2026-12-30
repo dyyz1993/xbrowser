@@ -175,8 +175,10 @@ These are handled by the router, not the command registry:
 | Subcommand | Handler | Description |
 |-----------|---------|-------------|
 | `session close/list/kill` | handleSession | Browser session management |
-| `plugin list/schema/install/uninstall/reload` | handlePlugin | Plugin management |
-| `create <name> --template <type>` | handleCreate | Scaffold new plugin |
+| `plugin search/info/marketplace` | handlePlugin | Find a plugin and compare sources |
+| `plugin validate <dir> [--publish]` and `plugin inspect <dir>` | handlePlugin | Static checks before loading code |
+| `plugin list/schema/install/update/uninstall/reload` | handlePlugin | Inspect installed contracts and manage versions |
+| `create <name> --template <type>` | handleCreate | Scaffold a plugin with `hello`, `static` (default), `dynamic`, `login` or `api` |
 | `config get/set/list` | handleConfig | Configuration management |
 | `record start/stop/status` | handleRecord | Recording control |
 | `replay <file>` | handleReplay | Replay recording |
