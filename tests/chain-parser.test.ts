@@ -304,6 +304,10 @@ describe('quoteChainToken', () => {
 });
 
 describe('parseCommandArgs', () => {
+  it.each(['text', 'html'])('preserves a %s selector in chains', command => {
+    expect(parseCommandArgs(command, ['h1']).params).toMatchObject({ selector: 'h1' });
+  });
+
   it('parses goto with positional url', () => {
     const { command, params } = parseCommandArgs('goto', ['https://example.com']);
     expect(command).toBe('goto');

@@ -38,6 +38,20 @@ describe('executeChain only scans plugins for steps that are not built-in comman
     });
   });
 
+  it.each([true, false])('keeps the original quoted selector and gates later commands on the check (success=%s)', async success => {
+    const guard = vi.fn().mockResolvedValue({ success, data: null, message: 'checked' });
+    const executeCommand = vi.fn().mockResolvedValue({ success: true, data: null });
+    const beforeStep = vi.fn();
+    const result = await executeChain('guard orders assert.assert --type count --selector "#orders tr" --expected 4 ; title',
+      { sessionName: 'acct-east', guard, beforeStep }, executeCommand);
+    expect(guard).toHaveBeenCalledWith('orders', ['assert.assert', '--type', 'count', '--selector', '#orders tr', '--expected', '4']);
+    expect(beforeStep.mock.calls[0][0]).toMatchObject({ flowKey: 'orders', command: 'guard' });
+    expect(result.success).toBe(success);
+    expect(result.steps[0].raw).toBe('guard');
+    expect(executeCommand).toHaveBeenCalledTimes(success ? 1 : 0);
+    expect(mockGetPluginLoader).not.toHaveBeenCalled();
+  });
+
   it('a chain of built-in commands never touches the plugin loader', async () => {
     const executeCommand = vi.fn().mockResolvedValue({ success: true, data: null });
 

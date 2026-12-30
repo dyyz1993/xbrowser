@@ -159,7 +159,7 @@ jobs:
     timeout-minutes: 10
     strategy:
       matrix:
-        node-version: [22]
+        node-version: ['20.18.1', 22]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -168,6 +168,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - name: Verify release boundaries and fresh plugin projects
+        run: node --test tests/release/*.test.mjs
 
   scrape-test:
     needs: build

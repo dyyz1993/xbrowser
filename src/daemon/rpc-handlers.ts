@@ -44,7 +44,7 @@ import { resolveCDPEndpoint } from '../utils/cdp.js';
 import { getPluginStorage } from '../executor.js';
 import { attachDetectAntiBot } from '../context.js';
 import { HumanInteractionManager } from '../human-interaction.js';
-import { assertNoHandoffGate, getActiveHandoffGate } from '../human-handoff-gate.js';
+import { assertNoHandoffGate, getActiveHandoffGate, MAX_HANDOFF_SECONDS, setHandoffViewerUrlResolver } from '../human-handoff-gate.js';
 import { clearRefs } from '../runtime/ref-store.js';
 import { SessionActivityTracker, extractNeedsHumanReason } from './session-activity.js';
 import { sanitizeSessionName, saveLoginSessionByName, restoreLoginSessionByName } from '../browser/session-persistence.js';
@@ -58,10 +58,17 @@ import {
 import { findOrCreateBridgeSession, closeDetachedBridgeSession } from '../browser/bridge-session.js';
 import { buildSessionDiskMeta, readSessionDiskMeta } from '../browser/state.js';
 import { buildRestoreTips, findOrRestoreSession as restoreDiskSession, SessionRestoreError } from '../browser/restore.js';
+import { normalizePluginResult } from '../plugin/result.js';
 import { checkPluginLoginRequired } from '../plugin/login-guard.js';
 import { TipCollector, normalizeTips, tip, type Tip } from '@dyyz1993/xcli-core';
 import { getPluginLoader as getPluginLoaderSingleton } from '../utils/plugin-singleton.js';
 import { buildViewerUrl } from '../utils/viewer-url.js';
+import { FlowService } from './flows/service.js';
+import { guardArgs } from './flows/assertion.js';
+import { guardMessage } from './flows/recovery.js';
+import { SessionControl, type StepBoundary } from './session-control.js';
+import { accountRouteError, localAccount } from '../browser/local-accounts.js';
+import { parseSessionChain } from '../executor/chain.js';
 import { runWithPrefs } from '../utils/prefs.js';
 
 const activeRecorders = new Map<string, SessionRecorder>();
@@ -118,7 +125,17 @@ export function describeCliCommandForRecording(command: string, params: Record<s
   return { type, selector, value };
 }
 
+// Observe-only requests may still run during handoff. Unknown browser commands
+// and plugins are treated as writers before any navigation, setup or hooks.
+const READ_COMMANDS = new Set(['title', 'url', 'text', 'html', 'snapshot', 'screenshot', 'observe', 'get-viewport']);
+const TRACKED = new Set([
+  'exec', 'agent:act', 'agent:wait', 'plugin:exec', 'chain', 'session:run', 'session:create',
+  'session:restore', 'session:save', 'record:start', 'replay', 'network:replay',
+]);
+
 export function createRPCHandler(): RPCHandler & {
+  control: SessionControl;
+  flows: FlowService;
   setPreviewWS: (ws: WSServer) => void;
   handleReconnect: (sessionId: string) => Promise<void>;
   getActivity: () => SessionActivityTracker;
@@ -127,14 +144,18 @@ export function createRPCHandler(): RPCHandler & {
 } {
   let previewWS: WSServer | null = null;
   const managedRuns = new Set<string>();
+  const control = new SessionControl(findSession);
   const replayResumeResolvers = new Map<string, (shouldContinue?: boolean) => void>();
   const resumedReplaySessions = new Set<string>();
   const activity = new SessionActivityTracker();
+  const flows = new FlowService(control, findSession, activity, askHuman);
   const INTERACTION_COMMANDS = new Set([
     'click', 'fill', 'type', 'press', 'select', 'check', 'hover', 'dblclick', 'scroll',
   ]);
 
   const handler: RPCHandler & {
+    control: SessionControl;
+    flows: FlowService;
     setPreviewWS: (ws: WSServer) => void;
     handleReconnect: (sessionId: string) => Promise<void>;
     getActivity: () => SessionActivityTracker;
@@ -142,116 +163,177 @@ export function createRPCHandler(): RPCHandler & {
     closeSession: (sessionName: string) => Promise<void>;
   } = Object.assign(
     async (method: string, params: Record<string, unknown>): Promise<unknown> => {
-      switch (method) {
-        // ── Session management ──
-        case 'session:create':
-          return handleSessionCreate(params);
-        case 'session:close':
-          return handleSessionClose(params);
-        case 'session:list':
-          return handleSessionList();
-        case 'session:run':
-          return handleManagedRun(params);
-        case 'session:save':
-        case 'session:restore':
-          return handleSessionState(method, params);
-
-        // ── Command execution ──
-        case 'exec':
-          return handleExec(params);
-        case 'plugin:exec':
-          return handlePluginExec(params);
-        case 'chain':
-          return handleChain(params);
-        case 'agent:observe':
-          return handleAgentObserve(params);
-        case 'agent:act':
-          return handleAgentAct(params);
-        case 'agent:wait':
-          return handleAgentWait(params);
-
-        // ── Utility ──
-        case 'ping':
-          return { ok: true, pid: process.pid, version: daemonVersion, buildId: daemonBuildId, startedAt: daemonStartedAt };
-        case 'plugins:reload':
-          return handlePluginsReload();
-
-        // ── Network analysis ──
-        case 'network:list':
-          return handleNetworkList(params);
-        case 'network:inspect':
-          return handleNetworkInspect(params);
-        case 'network:clear':
-          return handleNetworkClear(params);
-        case 'network:top':
-          return handleNetworkTop(params);
-        case 'network:around':
-          return handleNetworkAround(params);
-        case 'network:analyze':
-          return handleNetworkAnalyze(params);
-        case 'network:curl':
-          return handleNetworkCurl(params);
-        case 'network:replay':
-          return handleNetworkReplay(params);
-        case 'network:like':
-          return handleNetworkLike(params);
-        case 'network:dislike':
-          return handleNetworkDislike(params);
-        case 'network:feedback':
-          return handleNetworkFeedback(params);
-        case 'network:export':
-          return handleNetworkExport(params);
-
-        // ── Command log ──
-        case 'command:log':
-          return handleCommandLog(params);
-
-        // ── Session recording ──
-        case 'record:start':
-          return handleRecordStart(params);
-        case 'record:stop':
-          return handleRecordStop(params);
-        case 'record:status':
-          return handleRecordStatus(params);
-        case 'record:summary':
-          return handleRecordSummary(params);
-
-        case 'record:checkpoint':
-          return handleRecordCheckpoint(params);
-
-        case 'replay':
-          return handleReplay(params);
-
-        case 'replay:resume':
-          return handleReplayResume(params);
-
-        case 'viewer:check-selector':
-          return handleViewerCheckSelector(params);
-
-        default:
-          throw new Error(`Unknown method: ${method}`);
+      if (TRACKED.has(method) || method === 'agent:observe') {
+        const requestedName = method === 'session:create' ? params.name : params.session;
+        let name = typeof requestedName === 'string' && requestedName ? requestedName : 'default';
+        if (method === 'chain' && typeof params.chain === 'string' && params.chain.includes('--session')) {
+          name = parseSessionChain(params.chain, { sessionName: name }).sessionName;
+        }
+        if (control.transitioning(name)) throw new Error(`Session "${name}" is busy`);
+        const account = localAccount(name);
+        if (account && (!findSession(name)?.account || params.cdpEndpoint || params.bridge || params.headed || params.cloud
+          || method === 'session:restore' || method === 'session:save')) {
+          throw accountRouteError(name);
+        }
+        const readOnly = method === 'agent:observe' || (method === 'exec' && READ_COMMANDS.has(String(params.command)));
+        if (!readOnly) {
+          const status = control.status(name);
+          const gate = getActiveHandoffGate(name);
+          if (status || gate) {
+            const reason = gate?.reason ?? '正在等待当前步骤结束';
+            const message = `HUMAN_HANDOFF: ${name} · ${reason}。请在工作台交还后再试。`;
+            if (method === 'chain' || method === 'session:run') {
+              return { success: false, steps: [], totalDuration: 0, stoppedReason: message };
+            }
+            if (['exec', 'agent:act', 'agent:wait', 'plugin:exec'].includes(method)) {
+              const pause = await assertNoHandoffGate(name);
+              return {
+                success: false, message, duration: 0, error: { code: 'HUMAN_HANDOFF', level: 'RETRYABLE' },
+                data: pause.blocked ? { ...pause, owner: status?.phase === 'paused' ? 'paused' : 'human' }
+                  : { blocked: true, code: 'HUMAN_HANDOFF', session: name, reason, owner: 'pending' },
+              };
+            }
+            throw new Error(message);
+          }
+          if (account && control.busy(name)) throw new Error(`Session "${name}" is busy`);
+          return control.track(name, (boundary) => dispatch(method, params, boundary),
+            method === 'chain' ? 105_000 : 15 * 60_000);
+        }
       }
+      return dispatch(method, params);
     },
     {
+      control, flows,
       setPreviewWS(ws: WSServer) {
         previewWS = ws;
+        ws.setSessionControl(control);
+        setHandoffViewerUrlResolver(name => ws.interactionUrl(name));
       },
       async handleReconnect(sessionId: string) {
-        if (previewWS) {
-          await previewWS.reconnectSession(sessionId);
-        }
+        if (previewWS) await previewWS.reconnectSession(sessionId);
       },
-      getActivity() {
-        return activity;
-      },
-      isManagedBusy(sessionName: string) {
-        return managedRuns.has(sessionName);
-      },
-      async closeSession(sessionName: string) {
-        await handleSessionClose({ name: sessionName });
-      },
+      getActivity() { return activity; },
+      isManagedBusy(sessionName: string) { return managedRuns.has(sessionName); },
+      async closeSession(sessionName: string) { await handleSessionClose({ name: sessionName }); },
     },
   );
+
+  async function dispatch(method: string, params: Record<string, unknown>, boundary?: StepBoundary): Promise<unknown> {
+    switch (method) {
+      // ── Session management ──
+      case 'session:create':
+        return handleSessionCreate(params);
+      case 'session:close':
+        return handleSessionClose(params);
+      case 'session:work': {
+        const name = requireSessionName(params.session);
+        const session = findSession(name);
+        if (!session?.account) throw new Error('请先在工作台打开此本机账号。');
+        if (params.action === 'list') return flows.view(session, true);
+        if (params.action !== 'enqueue') throw new Error('Unknown work action');
+        return flows.action(session, params);
+      }
+      case 'session:events': {
+        const name = requireSessionName(params.session);
+        if (params.cursor !== undefined && typeof params.cursor !== 'string') throw new Error('Invalid event cursor');
+        return control.events.read(name, params.cursor, Number(params.wait ?? 0));
+      }
+      case 'session:list':
+        return handleSessionList();
+      case 'session:run':
+        return handleManagedRun(params, boundary);
+      case 'session:save':
+      case 'session:restore':
+        return handleSessionState(method, params);
+
+      // ── Command execution ──
+      case 'exec':
+        return handleExec(params);
+      case 'plugin:exec': {
+        const start = performance.now();
+        let plugin: { site: object; command: string; name: string } | undefined;
+        let result: unknown;
+        try {
+          result = await handlePluginExec(params, (site, command, name) => { plugin = { site, command, name }; });
+          return result;
+        } catch (err) {
+          result = err;
+          throw err;
+        } finally {
+          if (plugin) flows.observe(plugin.name, plugin.site, plugin.command, result, performance.now() - start);
+        }
+      }
+      case 'chain':
+        return handleChain(params, boundary);
+      case 'agent:observe':
+        return handleAgentObserve(params);
+      case 'agent:act':
+        return handleAgentAct(params);
+      case 'agent:wait':
+        return handleAgentWait(params);
+
+      // ── Utility ──
+      case 'ping':
+        return { ok: true, pid: process.pid, version: daemonVersion, buildId: daemonBuildId, startedAt: daemonStartedAt };
+      case 'plugins:reload':
+        return handlePluginsReload();
+
+      // ── Network analysis ──
+      case 'network:list':
+        return handleNetworkList(params);
+      case 'network:inspect':
+        return handleNetworkInspect(params);
+      case 'network:clear':
+        return handleNetworkClear(params);
+      case 'network:top':
+        return handleNetworkTop(params);
+      case 'network:around':
+        return handleNetworkAround(params);
+      case 'network:analyze':
+        return handleNetworkAnalyze(params);
+      case 'network:curl':
+        return handleNetworkCurl(params);
+      case 'network:replay':
+        return handleNetworkReplay(params);
+      case 'network:like':
+        return handleNetworkLike(params);
+      case 'network:dislike':
+        return handleNetworkDislike(params);
+      case 'network:feedback':
+        return handleNetworkFeedback(params);
+      case 'network:export':
+        return handleNetworkExport(params);
+
+      // ── Command log ──
+      case 'command:log':
+        return handleCommandLog(params);
+
+      // ── Session recording ──
+      case 'record:start':
+        return handleRecordStart(params);
+      case 'record:stop':
+        return handleRecordStop(params);
+      case 'record:status':
+        return handleRecordStatus(params);
+      case 'record:summary':
+        return handleRecordSummary(params);
+
+      case 'record:checkpoint':
+        return handleRecordCheckpoint(params);
+
+      case 'replay':
+        return handleReplay(params);
+
+      case 'replay:resume':
+        return handleReplayResume(params);
+
+      case 'viewer:check-selector':
+        return handleViewerCheckSelector(params);
+
+      default:
+        throw new Error(`Unknown method: ${method}`);
+    }
+  }
 
   // 命令带来的行为开关（XBROWSER_STEALTH=off …，rpc 的 env 字段）只在处理这一次调用期间有效；
   // daemon 里并发着的别的会话、别的命令各看各的（AsyncLocalStorage）
@@ -261,7 +343,9 @@ export function createRPCHandler(): RPCHandler & {
     handler,
   );
 
-  async function handlePluginExec(params: Record<string, unknown>) {
+  async function handlePluginExec(
+    params: Record<string, unknown>, started: (site: object, command: string, name: string) => void,
+  ) {
     // params.command = "devto.draft" (site.command format)
     const command = params.command as string;
     const cmdParams = (params.params || {}) as Record<string, unknown>;
@@ -287,6 +371,7 @@ export function createRPCHandler(): RPCHandler & {
       return { success: false, data: null, message: `Unknown command "${subCommand}" for plugin "${pluginName}"` };
     }
 
+    started(site, cmdEntry.name, sessionName);
     const needsBrowser = cmdEntry.scope === 'page' || cmdEntry.scope === 'browser';
 
     // Find or create session in the daemon (same as built-in commands)
@@ -400,7 +485,7 @@ export function createRPCHandler(): RPCHandler & {
     let finishedNeedsHuman: string | undefined;
     let finishedOk = false;
     try {
-      const result = await cmdEntry.handler(cmdParams, ctx as unknown as CommandContext);
+      const result = normalizePluginResult(await cmdEntry.handler(cmdParams, ctx as unknown as CommandContext));
       appendTrustedClickTips(result, session?.page);
       if (humanWaitRequested) {
         const reason = humanWaitReason || '需要人工协助';
@@ -442,6 +527,9 @@ export function createRPCHandler(): RPCHandler & {
       }
       const errorMessage = errMsg(err);
       if (humanWaitRequested) await finishHumanWait(session, false, errorMessage);
+      // An arbitrary plugin might have already submitted a write. In an isolated
+      // account only a read-only guard may automatically execute a second time.
+      if (session?.account) return { success: false, data: null, message: errorMessage };
       const { attemptRecovery } = await import('../recovery.js');
       const recovery = await attemptRecovery(
         session?.page,
@@ -452,7 +540,7 @@ export function createRPCHandler(): RPCHandler & {
       );
       if (recovery.recovered) {
         try {
-          const retryResult = await cmdEntry.handler(cmdParams, ctx as unknown as CommandContext);
+          const retryResult = normalizePluginResult(await cmdEntry.handler(cmdParams, ctx as unknown as CommandContext));
           appendTrustedClickTips(retryResult, session?.page);
           finishedNeedsHuman = extractNeedsHumanReason(retryResult);
           finishedOk = !finishedNeedsHuman && (retryResult as { success?: boolean } | null)?.success !== false;
@@ -537,8 +625,14 @@ export function createRPCHandler(): RPCHandler & {
   }
 
   async function handleSessionClose(params: Record<string, unknown>) {
-    const name = params.name as string;
+    // The close API also accepts an id. Resolve it before checking the lease.
+    const supplied = params.name as string;
+    const name = getAllSessions().find(s => s.name === supplied || s.id === supplied)?.name ?? supplied;
     if (managedRuns.has(name)) throw new Error(`Session "${name}" is busy`);
+    return control.transition(name, () => closeUnlocked(name));
+  }
+
+  async function closeUnlocked(name: string) {
     if (previewWS) previewWS.unregisterSession(name);
     const inMemory = !!findSession(name);
     // daemon 重启后 bridge 会话不在内存里：任务组还在用户浏览器里。不收的话 session close
@@ -559,13 +653,22 @@ export function createRPCHandler(): RPCHandler & {
 
   function handleSessionList() {
     return getAllSessions().map((s) => {
+      const status = control.status(s.name);
       const handoffGate = getActiveHandoffGate(s.name);
+      const progress = control.progress(s.name);
       return {
         id: s.id,
         name: s.name,
         url: s.page?.url() ?? null,
         createdAt: s.createdAt,
-        controller: handoffGate ? ('human' as const) : ('agent' as const),
+        controller: status?.phase === 'paused' ? 'paused' as const : handoffGate ? ('human' as const) : ('agent' as const),
+        lastEvent: control.events.last(s.name),
+        ...(s.account ? { account: s.account } : {}),
+        ...(status ? { control: {
+          phase: status.phase, occupied: status.occupied, continuation: status.continuation,
+          ...(status.timedOut ? { timedOut: true } : {}),
+        } } : {}),
+        ...(progress ? { progress } : {}),
         ...(handoffGate ? {
           handoff: {
             handoffId: handoffGate.handoffId,
@@ -602,7 +705,7 @@ export function createRPCHandler(): RPCHandler & {
       try { endpoint = await resolveCDPEndpoint(cdp); } catch { endpoint = cdp; }
     } else if (existingSession?.cdpEndpoint) {
       endpoint = existingSession.cdpEndpoint;
-    } else if (params.headed !== true && params.cloud !== true) {
+    } else if (!existingSession && params.headed !== true && params.cloud !== true) {
       // --headed/--cloud start a browser of our own, so there is nothing to discover
       try { endpoint = await resolveCDPEndpoint('auto'); } catch { endpoint = undefined; }
     }
@@ -701,10 +804,37 @@ export function createRPCHandler(): RPCHandler & {
     return session;
   }
 
-  async function handleManagedRun(params: Record<string, unknown>) {
+  async function askHuman(session: import('../browser.js').ManagedSession, reason: string, timeout?: number, signal?: AbortSignal) {
+    const name = session.name;
+    if (!previewWS) throw new Error('Viewer is unavailable');
+    const activeSession = findSession(name) ?? session;
+    const originalPage = activeSession.page;
+    const manager = new HumanInteractionManager(previewWS, originalPage, name);
+    const result = await manager.waitForHuman({ autoDetect: false, reason: reason || '等待人工确认', background: true, timeout, signal });
+    // #554: 恢复后重读当前活跃会话/标签，并清除接管前的过期元素引用
+    const latestSession = findSession(name) ?? activeSession;
+    clearRefs(latestSession.id);
+    if (result.solved && result.pageGone) {
+      // 检查用户是否在 Viewer 里切到了另一个活标签（setActivePage 已更新 latestSession.page）
+      const switchedAlive = latestSession.page !== originalPage && await latestSession.page.evaluate(() => true).then(() => true, () => false);
+      if (!switchedAlive) {
+        throw new Error('Original page was closed during human handoff; choose a target tab or end the task.');
+      }
+    }
+    return result.solved;
+  }
+
+  async function handleManagedRun(params: Record<string, unknown>, beforeStep?: StepBoundary) {
     const name = requireSessionName(params.session);
     const input = params.chain;
     if (typeof input !== 'string' || !input.trim()) throw new Error('A command chain is required');
+    const title = typeof params.title === 'string' ? params.title.trim().slice(0, 80) : '';
+    const reason = typeof params.handoffReason === 'string' ? params.handoffReason.trim().slice(0, 200) : '';
+    const timeout = params.handoffTimeoutSec;
+    if (timeout !== undefined && (typeof timeout !== 'number' || !Number.isInteger(timeout)
+      || timeout < 1 || timeout > MAX_HANDOFF_SECONDS)) {
+      throw new Error(`handoffTimeoutSec must be an integer from 1 to ${MAX_HANDOFF_SECONDS}`);
+    }
     return withManagedSession(name, async () => {
       const finishActivity = activity.beginCommand(name, 'run');
       try {
@@ -713,23 +843,15 @@ export function createRPCHandler(): RPCHandler & {
           sessionName: name,
           fileMode: params.fileMode === true,
           fixedSession: true,
-          handoff: async () => {
-            if (!previewWS) throw new Error('Viewer is unavailable');
-            const activeSession = findSession(name) ?? session;
-            const manager = new HumanInteractionManager(previewWS, activeSession.page, name);
-            const result = await manager.waitForHuman({ autoDetect: false, reason: 'Manual handoff' });
-            // #554: 恢复后重读当前活跃会话/标签，并清除接管前的过期元素引用
-            const latestSession = findSession(name) ?? activeSession;
-            clearRefs(latestSession.id);
-            if (result.solved && result.pageGone) {
-              // 检查用户是否在 Viewer 里切到了另一个活标签（setActivePage 已更新 latestSession.page）
-              const switchedAlive = latestSession.page !== activeSession.page && await latestSession.page.evaluate(() => true).then(() => true, () => false);
-              if (!switchedAlive) {
-                throw new Error('Original page was closed during human handoff; choose a target tab or end the task.');
-              }
-            }
-            return result.solved;
+          beforeStep: beforeStep && (info => beforeStep(title ? { ...info, title } : info)),
+          ...(typeof params.outputDir === 'string' ? { outputDir: params.outputDir } : {}),
+          handoff: () => askHuman(session, reason, timeout),
+          assist: key => flows.assist(session, key, reason, timeout),
+          guard: async (key, args) => {
+            const data = await flows.guard(session, guardArgs(key, args), reason, timeout);
+            return { success: data.result === 'ok', message: guardMessage(data.result), data };
           },
+          onPlugin: (...args) => flows.observe(name, ...args),
         });
       } finally {
         finishActivity({ clearNeedsHuman: true });
@@ -751,15 +873,26 @@ export function createRPCHandler(): RPCHandler & {
     });
   }
 
-  async function handleChain(params: Record<string, unknown>) {
+  async function handleChain(params: Record<string, unknown>, beforeStep?: StepBoundary) {
     const input = params.chain as string;
     const sessionName = (params.session as string) || 'default';
     const cdp = params.cdpEndpoint as string | undefined;
-    const finishActivity = activity.beginCommand(sessionName, 'chain');
+    const actualName = input.includes('--session') ? parseSessionChain(input, { sessionName }).sessionName : sessionName;
+    const finishActivity = activity.beginCommand(actualName, 'chain');
     let chainOk = false;
     try {
-      const result = await executeChain(input, { cdpEndpoint: cdp, sessionName, headed: params.headed === true, cloud: params.cloud === true });
-      registerSessionIfNew(sessionName);
+      const result = await executeChain(input, {
+        cdpEndpoint: cdp, sessionName, headed: params.headed === true, cloud: params.cloud === true,
+        ...(params.fileMode === true ? { fileMode: true } : {}),
+        ...(typeof params.frame === 'string' ? { frame: params.frame } : {}),
+        onPlugin: (...args) => flows.observe(actualName, ...args),
+        beforeStep: async info => {
+          registerSessionIfNew(actualName);
+          await beforeStep?.(info);
+        },
+        ...(typeof params.outputDir === 'string' ? { outputDir: params.outputDir } : {}),
+      });
+      registerSessionIfNew(actualName);
       chainOk = result.success === true;
       return result;
     } finally {

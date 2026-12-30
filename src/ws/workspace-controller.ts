@@ -547,7 +547,9 @@ export class WorkspaceController {
     const { sessionId, handle } = resolved;
     const context = handle.context;
     const activeGate = getActiveHandoffGate(sessionId);
-    const waiting = this.handoffProbe?.(sessionId) === true || Boolean(activeGate);
+    // Writes are already frozen while the page is inspected, but an early
+    // confirmation would arrive before the human-solved listener exists.
+    const waiting = !activeGate?.starting && (this.handoffProbe?.(sessionId) === true || Boolean(activeGate));
     const handoffWaiting = waiting
       ? {
           handoffWaiting: true as const,

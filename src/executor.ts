@@ -158,7 +158,7 @@ export async function executeCommand(
   commandName: string,
   params: Record<string, unknown>,
   sessionName: string = 'default',
-  extraOpts?: { cdpEndpoint?: string; skipCleanup?: boolean; timeout?: number; _recoveryAttempted?: boolean; bridge?: boolean; headed?: boolean; cloud?: boolean; waitForHandoff?: boolean }
+  extraOpts?: { inProcess?: boolean; cdpEndpoint?: string; skipCleanup?: boolean; timeout?: number; _recoveryAttempted?: boolean; bridge?: boolean; headed?: boolean; cloud?: boolean; waitForHandoff?: boolean }
 ): Promise<ExecutionResult> {
   const guardResult = await guardCheck(commandName);
   if (guardResult?.blocked) {
@@ -265,7 +265,7 @@ export async function executeCommand(
   }
 
   // Forward browser-dependent commands to daemon (auto-starts daemon if not running).
-  if (command.scope !== 'cli' && !process.env.XBROWSER_DAEMON_WORKER) {
+  if (command.scope !== 'cli' && !extraOpts?.inProcess && !process.env.XBROWSER_DAEMON_WORKER) {
     const { forwardExec } = await import('./client/daemon-client.js');
     // Long-running agent loops (vision-task: N × VLM round-trips ≈ 5-15s/step)
     // outlive the default 120s exec RPC.
@@ -289,6 +289,9 @@ export async function executeCommand(
   let session: ManagedSession | undefined;
   // True when this call is what started the session: its logins were carried (or not) just now
   let sessionCreatedHere = false;
+  // Keep the URL for CDP tab selection. The command owns the actual navigation
+  // so the first page is loaded just once, with its requested timeout and referrer.
+  const navigationOptions = commandName === 'goto' || commandName === 'open' ? { deferNavigation: true } : {};
 
   // --session 统一路由：bridge 会话（--bridge 首用标记，或 meta kind=bridge 粘性）
   // 走 chrome-bridge 通道（用户浏览器），不触碰本地浏览器启动/CDP 连接。
@@ -362,7 +365,7 @@ export async function executeCommand(
           // A cloud session is replaced right here, so this command still runs
           // (the machine closes cloud browsers that sat idle; see retireCloudSessionIfGone).
           if (existing.cloud && command.scope !== 'project') {
-            session = await createSession(sessionName, params.url as string | undefined, { cloud: true });
+            session = await createSession(sessionName, params.url as string | undefined, { cloud: true, ...navigationOptions });
             sessionCreatedHere = true;
           }
         }
@@ -384,6 +387,7 @@ export async function executeCommand(
     session = await createSession(sessionName, opensItsOwnTab ? undefined : params.url as string | undefined, {
       cdpEndpoint: extraOpts?.cdpEndpoint,
       headed: extraOpts?.headed,
+      ...navigationOptions,
       // --cloud 优先于 --headed：仅在设置时带上，未设置时调用形状不变
       ...(extraOpts?.cloud ? { cloud: true } : {}),
     });

@@ -1,254 +1,75 @@
-# Recording and Playback
+# Recording and playback
 
-Guide to recording and replaying browser actions in xbrowser.
+Use a test session without credentials or private content. A recording can contain form values, network details, screenshots, URLs and text from the page. Review the file and any companion images before sharing it.
 
-## Overview
+## Record a small flow
 
-The recording system allows you to:
+Use a page you can safely interact with. Replace `a` with the selector for a safe link if you use another test site.
 
-- **Record** user interactions in a browser
-- **Save** recordings as YAML files
-- **Replay** recordings automatically
-- **Convert** recordings to scripts (JS/Python/Bash)
-- **Filter** and **extract** from recordings
-
-## Recording
-
-### Start Recording
-
-```bash
-xbrowser record start [options]
+```sh
+xbrowser record start --url https://example.com --session tour
+xbrowser record status --session tour
+xbrowser click a --session tour
+xbrowser record stop --session tour --output tour.yaml
+xbrowser record summary --session tour
 ```
 
-**Options:**
-- `--url <url>` - Navigate to URL before recording
-- `--name <name>` - Recording name
+The name after `--session` selects the browser session. If you want to interact manually, first open a visible session with `xbrowser goto https://example.com --headed --session tour`. Use `record start --session tour` in that session. Stop recording before closing it. Choose an output path in a private, writable directory. Without `--output` read the path returned by the command.
 
-**Examples:**
-```bash
-xbrowser record start --url https://example.com
-xbrowser record start --url https://example.com --name my-recording
+## Inspect, filter and replay
+
+```sh
+xbrowser extract tour.yaml
+xbrowser filter tour.yaml filtered.yaml --exclude scroll
+xbrowser session close --session tour
 ```
 
-### Check Recording Status
+Inspect the destination URLs and every action before replay. Replaying can repeat real changes. Keep the original file and filter to a different path. You can use `--exclude scroll,navigation` if later actions do not depend on those events. Slowing a replay helps observation. Prefer an explicit wait for the correct page state when scripting.
 
-```bash
-xbrowser record status
+```sh
+xbrowser replay tour.yaml --slow-mo 100
 ```
 
-**Output:**
-```json
-{
-  "recording": true,
-  "name": "my-recording",
-  "startedAt": "2025-01-01T00:00:00.000Z",
-  "events": 42,
-  "duration": 15000
-}
+## Convert a recording
+
+The second positional argument is the output path. The extension selects the target.
+
+```sh
+xbrowser convert tour.yaml replay.js
+xbrowser convert tour.yaml replay.py
+xbrowser convert tour.yaml replay.sh
 ```
 
-### Stop Recording
+The JavaScript and Python scripts need Playwright and a compatible browser in their target environment. The shell script needs the xbrowser CLI. Read the generated selectors and navigation steps before running the exported files. Keep private data and machine-specific paths out of source control.
 
-```bash
-xbrowser record stop --output <file>
-```
+## Recording file format
 
-**Options:**
-- `--output <file>` - Output file path (required)
-
-**Examples:**
-```bash
-xbrowser record stop --output recording.yaml
-xbrowser record stop --output ./recordings/session1.yaml
-```
-
-## Recording File Format
-
-Recordings are saved as YAML files:
+The recorder can write YAML or JSON. Below is an abbreviated YAML example. Fields vary by action and recording settings. Older recordings can use a different event format. See [the recorder implementation](../src/recorder/session-recorder.ts) and [the action types](../src/recorder/recording-types.ts) for the current schema.
 
 ```yaml
-id: "abc-123-def-456"
-name: "my-recording"
-startUrl: "https://example.com"
-startTime: "2025-01-01T00:00:00.000Z"
-duration: 15000
-events:
-  - type: navigate
-    url: "https://example.com"
-    timestamp: 0
-    pageState:
-      url: "https://example.com"
-      title: "Example Domain"
-
-  - type: click
-    selector: "#button"
-    tagName: "button"
-    timestamp: 1000
-    pageState:
-      url: "https://example.com"
-      title: "Example Domain"
-
-  - type: input
-    selector: "#search"
-    data:
-      value: "playwright"
-    timestamp: 3000
-    pageState:
-      url: "https://example.com"
-      title: "Example Domain"
-
-  - type: keydown
-    selector: "#search"
-    data:
-      key: "Enter"
-    timestamp: 5000
-    pageState:
-      url: "https://example.com"
-      title: "Example Domain"
-
-  - type: scroll
-    data:
-      x: 0
-      y: 500
-    timestamp: 7000
-    pageState:
-      url: "https://example.com"
-      title: "Example Domain"
-
-  - type: page_load
-    timestamp: 8000
-    pageState:
-      url: "https://example.com/results"
-      title: "Results"
+startUrl: http://127.0.0.1:4173
+sessionName: tour
+startedAt: 2026-12-26T18:09:13.783Z
+actions:
+  - id: 1
+    type: navigation
+    timestamp: 1798308553808
+    url: http://127.0.0.1:4173/
+  - id: 2
+    type: cdp-fill
+    timestamp: 1798308554869
+    url: http://127.0.0.1:4173/
+    element:
+      tag: input
+      selector: "#field"
+      strategy: id
+      confidence: high
+    value: Message
+network: []
+contextChanges: []
 ```
 
-## Event Types
-
-### navigate
-
-Page navigation event.
-
-```yaml
-type: navigate
-url: "https://example.com"
-timestamp: 0
-```
-
-### click
-
-Click event on element.
-
-```yaml
-type: click
-selector: "#button"
-tagName: "button"
-timestamp: 1000
-pageState:
-  url: "https://example.com"
-  title: "Example Domain"
-```
-
-### input
-
-Input field value change.
-
-```yaml
-type: input
-selector: "#search"
-data:
-  value: "playwright"
-timestamp: 3000
-```
-
-### keydown
-
-Keyboard key press.
-
-```yaml
-type: keydown
-selector: "#search"
-data:
-  key: "Enter"
-timestamp: 5000
-```
-
-### scroll
-
-Page scroll event.
-
-```yaml
-type: scroll
-data:
-  x: 0
-  y: 500
-timestamp: 7000
-```
-
-### page_load
-
-Page load complete event.
-
-```yaml
-type: page_load
-timestamp: 8000
-pageState:
-  url: "https://example.com/results"
-  title: "Results"
-```
-
-### hover
-
-Mouse hover on an interactive element. Includes the element descriptor and
-optionally a `hoverContext` field capturing any popup/dropdown/tooltip that
-appeared after the hover.
-
-```yaml
-type: hover
-element:
-  selector: ".sort-trigger"
-  text: "新发布"
-  strategy: "class"
-  confidence: "medium"
-x: 311
-y: 196
-# Optional: only present when a popup appeared after the hover
-hoverContext:
-  appeared:
-    - tag: "div"
-      selector: "div:nth-of-type(2) > ..."
-      text: "最新 1天内 3天内 7天内 14天内"
-      rect: { x: 271, y: 224, w: 120, h: 208 }
-      items:
-        - { text: "最新",   selector: "..." }
-        - { text: "1天内",  selector: "..." }
-        - { text: "3天内",  selector: "..." }
-        - { text: "7天内",  selector: "..." }
-        - { text: "14天内", selector: "..." }
-  disappeared: []
-  stateChanges: []
-```
-
-**How hover popups are captured**:
-
-1. When `mouseover` fires on an interactive element (link, button, or `<span>`
-   with `cursor:pointer` / `class*="select|trigger|tab|menu"`), the recorder
-   pushes a `hover` action.
-2. Over the next 1200ms, it samples the page at 200ms / 500ms / 1000ms for
-   `POPOVER_SELECTORS` matches (`[role=menu]`, `[class*="dropdown"]`,
-   `[class*="items-container"]`, etc.) near the hover coordinates.
-3. A short-lived `MutationObserver` (1.2s) catches popups that appear on their
-   own schedule (CSS transitions, async JS rendering).
-4. Any popup found is attached to the hover action as `hoverContext.appeared`,
-   with each menu item's `text` + `selector` recorded for replay targeting.
-
-**Replay**: `xbrowser replay` performs `page.hover(selector)` then waits up to
-1s for the first popup in `hoverContext.appeared` to become visible, so that
-a subsequent click on a popup item resolves reliably.
-
-**Clean mode filtering**: In `clean` stream mode (default), hover actions
-without a `hoverContext` are dropped as ambient noise. Hover actions **with**
-a `hoverContext` are always kept — they are semantically meaningful (the user
-intentionally opened a popup).
+The recorder may include snapshots and network information alongside actions. Omitting a field here does not remove it from a real recording. Check the recorded content even when working in a logged-out session.
 
 ## Proactive Sensing (主动感知)
 
@@ -363,480 +184,10 @@ for the full list):
   CDP commands (when running automation while recording)
 - `filechooser` — file input dialog
 
-## Playback
-
-### Basic Playback
-
-```bash
-xbrowser replay <file>
-```
-
-**Examples:**
-```bash
-xbrowser replay recording.yaml
-xbrowser replay ./recordings/session1.yaml
-```
-
-### Playback Options
-
-```bash
-xbrowser replay <file> [options]
-```
-
-**Options:**
-- `--slow-mo <ms>` - Delay between commands (default: 0)
-- `--stop-on-error` - Stop on first error (default: false)
-
-**Examples:**
-```bash
-xbrowser replay recording.yaml --slow-mo 100
-xbrowser replay recording.yaml --slow-mo 500 --stop-on-error
-```
-
-### Playback Result
-
-```json
-{
-  "success": true,
-  "eventsPlayed": 42,
-  "duration": 15234,
-  "errors": []
-}
-```
-
-## Conversion
-
-Convert recordings to executable scripts. All three outputs replay the same
-steps: the recording is first reduced to what has to happen — navigations,
-fills, clicks (left or right), double clicks, key presses, scrolls, hovers,
-drags and file selections — so an interaction that the recorder logged more
-than once (the CLI command and the page's own signal, the focus clicks of a
-`fill`, the two precursor clicks of a double click, the page load caused by a
-click, the scroll signal that precedes a CLI `scroll`) becomes a single step.
-File selections replay from the file contents the recorder inlined as data
-URLs; a step whose data the recording lacks (for example a drag without
-from/to coordinates) is kept as a `NOTE:` comment instead of being dropped.
-
-Each script needs its runtime installed next to it. The JS and Python scripts
-download Playwright's Chromium unless `XBROWSER_CHROMIUM_PATH` points at an
-installed Chrome/Chromium.
-
-### Convert to JavaScript
-
-```bash
-xbrowser convert <recording> <output.js>
-```
-
-**Output** (Playwright, Node.js 20 or newer; comments and settle waits omitted):
-```javascript
-#!/usr/bin/env node
-// Auto-generated replay script from xbrowser
-
-const START_URL = 'https://example.com';
-
-async function main() {
-  const { chromium } = await import('playwright');
-  const browser = await chromium.launch({ headless: true, ...(process.env.XBROWSER_CHROMIUM_PATH ? { executablePath: process.env.XBROWSER_CHROMIUM_PATH } : {}) });
-  const context = await browser.newContext();
-  const page = await context.newPage();
-
-  await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-
-  await page.fill('#search', 'playwright');
-  await page.click('#button');
-  await page.keyboard.press('Enter');
-  await page.evaluate(() => window.scrollBy(0, 500));
-
-  console.log('Replay completed!');
-  await browser.close();
-}
-
-main().catch((e) => { console.error(e); process.exit(1); });
-```
-
-### Convert to Python
-
-```bash
-xbrowser convert <recording> <output.py>
-```
-
-**Output** (Playwright async API; comments and settle waits omitted):
-```python
-#!/usr/bin/env python3
-# Auto-generated replay script from xbrowser
-
-import asyncio
-import os
-
-from playwright.async_api import async_playwright
-
-START_URL = "https://example.com"
-
-
-async def main():
-    async with async_playwright() as p:
-        browser = await p.chromium.launch(
-            headless=True,
-            executable_path=os.environ.get("XBROWSER_CHROMIUM_PATH") or None,
-        )
-        context = await browser.new_context()
-        page = await context.new_page()
-
-        await page.goto(START_URL)
-
-        await page.fill('#search', 'playwright')
-        await page.click('#button')
-        await page.keyboard.press('Enter')
-        await page.evaluate("() => window.scrollBy(0, 500)")
-
-        print("Replay completed!")
-        await browser.close()
-
-
-asyncio.run(main())
-```
-
-### Convert to Bash
-
-The Bash script replays through the xbrowser CLI in one session. The session is
-closed on every exit, including a failed step or Ctrl-C.
-
-```bash
-xbrowser convert <recording> <output.sh>
-```
-
-**Output** (abridged — the real file's `trap` closes the session on every exit):
-```bash
-#!/bin/bash
-# Auto-generated replay script from xbrowser — requires the xbrowser CLI
-
-SESSION="replay-my-session"
-xb() { xbrowser --session "$SESSION" "$@"; }
-
-set -e
-trap '…close the session…' EXIT
-
-xb goto 'https://example.com'
-
-xb fill '#search' 'playwright'
-xb click '#button'
-xb press '#search' 'Enter'
-xb scroll down --distance 500
-
-echo "Replay completed!"
-xb session close
-```
-
-Not every recorded step can be expressed in the CLI. Those are left out with a
-`# NOTE:` comment: clearing a field (the CLI takes the value as a positional
-argument), key combinations such as `Ctrl+a`, and file selections (the CLI has
-no file-upload command — convert to JS or Python, whose scripts restore the
-recorded files through Playwright's `setInputFiles`).
-
-## Analysis
-
-### Extract Summary
-
-```bash
-xbrowser extract <recording>
-```
-
-**Output:**
-```
-Recording Summary:
-  ID: abc-123-def-456
-  Name: my-recording
-  Start URL: https://example.com
-  Duration: 15.0s
-  Total Events: 42
-
-Event Type Stats:
-  navigate: 1
-  click: 15
-  input: 8
-  keydown: 10
-  scroll: 5
-  page_load: 3
-
-Key Operations:
-  1. Navigate to https://example.com
-  2. Click #button
-  3. Fill #search with "playwright"
-  4. Press Enter
-  5. Scroll down
-
-Unique Elements:
-  #button: 5 clicks
-  #search: 3 fills, 2 keydowns
-  .item: 10 clicks
-
-Navigation Pattern:
-  example.com → example.com/results → example.com/detail
-```
-
-## Filtering
-
-### Filter Events
-
-```bash
-xbrowser filter <input> <output> [options]
-```
-
-**Options:**
-- `--exclude <types>` - Exclude event types (comma-separated)
-
-**Examples:**
-```bash
-# Exclude scroll events
-xbrowser filter raw.yaml clean.yaml --exclude scroll
-
-# Exclude multiple types
-xbrowser filter raw.yaml clean.yaml --exclude scroll,navigate,page_load
-```
-
-### Filter by Selector
-
-```bash
-# Edit YAML to remove specific selectors
-xbrowser filter raw.yaml clean.yaml
-# Then edit clean.yaml manually
-```
-
-## Advanced Usage
-
-### Recording with Custom Timeout
-
-```bash
-xbrowser goto https://example.com
-xbrowser record start
-# ... perform actions ...
-xbrowser record stop --output custom.yaml
-```
-
-### Playback with Headless Mode
-
-```bash
-export XBROWSER_HEADLESS=true
-xbrowser replay recording.yaml
-```
-
-### Playback with Custom Browser
-
-```bash
-export XBROWSER_CHROMIUM_PATH=/path/to/chromium
-xbrowser replay recording.yaml
-```
-
-### Automated Testing
-
-```bash
-# Record test case
-xbrowser record start --url https://example.com/test
-# ... perform test actions ...
-xbrowser record stop --output test.yaml
-
-# Replay test
-xbrowser replay test.yaml --stop-on-error
-
-# Check result
-if [ $? -eq 0 ]; then
-  echo "Test passed"
-else
-  echo "Test failed"
-fi
-```
-
-### Batch Playback
-
-```bash
-for recording in ./recordings/*.yaml; do
-  echo "Playing: $recording"
-  xbrowser replay "$recording" --stop-on-error
-  if [ $? -ne 0 ]; then
-    echo "Failed: $recording"
-  fi
-done
-```
-
-## Best Practices
-
-### 1. Record Clean Sessions
-
-```bash
-# Bad - recording in messy environment
-# (with other tabs, extensions, etc.)
-
-# Good - clean recording session
-xbrowser session open https://example.com
-xbrowser record start
-# ... perform actions ...
-xbrowser record stop --output clean.yaml
-```
-
-### 2. Use Meaningful Names
-
-```bash
-# Good - descriptive name
-xbrowser record stop --output login-flow.yaml
-
-# Good - include date
-xbrowser record stop --output recording-2025-01-01.yaml
-```
-
-### 3. Minimize Unnecessary Events
-
-```bash
-# Bad - includes all mouse movements
-# Good - filter out scroll events
-xbrowser filter raw.yaml clean.yaml --exclude scroll
-```
-
-### 4. Test Recordings
-
-```bash
-# Always test before using in automation
-xbrowser replay test.yaml --stop-on-error
-```
-
-### 5. Version Control Recordings
-
-```bash
-# Add to git
-git add recordings/
-git commit -m "Add test recordings"
-
-# But exclude sensitive data
-echo "sensitive-data.yaml" >> .gitignore
-```
-
 ## Troubleshooting
 
-### Recording Not Starting
-
-```bash
-# Check if session is open
-xbrowser session list
-
-# If not, open session first
-xbrowser session open https://example.com
-xbrowser record start
-```
-
-### Playback Fails
-
-```bash
-# Check recording syntax
-xbrowser extract recording.yaml
-
-# Try slow playback
-xbrowser replay recording.yaml --slow-mo 100
-
-# Check specific events
-xbrowser replay recording.yaml --stop-on-error
-```
-
-### Conversion Fails
-
-```bash
-# Check recording is valid YAML
-cat recording.yaml | yq eval '.'
-
-# Manually inspect for errors
-less recording.yaml
-```
-
-## API Reference
-
-### record start
-
-Start recording.
-
-```bash
-xbrowser record start [options]
-```
-
-### record status
-
-Get recording status.
-
-```bash
-xbrowser record status
-```
-
-### record stop
-
-Stop and save recording.
-
-```bash
-xbrowser record stop --output <file>
-```
-
-For daemon/session recordings, the recorder additionally writes a compact
-LLM-friendly summary to `~/.xbrowser/sessions/<session>/recordings/summary-compact.json`.
-It contains recording totals, a merged action flow capped at 100 items, and up
-to 20 of the largest JSON fetch/XHR requests. The existing `summary.json` and
-`summary.md` files remain unchanged.
-
-### replay
-
-Replay recording.
-
-```bash
-xbrowser replay <file> [options]
-```
-
-### convert
-
-Convert to script.
-
-```bash
-xbrowser convert <recording> <output>
-```
-
-### extract
-
-Extract summary.
-
-```bash
-xbrowser extract <recording>
-```
-
-### filter
-
-Filter events.
-
-```bash
-xbrowser filter <input> <output> [options]
-```
-
-## Self-Healing Replay (自愈回放)
-
-站点改版后，录制的选择器会失效。回放器内置十级降级链，自动在页面上重新定位目标：
-
-```mermaid
-graph TB
-    P[主选择器] --> T[textFallback]
-    T --> S[语义候选<br/>partial/meta/text-anchor/label/唯一tag/ordinal]
-    S --> CO[坐标兜底]
-    CO --> B[盲位置<br/>最后手段]
-    B --> A[软备选 ~soft]
-    A --> F[失败: 宁败不错]
-    S -.命中.-> K[(知识库<br/>二次回放零成本)]
-```
-
-每一步都经过指纹校验（录制的 type/placeholder/text 与命中元素比对，正性矛盾即拒）和遮挡校验（click 类动作 elementFromPoint 检测覆盖层）。修改 `~/.xbrowser/config.json` 无需配置——默认开启。
-
-**知识复用**：heal 命中自动写回 `~/.xbrowser/knowledge/heals-{domain}.json`，同站点下次回放直接复用（`known-heal`），失效自动遗忘，条目 30 天未验证自动剪枝。
-
-**可观测**：
-
-- CLI 回放结束输出 `Self-healed N action(s)` 摘要与逐步策略
-- `--json` 模式的结果含 `healed` / `healedDetails` 字段
-- 策略名带 `~soft` 后缀 = 低置信降级命中（文案可疑但结构正确）
-- `XBROWSER_HEAL_DEBUG=1` 输出每一步候选的裁决日志
-
-## See Also
-
-- [Commands Reference](./commands.md) — All available commands
-- [Quick Start](./quickstart.md) — Getting started guide
-- [Architecture](./architecture.md) — How recording works
+- If recording does not start, check `xbrowser session list` and the target session with `xbrowser record status --session tour`. Open the correct URL with `goto`.
+- If an action fails on playback, inspect the current page with `snapshot` and compare it with the recorded selector and URL. Reproduce on a test page first.
+- If the output file is missing, check the `output` path in the stop response and that the process has write permission.
+- If the browser is unavailable, set `XBROWSER_CHROMIUM_PATH` to a trusted local browser executable.
+- For current flags use `xbrowser record --help`. The [online guide](https://docs.xbrowser.dev/guide/recording) contains the same workflow in Chinese.

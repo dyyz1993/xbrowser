@@ -398,12 +398,9 @@ export async function handleBrowserCommand(
         break;
       }
       case 'html':
-        cmdName = 'html';
-        params = { selector: (options.selector || options.s) as string | undefined };
-        break;
       case 'text':
-        cmdName = 'text';
-        params = { selector: (options.selector || options.s) as string | undefined };
+        cmdName = command;
+        params = { selector: (options.selector || options.s || args[0]) as string | undefined };
         break;
       case 'find': {
         if (!args[0] || !args[1]) {

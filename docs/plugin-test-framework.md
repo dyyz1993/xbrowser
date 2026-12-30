@@ -1,5 +1,7 @@
 # xbrowser 插件测试框架方案
 
+> 本文是早期设计记录。当前测试方式见[插件测试](../skills/xbrowser/references/plugin-testing.md)，执行入口和测试文件在 [xbrowser-plugins](https://github.com/dyyz1993/xbrowser-plugins) 仓库。
+
 ## 目标
 
 提供一个标准化的测试工具，可以：

@@ -1,4 +1,4 @@
-import { copyFileSync, cpSync } from 'fs';
+import { copyFileSync, cpSync, readFileSync, writeFileSync } from 'fs';
 import { defineConfig } from 'tsup';
 
 /**
@@ -69,6 +69,24 @@ export default defineConfig([
     clean: false,
     external: ['undici'],
     define: buildDefine,
+  },
+  {
+    // The local /sessions UI runs in a browser. Ship it next to the daemon,
+    // separately from the CLI so normal commands never load client code.
+    entry: { workspace: 'src/daemon/panel/workspace.ts' },
+    outDir: 'dist/panel',
+    format: ['iife'],
+    outExtension: () => ({ js: '.js' }),
+    platform: 'browser',
+    target: 'es2022',
+    clean: false,
+    dts: false,
+    minify: true,
+    onSuccess: async () => {
+      writeFileSync('dist/panel/workspace.css', ['workspace', 'assets']
+        .map(name => readFileSync('src/daemon/panel/' + name + '.css', 'utf8')).join('\n'));
+      copyFileSync('branding/mark.svg', 'dist/panel/mark.svg');
+    },
   },
   {
     // Built-in plugin pack: a plain ESM plugin (index.js + package.json) under

@@ -10,12 +10,18 @@
  */
 import { randomUUID } from 'node:crypto';
 
+/** Leave room in the 20-minute managed RPC for the rest of the chain. */
+export const MAX_HANDOFF_SECONDS = 900;
+
 export interface ActiveHandoffGate {
   /** 这一轮交接的唯一标识 */
   handoffId: string;
   session: string;
   reason: string;
   startedAt: number;
+  /** A scripted handoff accepts confirmations only once its listener is installed. */
+  starting?: boolean;
+  expiresAt?: number;
 }
 
 export interface HandoffGatePause {
@@ -37,15 +43,24 @@ export function setHandoffViewerUrlResolver(resolver: ((session: string) => stri
   viewerUrlResolver = resolver;
 }
 
-export function beginHandoffGate(input: { session: string; reason: string; handoffId?: string }): string {
+export function beginHandoffGate(input: { session: string; reason: string; handoffId?: string; starting?: boolean }): string {
   const handoffId = input.handoffId ?? `h-${randomUUID()}`;
   gates.set(input.session, {
     handoffId,
     session: input.session,
     reason: input.reason,
     startedAt: Date.now(),
+    ...(input.starting ? { starting: true } : {}),
   });
   return handoffId;
+}
+
+/** Publish readiness and the actual timeout together, before any Viewer can confirm. */
+export function markHandoffReady(session: string, handoffId: string, timeout: number): void {
+  const gate = gates.get(session);
+  if (!gate || gate.handoffId !== handoffId) return;
+  delete gate.starting;
+  if (timeout > 0) gate.expiresAt = Date.now() + timeout * 1000;
 }
 
 export function endHandoffGate(handoffId: string): void {

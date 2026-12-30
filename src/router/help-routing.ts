@@ -1,4 +1,5 @@
 import { helpGenerator } from '@dyyz1993/xcli-core';
+import { fieldsFromZodObject } from '../plugin/contract.js';
 import { asZodSchema } from '../utils/zod-internal.js';
 import { outputResult } from '../cli/output.js';
 import { wantsColor } from '../cli/color.js';
@@ -15,6 +16,14 @@ interface HelpCommand {
 }
 
 export async function handleCommandHelp(command: string, positional: string[], mode: string): Promise<boolean> {
+  if (command === 'session' || command === 'plugin' || command === 'create') {
+    const { handleSessionHelp, handlePluginHelp, createBuiltin, listTemplates } = await import('../builtins/index.js');
+    const help = command === 'session' ? handleSessionHelp() : command === 'plugin' ? handlePluginHelp() :
+      ['Usage: ' + createBuiltin.help.usage, '', ...listTemplates().map(t => '  ' + t.name + '  ' + t.description)].join('\n');
+    if (mode === 'json' || mode === 'yaml') outputResult({ command, help }, mode);
+    else process.stdout.write(help + '\n');
+    return true;
+  }
   const loader = await getPluginLoader();
   const internalLoader = loader.getCore().loader;
   const site = internalLoader.getSite(command);
@@ -71,35 +80,13 @@ export async function handleCommandHelp(command: string, positional: string[], m
 
 function showBuiltinHelp(builtinCmd: HelpCommand, mode: string): void {
   builtinCmd = hideInternalParams(builtinCmd);
-  if (mode === 'json') {
-    const paramsList: Array<{ name: string; type: string; required: boolean; description: string }> = [];
-    const schema = asZodSchema(builtinCmd.parameters);
-    const shape = schema?.shape
-      ?? (schema?._def as Record<string, unknown>)?.shape as Record<string, unknown> | undefined;
-    if (shape) {
-      for (const [key, value] of Object.entries(shape)) {
-        const fieldSchema = asZodSchema(value);
-        const fieldDef = fieldSchema._def as Record<string, unknown> | undefined;
-        const description = (fieldSchema.description as string) || (fieldDef?.description as string) || '';
-        const typeName = (fieldDef?.typeName as string) || '';
-        const isOptional = typeName === 'ZodOptional'
-          || (typeof (fieldSchema as Record<string, unknown>).isOptional === 'function'
-            && ((fieldSchema as Record<string, unknown>).isOptional as () => boolean)());
-        const innerType = asZodSchema(fieldDef?.innerType);
-        const innerTypeName = innerType?._def
-          ? (innerType._def as Record<string, unknown>).typeName as string
-          : typeName;
-        let type = 'unknown';
-        if (innerTypeName === 'ZodString' || typeName === 'ZodString') type = 'string';
-        else if (innerTypeName === 'ZodNumber' || typeName === 'ZodNumber') type = 'number';
-        else if (innerTypeName === 'ZodBoolean' || typeName === 'ZodBoolean') type = 'boolean';
-        else if (innerTypeName === 'ZodEnum' || typeName === 'ZodEnum') {
-          const vals = (fieldDef?.values || (innerType?._def as Record<string, unknown>)?.values) as string[] | undefined;
-          type = vals ? vals.join('|') : 'enum';
-        }
-        paramsList.push({ name: key, type, required: !isOptional, description });
-      }
-    }
+  if (mode === 'json' || mode === 'yaml') {
+    const paramsList = fieldsFromZodObject(builtinCmd.parameters).map(field => ({
+      name: field.name,
+      type: field.enum?.join('|') || field.type,
+      required: field.required,
+      description: field.description ?? '',
+    }));
     outputResult({
       command: builtinCmd.name,
       description: builtinCmd.description,
@@ -138,12 +125,9 @@ function hideInternalParams(builtinCmd: HelpCommand): HelpCommand {
 }
 
 const SUBCOMMAND_HELP: Record<string, string> = {
-  session: 'session open|close|kill|list [--session <name>] [--cdp <endpoint>]',
-  plugin: 'plugin install <source> | uninstall <name> | update [<name>|--all] | list | search <query> | info <name> | marketplace list|add|remove [<url>] | reload|schema|inspect|validate <name>',
   record: 'record start|stop|status [--url <url>] [--name <flow>]',
-  daemon: 'daemon status [--port <port>]',
+  daemon: 'daemon start|status|stop [--port <port>]',
   replay: 'replay <file> [--slow-mo <ms>] [--stop-on-error]',
-  create: 'create <name> [--template static|dynamic|login|api]',
   run: 'run <file> [--headless] | run <jobs.json> [--parallel N]',
   serve: 'serve [--port <port>] [--host <host>] [--token <token>] [--cors-origins <csv>]',
   remote: 'remote <url> [command] [--token <token>]',

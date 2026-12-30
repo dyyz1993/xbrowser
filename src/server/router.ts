@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import { errMsg } from '../utils/error.js';
 import { executeCommand, executeChain } from '../executor.js';
-import { findSession, findOrRestoreSession, getAllSessions, createSession, closeSessionByName } from '../browser.js';
+import { findSession, getAllSessions, createSession, closeSessionByName } from '../browser.js';
 import { getCommand, getAllCommands } from '../commands/index.js';
 import { isLoopbackOrigin } from './auth.js';
 import type { APIRequest, APIResponse } from './types.js';
@@ -231,12 +231,10 @@ async function execCommand(req: APIRequest): Promise<APIResponse> {
   const sessionName = typeof body.session === 'string' ? body.session : 'default';
   const cdpEndpoint = typeof body.cdpEndpoint === 'string' ? body.cdpEndpoint : undefined;
 
-  // Ensure session exists before executing — prevents auto-created session
-  // from being destroyed by executeCommand's finally block.
-  await ensureSession(sessionName, params.url as string | undefined, cdpEndpoint);
-
+  // The server owns the same in-process sessions as GET and DELETE /sessions.
+  // The executor opens a session lazily. Pre-navigating here would send goto twice.
   const start = Date.now();
-  const result = await executeCommand(command, params, sessionName, cdpEndpoint ? { cdpEndpoint } : undefined);
+  const result = await executeCommand(command, params, sessionName, { cdpEndpoint, inProcess: true });
   const duration = Date.now() - start;
 
   return jsonResponse(200, {
@@ -261,10 +259,7 @@ async function execChain(req: APIRequest): Promise<APIResponse> {
   const sessionName = typeof body.session === 'string' ? body.session : 'default';
   const cdpEndpoint = typeof body.cdpEndpoint === 'string' ? body.cdpEndpoint : undefined;
 
-  // executeChain handles session creation internally (creates if missing,
-  // destroys only if it created one), so no need for ensureSession here.
-
-  const result = await executeChain(chain, { sessionName, cdpEndpoint });
+  const result = await executeChain(chain, { sessionName, cdpEndpoint, inProcess: true });
 
   return jsonResponse(200, {
     success: result.success,
@@ -273,28 +268,6 @@ async function execChain(req: APIRequest): Promise<APIResponse> {
     stoppedAt: result.stoppedAt,
     stoppedReason: result.stoppedReason,
   });
-}
-
-/**
- * Ensure a browser session exists for the given session name.
- *
- * If the session does not exist, creates one with the given URL and options.
- * This prevents `executeCommand` from auto-creating and then destroying the
- * session in its finally block — giving the HTTP API persistent sessions.
- *
- * @param sessionName - The session name to look up or create.
- * @param url - Optional URL to navigate to on creation.
- * @param cdpEndpoint - Optional CDP endpoint for browser connection.
- */
-async function ensureSession(
-  sessionName: string,
-  url?: string,
-  cdpEndpoint?: string,
-): Promise<void> {
-  const existing = await findOrRestoreSession(sessionName, cdpEndpoint);
-  if (existing) return;
-
-  await createSession(sessionName, url, cdpEndpoint ? { cdpEndpoint } : {});
 }
 
 /**

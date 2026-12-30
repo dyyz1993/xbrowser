@@ -8,6 +8,7 @@ import {
   beginHandoffGate,
   endHandoffGate,
   getActiveHandoffGate,
+  markHandoffReady,
   setHandoffViewerUrlResolver,
   type ActiveHandoffGate,
 } from './human-handoff-gate.js';
@@ -20,6 +21,10 @@ export interface WaitForHumanOptions {
   timeout?: number;
   autoDetect?: boolean;
   detectInterval?: number;
+  /** Background runs surface attention in the panel without opening an OS window. */
+  background?: boolean;
+  /** A queued task may be explicitly cancelled without approving a wait. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -27,7 +32,7 @@ export interface WaitForHumanOptions {
  */
 export interface WaitForHumanResult {
   solved: boolean;
-  method: 'preview' | 'auto-detected' | 'timeout' | 'manual';
+  method: 'preview' | 'auto-detected' | 'timeout' | 'manual' | 'cancelled';
   /** #554: 这一轮交接的唯一标识；恢复方拿它确认放行的是同一轮交接 */
   handoffId?: string;
   /** #554: 恢复瞬间重新读到的页面 URL（用户可能在 Viewer 里切了标签） */
@@ -129,8 +134,9 @@ export class HumanInteractionManager {
     return this.sessionName;
   }
 
-  private buildPreviewUrl(): string {
-    return `http://localhost:${this.wsServer.getPort()}/preview/${encodeURIComponent(this.sessionName)}`;
+  private buildPreviewUrl(session = this.sessionName): string {
+    return this.wsServer.interactionUrl?.(session) ??
+      `http://localhost:${this.wsServer.getPort()}/preview/${encodeURIComponent(session)}`;
   }
 
   private async readPageState(): Promise<{ url: string; gone: boolean }> {
@@ -221,8 +227,8 @@ export class HumanInteractionManager {
     };
 
     // #554: 这一轮交接的唯一标识。门禁在等待期间拦住其他客户端对同一会话的页面写操作。
-    const handoffId = beginHandoffGate({ session: this.sessionName, reason });
-    setHandoffViewerUrlResolver((session) => `http://localhost:${this.wsServer.getPort()}/preview/${encodeURIComponent(session)}`);
+    const handoffId = beginHandoffGate({ session: this.sessionName, reason, starting: true });
+    setHandoffViewerUrlResolver(session => this.buildPreviewUrl(session));
     const releaseHandoff = (): void => {
       if (getActiveHandoffGate(this.sessionName)?.handoffId === handoffId) {
         endHandoffGate(handoffId);
@@ -256,12 +262,13 @@ export class HumanInteractionManager {
         let pollTimer: ReturnType<typeof setInterval> | null = null;
         let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
 
-        const cleanup = () => {
+        const cleanup = (retained = false) => {
           if (pollTimer) clearInterval(pollTimer);
           if (timeoutTimer) clearTimeout(timeoutTimer);
           this.wsServer.removeListener('human-solved', onHumanSolved);
+          options.signal?.removeEventListener('abort', onCancel);
           releaseSlot();
-          releaseHandoff();
+          if (!retained) releaseHandoff();
         };
 
         if (autoDetect && captchaInfo) {
@@ -269,9 +276,11 @@ export class HumanInteractionManager {
             if (resolved) return;
             try {
               const solved = await CaptchaDetector.isSolved(this.page, captchaInfo.selector);
-              if (solved && !resolved) {
-                resolved = true;
+              if (solved && !resolved && !this.wsServer.panelClaimed?.(this.sessionName)) {
                 const pageState = await this.readPageState();
+                // A person may have claimed the panel during the page probe.
+                if (resolved || this.wsServer.panelClaimed?.(this.sessionName)) return;
+                resolved = true;
                 cleanup();
                 this.wsServer.broadcastToSession(this.sessionName, {
                   type: 'resolved',
@@ -318,15 +327,25 @@ export class HumanInteractionManager {
             });
           }
         };
+        const onCancel = () => {
+          if (resolved) return;
+          resolved = true;
+          cleanup();
+          resolve({ solved: false, method: 'cancelled', handoffId });
+        };
+        if (options.signal?.aborted) return onCancel();
+        options.signal?.addEventListener('abort', onCancel, { once: true });
         this.wsServer.on('human-solved', onHumanSolved);
 
         if (timeout > 0) {
           timeoutTimer = setTimeout(() => {
             if (!resolved) {
               resolved = true;
-              cleanup();
+              const retained = this.wsServer.retainPanelOnTimeout?.(this.sessionName, handoffId);
+              cleanup(retained);
               this.wsServer.broadcastToSession(this.sessionName, {
                 type: 'handoff-timeout',
+                ...(retained ? { retained: true } : {}),
                 sessionId: this.sessionName,
                 handoffId,
               });
@@ -337,6 +356,7 @@ export class HumanInteractionManager {
           }, timeout * 1000);
         }
 
+        markHandoffReady(this.sessionName, handoffId, timeout);
         activeWaitsByServer.get(this.wsServer)?.set(this.sessionName, 'waiting');
         this.wsServer.broadcastToSession(this.sessionName, {
           type: 'captcha-detected',
@@ -347,7 +367,7 @@ export class HumanInteractionManager {
           timeout,
         });
         void this.sendWebhook('captcha-detected', { reason: waitReason, timeout, targetUrl: this.page.url() });
-        this.tryAutoOpen(previewUrl);
+        if (!options.background && !this.wsServer.isPanelAccount?.(this.sessionName)) this.tryAutoOpen(previewUrl);
       });
     } catch (err) {
       releaseSlot();

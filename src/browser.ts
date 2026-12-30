@@ -23,6 +23,7 @@ import { releaseCloudSession, resolveCloudConfig } from './cloud/manager.js';
 import { unregisterCloudSession } from './cloud/registry.js';
 import { resolveCloudLoginDomains, syncCloudLogins } from './cloud/login-sync.js';
 import type { CloudSessionInfo } from './cloud/types.js';
+import { getActiveHandoffGate } from './human-handoff-gate.js';
 import { markBrowserUsed } from './cli/browser-used.js';
 export type { BrowserLaunchOptions, ManagedSession, SessionDiskMeta } from './browser/state.js';
 export * from './browser/index.js';
@@ -40,6 +41,10 @@ export function resetIdleTimer(): void {
     let allIdle = true;
     const idleSessions: string[] = [];
     for (const s of sessions) {
+      if (getActiveHandoffGate(s.name)) {
+        resetIdleTimer();
+        return;
+      }
       if (now - s.lastActivityAt < IDLE_TIMEOUT_MS) {
         allIdle = false;
       } else {
@@ -403,7 +408,7 @@ async function installNetworkCapture(page: Page, sessionName: string): Promise<v
 const sessionCreations = new Map<string, { routing: string; promise: Promise<ManagedSession> }>();
 
 /** 创建会话时决定「连到哪个浏览器」的几项：这几项一样，两次创建要的就是同一个会话 */
-const routingOf = (options?: BrowserLaunchOptions): string => JSON.stringify([options?.cdpEndpoint ?? null, options?.headed ?? false, options?.cloud ?? false]);
+const routingOf = (options?: BrowserLaunchOptions): string => JSON.stringify([options?.cdpEndpoint ?? null, options?.headed ?? false, options?.cloud ?? false, options?.localAccount ?? null]);
 
 export async function createSession(
   name: string,
@@ -414,6 +419,9 @@ export async function createSession(
 ): Promise<ManagedSession> {
   markBrowserUsed();
   const inFlight = sessionCreations.get(name);
+  if (inFlight && inFlight.routing !== routingOf(options) && (options?.localAccount || name.startsWith('acct-'))) {
+    throw new Error(`Session "${name}" is busy`);
+  }
   if (inFlight && inFlight.routing === routingOf(options)) {
     // 会话还不存在时并发到达的命令（一段脚本就是会话头几条命令时就是这样），以前各建各的：每条都起一个浏览器，
     // 后建的把先建的顶掉，先到的命令手里的上下文被关掉——并行的四条 tab new 回的下标全是 1，读到的标题全一样
@@ -508,7 +516,7 @@ export async function closeSessionByName(name: string): Promise<boolean> {
       } else {
         // Non-CDP mode (self-launched browser): close context + browser.
         // browser.close() kills the self-launched Chrome process.
-        await session.context.close();
+        if (!session.account) await session.context.close();
         if (session.browser) {
           await session.browser.close().catch(() => {});
         }
@@ -565,7 +573,7 @@ export async function closeAllSessions(): Promise<void> {
         }
       } else {
         // Non-CDP (self-launched): close context + browser (killChrome if owned).
-        await session.context.close();
+        if (!session.account) await session.context.close();
         if (session.browser) {
           await session.browser.close().catch(() => {});
         }

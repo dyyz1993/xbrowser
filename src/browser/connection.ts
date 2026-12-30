@@ -1,3 +1,4 @@
+import { accountPaths, accountRouteError } from './local-accounts.js';
 import { existsSync } from 'node:fs';
 import { launch } from '../cdp-driver/index.js';
 import { CDPInterceptorProxy } from '../cdp-interceptor/proxy.js';
@@ -78,6 +79,17 @@ export function setSharedCdpProxy(proxy: CDPInterceptorProxy | null): void {
 }
 
 export async function createBrowser(options?: BrowserLaunchOptions): Promise<Browser> {
+  if (options?.localAccount) {
+    if (options.cdpEndpoint || options.cloud || options.headed || options.headless === false) {
+      throw accountRouteError(options.localAccount);
+    }
+    const { profile, downloads } = accountPaths(options.localAccount);
+    const { browser } = await launch({
+      executablePath: process.env.XBROWSER_CHROMIUM_PATH || discoverChromiumPath(),
+      headless: true, userDataDir: profile, accountDownloads: downloads,
+    });
+    return browser;
+  }
   if (options?.cdpEndpoint) {
     const realEndpoint = await resolveCDPEndpoint(options.cdpEndpoint);
     if (!options.intercept) {

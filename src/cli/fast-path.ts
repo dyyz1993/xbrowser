@@ -12,6 +12,7 @@
  * （未知旗标、链式命令、`--help`、`--yaml`、`--output`、daemon 未启动或版本不一致等），
  * 一律返回 `null` 退回完整 `router.ts`，保证语义 100% 一致。
  */
+import { daemonRequest } from '../utils/daemon-request.js';
 import { forwardedEnv } from '../utils/prefs.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -508,6 +509,8 @@ export function parseFastBrowserCommand(argv: string[]): ParsedFastCommand | nul
         if (t === '-s' || t === '--selector') {
           selector = cmdTokens[++i];
           if (!selector) return null;
+        } else if (!selector && !t.startsWith('-')) {
+          selector = t;
         } else {
           return null;
         }
@@ -838,7 +841,7 @@ async function runFastChain(parsed: FastChain): Promise<string | null> {
   const env = forwardedEnv();
   if (Object.keys(env).length > 0) rpcParams.env = env;
   // 链的第一步可能带着浏览器冷启动，链本身也可能很长：和慢路径 forwardChain 用同一个下限
-  const reply = await httpPostRpc<ChainExecutionResult>(port, JSON.stringify({ method: 'chain', params: rpcParams }), Math.max(120_000, launchTimeoutFromEnv()));
+  const reply = await httpPostRpc<ChainExecutionResult>(port, daemonRequest('chain', rpcParams), Math.max(120_000, launchTimeoutFromEnv()));
   markStartupPhase('daemon-rpc');
 
   // daemon 没答上：和慢路径 forwardChain 失败时同一个形状（一条没跑的链 + 停下的原因）
@@ -852,6 +855,55 @@ async function runFastChain(parsed: FastChain): Promise<string | null> {
   }
   markStartupPhase('output');
   return 'fast:daemon:chain';
+}
+
+/** Only the canonical JSON invocation has no router-specific output or routing flags. */
+export function parseFastManifest(argv: string[]) {
+  if (argv[0] !== 'run' || process.env.XBROWSER_CDP || process.env.XBROWSER_FAST_PATH === 'off' ||
+    process.env.XBROWSER_FAST_CHAIN === 'off') return null;
+  const flags = argv.slice(1);
+  const json = flags.indexOf('--json');
+  if (json < 0) return null;
+  flags.splice(json, 1);
+  const [file, option, limit] = flags;
+  if (!file || file.startsWith('-') || !file.endsWith('.json') || CHAIN_INPUT_RE.test(file)) return null;
+  if (flags.length === 1) return { file, limit: undefined };
+  if (flags.length !== 3 || option !== '--parallel' || !/^[1-8]$/.test(limit)) return null;
+  return { file, limit: Number(limit) };
+}
+
+async function runFastManifest(parsed: NonNullable<ReturnType<typeof parseFastManifest>>): Promise<string | null> {
+  const port = daemonPort();
+  if (!await isWarmDaemonReady(port)) return null;
+  markStartupPhase('daemon-health');
+  // From here on a step may have taken effect. Neither an RPC error nor
+  // output truncation may fall through to the router and rerun the manifest.
+  const { runManifest } = await import('./managed-jobs.js');
+  try {
+    const { success, results, message } = await runManifest(parsed.file, parsed.limit, async (chain, session, fileMode = false, metadata) => {
+      const params = { chain, session, fileMode, ...metadata, env: forwardedEnv() };
+      const reply = await httpPostRpc<ChainExecutionResult>(port, daemonRequest('session:run', params), 20 * 60_000);
+      if (!reply.ok) throw new Error(reply.error);
+      return reply.data;
+    });
+    markStartupPhase('daemon-rpc');
+    const data = { jobs: results };
+    const json = JSON.stringify({ success, command: 'run', data, error: message ?? null, meta: { duration: 0 } }, null, 2);
+    if (json.length <= resolveMaxChars()) console.log(json);
+    else {
+      const { cappedChain } = await import('./chain-output.js');
+      const { outputEnvelope } = await import('./output.js');
+      data.jobs = results.map(job => job.result ? { ...job, result: cappedChain(job.result, 'json') } : job);
+      outputEnvelope({ success, data, message }, { command: 'run' }, 'json');
+    }
+    if (!success) process.exitCode = 1;
+  } catch (err) {
+    const { outputEnvelope } = await import('./output.js');
+    outputEnvelope({ success: false, data: null, message: err instanceof Error ? err.message : String(err) },
+      { command: 'run' }, 'json');
+    process.exitCode = 1;
+  }
+  return 'fast:daemon:run';
 }
 
 /**
@@ -898,6 +950,9 @@ export async function tryFastPath(argv: string[]): Promise<string | null> {
     return runFastCode(codeArgs);
   }
 
+  const manifest = parseFastManifest(argv);
+  if (manifest) return runFastManifest(manifest);
+
   // 带引号的命令链：整条转给暖着的 daemon
   const fastChain = parseFastChain(argv);
   if (fastChain) return runFastChain(fastChain);
@@ -928,7 +983,7 @@ export async function tryFastPath(argv: string[]): Promise<string | null> {
   const rpcTimeout = Math.max(parsed.timeoutMs ?? 120_000, 120_000);
   const reply = await httpPostRpc<DaemonExecResult>(
     port,
-    JSON.stringify({ method: 'exec', params: rpcParams }),
+    daemonRequest('exec', rpcParams),
     rpcTimeout,
   );
   markStartupPhase('daemon-rpc');

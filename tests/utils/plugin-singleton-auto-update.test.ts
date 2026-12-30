@@ -77,15 +77,29 @@ describe('getPluginLoader — the automatic update before the first scan', () =>
     expect(calls).toEqual(['auto-update', 'scan', 'scan']);
   });
 
-  it('two calls at the same time: one automatic update, and it is over before either scan', async () => {
+  it('concurrent accounts share a single scan after the automatic update', async () => {
     mockRunAutoUpdate.mockImplementation(async (): Promise<void> => {
       calls.push('auto-update-start');
       await new Promise((resolve) => setTimeout(resolve, 20));
       calls.push('auto-update-end');
     });
 
-    await Promise.all([singleton.getPluginLoader(), singleton.getPluginLoader()]);
+    const loaders = await Promise.all(Array.from({ length: 8 }, () => singleton.getPluginLoader()));
+    expect(new Set(loaders).size).toBe(1);
+    expect(calls).toEqual(['auto-update-start', 'auto-update-end', 'scan']);
+  });
 
-    expect(calls).toEqual(['auto-update-start', 'auto-update-end', 'scan', 'scan']);
+  it('retries failed scans and keeps a replacement loader across an in-flight reset', async () => {
+    mockScanAndLoad.mockRejectedValueOnce(new Error('interrupted'));
+    await expect(singleton.getPluginLoader()).rejects.toThrow('interrupted');
+    const second = await singleton.getPluginLoader();
+    singleton.resetPluginLoader();
+    const stale = singleton.getPluginLoader();
+    singleton.resetPluginLoader();
+    const current = singleton.getPluginLoader();
+    expect(await stale).not.toBe(await current);
+    expect(await current).not.toBe(second);
+    expect(await singleton.getPluginLoader()).toBe(await current);
+    expect(mockRunAutoUpdate).toHaveBeenCalledTimes(1);
   });
 });

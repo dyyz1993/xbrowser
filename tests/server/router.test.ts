@@ -144,6 +144,17 @@ describe('server/router', () => {
     expect(body.success).toBe(true);
   });
 
+  it('uses the server session for both commands and chains, without a second navigation', async () => {
+    const { executeCommand, executeChain } = await import('../../src/executor.js');
+    const { createSession } = await import('../../src/browser.js');
+    const params = { url: 'https://example.com' };
+    await route('POST', '/api/v1/exec', {}, { session: 'docs', command: 'goto', params });
+    expect(createSession).not.toHaveBeenCalled();
+    expect(executeCommand).toHaveBeenCalledWith('goto', params, 'docs', expect.objectContaining({ inProcess: true }));
+    await route('POST', '/api/v1/chain', {}, { session: 'docs', chain: 'title && url' });
+    expect(executeChain).toHaveBeenCalledWith('title && url', expect.objectContaining({ sessionName: 'docs', inProcess: true }));
+  });
+
   it('returns 400 for POST /api/v1/exec without command', async () => {
     const res = await route('POST', '/api/v1/exec', {}, {});
     expect(res.statusCode).toBe(400);

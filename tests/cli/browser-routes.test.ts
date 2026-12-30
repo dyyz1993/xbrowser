@@ -350,6 +350,11 @@ describe('browser-routes', () => {
       expect(mockExecuteCommand).toHaveBeenCalledWith('url', {}, 'sess');
     });
 
+    it.each(['text', 'html'])('routes a positional selector for %s', async command => {
+      await handleBrowserCommand(command, ['h1'], {}, 'sess', 'text');
+      expect(mockExecuteCommand).toHaveBeenCalledWith(command, { selector: 'h1' }, 'sess');
+    });
+
     it('should route html with selector', async () => {
       await handleBrowserCommand('html', [], { selector: '#main' }, 'sess', 'text');
       expect(mockExecuteCommand).toHaveBeenCalledWith('html', { selector: '#main' }, 'sess');

@@ -13,6 +13,7 @@ export interface MessageContext {
   page: Page | null;
   message: WSInboundMessage;
   cropOffset: { ox: number; oy: number };
+  isCurrent?: () => boolean;
   sendToClient(clientId: string, message: WSMessage): void;
   broadcastToSession(sessionId: string, message: WSMessage): void;
 }
@@ -92,10 +93,12 @@ class InputMouseHandler implements IMessageHandler {
       case 'down':
         // Viewer throttles hover moves (50ms), so a fast click can arrive before a move at (x, y).
         await ctx.page.mouse.move(x, y);
+        if (ctx.isCurrent && !ctx.isCurrent()) return;
         await ctx.page.mouse.down({ button: msg.button || 'left' });
         break;
       case 'up':
         await ctx.page.mouse.move(x, y);
+        if (ctx.isCurrent && !ctx.isCurrent()) return;
         await ctx.page.mouse.up({ button: msg.button || 'left' });
         break;
       case 'click': await ctx.page.mouse.click(x, y, { button: msg.button || 'left' }); break;

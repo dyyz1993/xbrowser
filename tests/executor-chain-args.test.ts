@@ -213,6 +213,12 @@ describe('executeChain launch options and session creation', () => {
     expect(executeCommand).not.toHaveBeenCalled();
   });
 
+  it('strips the outer quotes once for plugin values containing spaces', async () => {
+    mockSite();
+    await executeChain('doubao run --message "two words"', { sessionName: 'work' }, executeCommand);
+    expect(mockForwardPluginExec.mock.calls[0][1]).toMatchObject({ message: 'two words' });
+  });
+
   it('brings bridge and cloud to a forwarded plugin step in their own positions', async () => {
     mockSite();
 

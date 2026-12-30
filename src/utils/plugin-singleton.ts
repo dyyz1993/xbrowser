@@ -1,7 +1,6 @@
 import { XBrowserPluginLoader } from '../plugin/loader.js';
 
-let pluginLoader: XBrowserPluginLoader | null = null;
-let pluginsScanned = false;
+let pluginLoader: Promise<XBrowserPluginLoader> | undefined;
 /** The process's one automatic plugin update: started before the first scan, and not again after a reset. */
 let autoUpdate: Promise<void> | null = null;
 
@@ -47,16 +46,22 @@ function silenceSchemaWarnings<T>(fn: () => Promise<T>): Promise<T> {
   return fn().finally(() => { console.warn = originalWarn; });
 }
 
-export async function getPluginLoader(): Promise<XBrowserPluginLoader> {
-  if (!pluginLoader) {
-    pluginLoader = new XBrowserPluginLoader();
-  }
-  if (!pluginsScanned) {
-    await autoUpdateBeforeFirstScan();
-    await silenceSchemaWarnings(() => pluginLoader!.scanAndLoad());
-    pluginsScanned = true;
-  }
-  return pluginLoader;
+async function scan(): Promise<XBrowserPluginLoader> {
+  const loader = new XBrowserPluginLoader();
+  await autoUpdateBeforeFirstScan();
+  await silenceSchemaWarnings(() => loader.scanAndLoad());
+  return loader;
+}
+
+/** Concurrent sessions share one scan. A failed or superseded scan cannot poison the next generation. */
+export function getPluginLoader(): Promise<XBrowserPluginLoader> {
+  if (pluginLoader) return pluginLoader;
+  const pending = scan();
+  pluginLoader = pending;
+  void pending.catch(() => {
+    if (pluginLoader === pending) pluginLoader = undefined;
+  });
+  return pending;
 }
 
 /**
@@ -66,6 +71,5 @@ export async function getPluginLoader(): Promise<XBrowserPluginLoader> {
  * automatic update has run already, and does not run again.
  */
 export function resetPluginLoader(): void {
-  pluginLoader = null;
-  pluginsScanned = false;
+  pluginLoader = undefined;
 }

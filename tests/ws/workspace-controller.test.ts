@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Page, BrowserContext } from '../../src/browser-shim.js';
 import type { WSMessage } from '../../src/websocket-server.js';
 import { WSServer } from '../../src/websocket-server.js';
+import { beginHandoffGate, endHandoffGate, markHandoffReady } from '../../src/human-handoff-gate.js';
 import { SessionManager } from '../../src/ws/session-manager.js';
 import {
   WorkspaceController,
@@ -330,6 +331,21 @@ describe('WorkspaceController', () => {
   it('errors for an unknown session', async () => {
     await controller.dispatch(makeCtx('ghost', { type: 'workspace_request' }, spies));
     expect(sentErrors(spies)[0].message).toMatch(/not found/);
+  });
+
+  it('withholds the Continue button until the listener for that handoff is ready', async () => {
+    const page = createMockPage({ url: 'https://a.example/' });
+    setManagedResolver('sess', page, createMockContext([page]));
+    const id = beginHandoffGate({ session: 'sess', reason: 'review', starting: true });
+    try {
+      await controller.dispatch(makeCtx('sess', { type: 'workspace_request' }, spies));
+      expect(sentWorkspaces(spies)[0]).not.toHaveProperty('handoffWaiting');
+      markHandoffReady('sess', id, 120);
+      await controller.dispatch(makeCtx('sess', { type: 'workspace_request' }, spies));
+      expect(sentWorkspaces(spies).at(-1)).toMatchObject({ handoffWaiting: true, handoffId: id });
+    } finally {
+      endHandoffGate(id);
+    }
   });
 
   it('exposes handoffWaiting when the handoff probe reports an active wait', async () => {

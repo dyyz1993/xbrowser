@@ -69,7 +69,7 @@ export interface MarketplaceLookup {
   lookup(slug: string, options?: { signal?: AbortSignal }): Promise<MarketplaceListing>;
 }
 
-export type UpdateCheckState = 'current' | 'outdated' | 'unavailable' | 'not-from-marketplace' | 'legacy';
+export type UpdateCheckState = 'current' | 'unknown' | 'outdated' | 'unavailable' | 'not-from-marketplace' | 'legacy';
 export type UpdateOutcome = 'updated' | 'current' | 'needs-confirmation' | 'failed';
 
 /** What one installed plugin is, next to what the marketplace lists for it. */
@@ -438,12 +438,17 @@ function installedVersion(plugin: InstalledPlugin, recorded: CoreInstalledPlugin
  * at once and within `budgetMs` in all. Nothing is changed. What has not
  * answered when the budget is over is `unavailable`, signal or no signal.
  */
-async function look(installer: UpdaterInstaller, marketplace: MarketplaceLookup, budgetMs: number): Promise<PluginUpdateCheck[]> {
+async function look(
+  installer: UpdaterInstaller,
+  marketplace: MarketplaceLookup,
+  budgetMs: number,
+  selection?: readonly InstalledPlugin[],
+): Promise<PluginUpdateCheck[]> {
   const recorded = new Map((await installer.core.list()).map((entry) => [entry.name, entry]));
   const checks: PluginUpdateCheck[] = [];
   const asked: Array<{ check: PluginUpdateCheck; slug: string }> = [];
 
-  for (const plugin of await installer.list()) {
+  for (const plugin of selection ?? await installer.list()) {
     const version = installedVersion(plugin, recorded.get(plugin.name));
     if (plugin.source !== 'marketplace') {
       checks.push({
@@ -487,7 +492,7 @@ async function look(installer: UpdaterInstaller, marketplace: MarketplaceLookup,
           check.marketplace = listing.marketplace;
           const order = compareVersions(listing.version, check.installedVersion);
           if (order === null) {
-            check.state = 'current';
+            check.state = 'unknown';
             check.note = `"${check.installedVersion || '(no version)'}" and "${listing.version}" cannot be compared, so nothing is updated`;
           } else {
             check.state = order > 0 ? 'outdated' : 'current';
@@ -513,9 +518,12 @@ function reasonFor(error: unknown): string {
 }
 
 /** Look, and nothing else: what every installed plugin is next to its marketplace listing. */
-export async function checkUpdates(deps: UpdaterDeps = {}): Promise<PluginUpdateCheck[]> {
+export async function checkUpdates(
+  deps: UpdaterDeps = {},
+  selection?: readonly InstalledPlugin[],
+): Promise<PluginUpdateCheck[]> {
   const installer = installerFor(deps);
-  return look(installer, marketplaceFor(deps, installer), deps.budgetMs ?? DEFAULT_BUDGET_MS);
+  return look(installer, marketplaceFor(deps, installer), deps.budgetMs ?? DEFAULT_BUDGET_MS, selection);
 }
 
 // ---- applying ---------------------------------------------------------------------------------------
@@ -651,7 +659,7 @@ function summaryOf(checks: PluginUpdateCheck[], results: PluginUpdateResult[], l
   const outdated = checks.filter((check) => check.state === 'outdated').map((check) => check.name);
   const rest = (state: UpdateCheckState): number => checks.filter((check) => check.state === state).length;
   if (results.length === 0 && leftWaiting.length === 0) {
-    return `looked at ${checks.length} marketplace plugins: ${rest('current')} current, ${rest('unavailable')} unavailable, nothing outdated`;
+    return `looked at ${checks.length} marketplace plugins: ${rest('current')} current, ${rest('unavailable')} unavailable, ${rest('unknown')} incomparable, no confirmed updates`;
   }
   return `outdated: ${outdated.join(', ')}; updated: ${ofOutcome(results, 'updated')}; `
     + `waiting for confirmation: ${ofOutcome(results, 'needs-confirmation')}; failed: ${ofOutcome(results, 'failed')}`

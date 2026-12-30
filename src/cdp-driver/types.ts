@@ -497,6 +497,8 @@ export interface XBLaunchOptions {
   executablePath?: string;
   args?: string[];
   userDataDir?: string;
+  /** Direct downloads for a panel-owned browser to its own private directory. */
+  accountDownloads?: string;
   devtools?: boolean;
   slowMo?: number;
   timeout?: number;

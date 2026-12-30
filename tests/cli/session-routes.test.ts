@@ -10,6 +10,8 @@ const {
   mockForwardSessionCreate,
   mockForwardSessionClose,
   mockForwardSessionList,
+  mockForwardSessionEvents,
+  mockForwardSessionWork,
   mockStartDaemonProcess,
   mockStopDaemonProcess,
 } = vi.hoisted(() => ({
@@ -23,6 +25,8 @@ const {
   mockForwardSessionCreate: vi.fn(),
   mockForwardSessionClose: vi.fn(),
   mockForwardSessionList: vi.fn(),
+  mockForwardSessionEvents: vi.fn(),
+  mockForwardSessionWork: vi.fn(),
   mockStartDaemonProcess: vi.fn(),
   mockStopDaemonProcess: vi.fn(),
 }));
@@ -46,6 +50,8 @@ vi.mock('../../src/client/daemon-client.js', () => ({
   forwardSessionCreate: mockForwardSessionCreate,
   forwardSessionClose: mockForwardSessionClose,
   forwardSessionList: mockForwardSessionList,
+  forwardSessionEvents: mockForwardSessionEvents,
+  forwardSessionWork: mockForwardSessionWork,
 }));
 
 vi.mock('../../src/daemon/daemon.js', () => ({
@@ -66,7 +72,59 @@ describe('session-routes', () => {
   // Note: 'open' subcommand was removed. Sessions are auto-created when commands run.
   // (See AGENTS.md: "会话已改为自动创建（无需显式 `session open`）")
 
+  it('keeps an event cursor opaque and bounds the long-poll timeout', async () => {
+    const data = { cursor: 'abc.4', events: [], reset: false };
+    mockForwardSessionEvents.mockResolvedValueOnce(data);
+    await handleSession(['events', 'acct-east', 'abc.3', '25'], {}, 'json');
+    expect(mockForwardSessionEvents).toHaveBeenCalledWith('acct-east', 'abc.3', 25);
+    expect(mockOutputEnvelope).toHaveBeenCalledWith({ success: true, data }, { command: 'session events' }, 'json');
+    const previous = process.exitCode;
+    try {
+      await handleSession(['events', 'acct-east', 'abc.3', '26'], {}, 'json');
+      expect(process.exitCode).toBe(1);
+      expect(mockForwardSessionEvents).toHaveBeenCalledTimes(1);
+    } finally { process.exitCode = previous; }
+  });
+
+  it('keeps account reads separate from enqueue requests and preserves step order', async () => {
+    mockForwardSessionWork.mockResolvedValueOnce({ flows: [], jobs: [] }).mockResolvedValueOnce({ id: 'job' });
+    await handleSession(['work', 'acct-east'], {}, 'json');
+    await handleSession(['queue', 'acct-east', 'monthly', 'review'], {}, 'json');
+    expect(mockForwardSessionWork.mock.calls).toEqual([['acct-east', undefined], ['acct-east', ['monthly', 'review']]]);
+    expect(mockOutputEnvelope).toHaveBeenLastCalledWith(
+      { success: true, data: { id: 'job' } }, { command: 'session queue' }, 'json',
+    );
+  });
+
   // ── close ──
+
+  it('does not delete metadata or report a successful close when the daemon refused a handoff', async () => {
+    const exitCode = process.exitCode;
+    try {
+      mockForwardSessionClose.mockRejectedValueOnce(new Error('Daemon error: Session "acct-live" is busy'));
+      await handleSession(['close'], { session: 'acct-live' }, 'json');
+      expect(mockCloseSession).not.toHaveBeenCalled();
+      expect(mockOutputEnvelope).toHaveBeenCalledWith(
+        expect.objectContaining({ success: false, message: expect.stringContaining('busy') }),
+        { command: 'session close' }, 'json',
+      );
+      expect(process.exitCode).toBe(1);
+    } finally { process.exitCode = exitCode; }
+  });
+
+  it('reports accounts still held by a human when closing all sessions', async () => {
+    const exitCode = process.exitCode;
+    try {
+      mockForwardSessionList.mockResolvedValueOnce([{ name: 'other' }, { name: 'busy' }]);
+      mockForwardSessionClose.mockResolvedValueOnce({ ok: true }).mockRejectedValueOnce(new Error('busy'));
+      await handleSession(['close'], { all: true }, 'json');
+      expect(mockOutputEnvelope).toHaveBeenCalledWith(
+        expect.objectContaining({ success: false, data: { closed: 1, all: true, failed: ['busy'] } }),
+        { command: 'session close' }, 'json',
+      );
+      expect(process.exitCode).toBe(1);
+    } finally { process.exitCode = exitCode; }
+  });
 
   it('should close a session with default name', async () => {
     mockForwardSessionClose.mockResolvedValue({ ok: true });
@@ -135,11 +193,23 @@ describe('session-routes', () => {
 
   // ── unknown subcommand ──
 
-  it('should show help for unknown subcommand', async () => {
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    await handleSession(['unknown'], {}, 'text');
-    expect(mockHandleSessionHelp).toHaveBeenCalled();
-    logSpy.mockRestore();
+  it.each([['unknown', 'Unknown session'], ['open', 'xbrowser goto']])('reports %s as an error in the requested format', async (sub, hint) => {
+    await handleSession([sub], {}, 'json');
+    expect(mockOutputEnvelope).toHaveBeenCalledWith(
+      { success: false, data: null, message: expect.stringContaining(hint) },
+      { command: 'session ' + sub }, 'json',
+    );
+    expect(mockHandleSessionHelp).not.toHaveBeenCalled();
+  });
+
+  it('shows usage for a bare session command', async () => {
+    const spy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      await handleSession([], {}, 'text');
+      expect(mockHandleSessionHelp).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   // ── XBROWSER_SESSION env var ──

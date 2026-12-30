@@ -32,6 +32,36 @@ export async function handleSession(
   const sub = args[0];
 
   switch (sub) {
+    case 'work':
+    case 'queue': {
+      const command = 'session ' + sub;
+      try {
+        if (!args[1] || (sub === 'queue' && !args[2]) || (sub === 'work' && args[2])) {
+          throw new Error('Usage: xbrowser session work <name> | session queue <name> <flow-key|review> ...');
+        }
+        const { forwardSessionWork } = await import('../client/daemon-client.js');
+        const data = await forwardSessionWork(args[1], sub === 'queue' ? args.slice(2) : undefined);
+        outputEnvelope({ success: true, data }, { command }, mode);
+      } catch (error) {
+        outputEnvelope({ success: false, data: null, message: error instanceof Error ? error.message : String(error) }, { command }, mode);
+        process.exitCode = 1;
+      }
+      break;
+    }
+    case 'events': {
+      const name = args[1] || (options.session as string) || process.env.XBROWSER_SESSION || 'default';
+      try {
+        const { forwardSessionEvents } = await import('../client/daemon-client.js');
+        const wait = Number(args[3] ?? 0);
+        if (!Number.isInteger(wait) || wait < 0 || wait > 25) throw new Error('等待时间须为 0 到 25 秒。');
+        const data = await forwardSessionEvents(name, args[2], wait);
+        outputEnvelope({ success: true, data }, { command: 'session events' }, mode);
+      } catch (error) {
+        outputEnvelope({ success: false, data: null, message: error instanceof Error ? error.message : String(error) }, { command: 'session events' }, mode);
+        process.exitCode = 1;
+      }
+      break;
+    }
     case 'handoff': {
       const { handleViewer } = await import('./viewer-routes.js');
       await handleViewer([], { ...options, session: args[1] ?? options.session }, mode, _cdpEndpoint);
@@ -62,16 +92,32 @@ export async function handleSession(
       if (options.all) {
         // Close all sessions (like kill-all but without stopping daemon)
         let count = 0;
+        const failed: string[] = [];
         try {
           const sessions = await forwardSessionList();
           for (const s of sessions) {
-            try { await forwardSessionClose(s.name); count++; } catch { /* ignore */ }
+            try { await forwardSessionClose(s.name); count++; }
+            catch { failed.push(s.name); }
           }
         } catch { /* daemon may be down */ }
-        outputEnvelope({ success: true, data: { closed: count, all: true } }, { command: 'session close' }, mode);
+        const data = { closed: count, all: true, ...(failed.length ? { failed } : {}) };
+        if (failed.length) {
+          outputEnvelope({ success: false, data, message: '无法关闭 ' + failed.join(', ') + '，请检查运行状态和接管请求。' }, { command: 'session close' }, mode);
+          process.exitCode = 1;
+        } else outputEnvelope({ success: true, data }, { command: 'session close' }, mode);
       } else {
         const name = (options.session as string) || (options.name as string) || process.env.XBROWSER_SESSION || 'default';
-        try { await forwardSessionClose(name); } catch { /* daemon may be down */ }
+        try { await forwardSessionClose(name); }
+        catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          // Don't delete live session metadata or report success on an explicit
+          // daemon refusal. Retain the old local cleanup for offline sessions.
+          if (/Daemon error:|\bbusy\b|HUMAN_HANDOFF/i.test(message)) {
+            outputEnvelope({ success: false, data: { name }, message }, { command: 'session close' }, mode);
+            process.exitCode = 1;
+            break;
+          }
+        }
         await closeSession(name);
         outputEnvelope({ success: true, data: { name } }, { command: 'session close' }, mode);
       }
@@ -164,7 +210,15 @@ export async function handleSession(
       outputEnvelope({ success: true, data: { sessionsCleaned: cleaned, daemon: 'killed' } }, { command: 'session kill-all' }, mode);
       break;
     }
-    default:
+    case undefined:
+    case 'help':
       process.stdout.write(handleSessionHelp() + '\n');
+      break;
+    default: {
+      const message = sub === 'open'
+        ? 'Sessions start automatically. Use xbrowser goto <url> --session <name> to open a page.'
+        : 'Unknown session subcommand "' + sub + '". Run xbrowser session --help.';
+      outputEnvelope({ success: false, data: null, message }, { command: 'session ' + sub }, mode);
+    }
   }
 }

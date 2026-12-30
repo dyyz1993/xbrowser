@@ -465,7 +465,7 @@ describe('createRPCHandler — cloud (--cloud) sessions', () => {
   let handler: (method: string, params: Record<string, unknown>) => Promise<unknown>;
 
   /** plugin:exec 用的最小 site：一个 page-scope 命令，handler 直接成功 */
-  function setupPluginSite(): void {
+  function setupPluginSite(result: unknown = { success: true, data: { ok: 1 }, duration: 0 }): void {
     const site = {
       name: 'devto',
       config: { name: 'devto', url: 'https://dev.to', description: 'mock site' },
@@ -476,7 +476,7 @@ describe('createRPCHandler — cloud (--cloud) sessions', () => {
             name: 'draft',
             description: 'mock command',
             scope: 'page',
-            handler: vi.fn().mockResolvedValue({ success: true, data: { ok: 1 }, duration: 0 }),
+            handler: vi.fn().mockResolvedValue(result),
           }
         : undefined,
     };
@@ -525,6 +525,12 @@ describe('createRPCHandler — cloud (--cloud) sessions', () => {
       'goto https://example.com && title',
       expect.objectContaining({ sessionName: 'work', cloud: true }),
     );
+  });
+
+  it('plugin:exec preserves plain plugin output across RPC', async () => {
+    setupPluginSite({ response: 'plain data', durationMs: 10 });
+    const result = await handler('plugin:exec', { command: 'devto.draft', params: {}, session: 'work' });
+    expect(result).toMatchObject({ success: true, data: { response: 'plain data', durationMs: 10 } });
   });
 
   it('plugin:exec with --cloud creates the session in the cloud and does not discover a local browser', async () => {

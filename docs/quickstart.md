@@ -1,6 +1,6 @@
 # Quick Start
 
-Get started with xbrowser in minutes.
+Open a page, read its title and save a screenshot. You can reuse the same named browser session across commands.
 
 ## Installation
 
@@ -8,36 +8,40 @@ Get started with xbrowser in minutes.
 npm install -g @xbrowser/cli
 ```
 
-Requires Node.js >= 18 and Chromium browser.
+Requires Node.js 20.18.1 or later. Use Chrome or Chromium for page commands. Check your installation with `xbrowser --version` and `xbrowser plugin list --json`.
 
 ## First Steps
 
 ### 1. Open a Browser Session
 
 ```bash
-xbrowser session open https://example.com
+xbrowser goto https://example.com --session demo
 ```
 
-This opens Chromium and navigates to the specified URL.
+The first page command starts a session on demand. Use `--session demo` again to address the same tab.
 
 ### 2. Execute Commands
 
 ```bash
 # Get page title
-xbrowser title
+xbrowser title --session demo
 
 # Get page text
-xbrowser text
+xbrowser text h1 --session demo
 
 # Take a screenshot
-xbrowser screenshot
+xbrowser screenshot --output example.png --session demo
 ```
 
 ### 3. Close the Session
 
 ```bash
-xbrowser session close
+xbrowser session close --session demo
 ```
+
+## Local browser panel
+
+Run `xbrowser overview` and open the printed URL on this computer. Create a browser with the key `east`, take over to sign in, then return control. Use `xbrowser --session acct-east title` to read that account's current page. The panel can also pause a running chain between commands. See the [two-account example](browser-panel.md) for explicit `handoff` steps and restart behavior.
 
 ## Command Chains
 
@@ -60,7 +64,7 @@ Connect to an already-running browser:
 
 ```bash
 # Connect via WebSocket URL
-xbrowser --cdp ws://localhost:9222 "title"
+xbrowser --cdp "ws://127.0.0.1:9222/devtools/browser/REPLACE_WITH_BROWSER_ID" title
 
 # Connect via port
 xbrowser --cdp 9222 "title"
@@ -129,44 +133,36 @@ xbrowser eval "document.querySelector('#link').href"
 ```bash
 xbrowser screenshot
 xbrowser screenshot --full-page
-xbrowser screenshot --type jpeg
+xbrowser screenshot --output example.png
 ```
 
 ## Recording and Playback
 
-### Record Actions
+Use a test page without private data. Review the recorded values and side effects before replaying.
 
-```bash
-# 1. Open session
-xbrowser goto https://example.com
-
-# 2. Start recording
-xbrowser record start --url https://example.com
-
-# 3. Perform actions in browser...
-
-# 4. Stop recording
-xbrowser record stop --output recording.yaml
+```sh
+xbrowser record start --url https://example.com --session tour
+xbrowser click a --session tour
+xbrowser record stop --session tour --output recording.yaml
+xbrowser extract recording.yaml
+xbrowser session close --session tour
 ```
 
-### Playback Recording
-
-```bash
-xbrowser replay recording.yaml
-```
+After review run `xbrowser replay recording.yaml`. See [the recording guide](recording.md) for filtering and conversion.
 
 ## Using Plugins
 
-```bash
-# List installed plugins
-xbrowser plugin list
+Compare the sources and inspect the permissions on the [marketplace](https://xbrowser.dev/en/marketplace). Installation loads the plugin's code.
 
-# Install a plugin
-xbrowser plugin install xbrowser-plugin-scraper
-
-# Use plugin command
-xbrowser my-plugin scrape
+```sh
+xbrowser plugin search baidu
+xbrowser plugin info baidu
+xbrowser plugin install baidu --from-marketplace
+xbrowser plugin schema baidu search --json
+xbrowser baidu search --help
 ```
+
+To build a plugin without a browser, start with `xbrowser create hello-local --template hello`. See [the plugin guide](plugin-guide.md) for the complete workflow.
 
 ## Configuration
 
@@ -234,10 +230,7 @@ xbrowser "goto https://example.com"
 
 ### Permission Denied
 
-```bash
-# Make Chromium executable
-chmod +x /path/to/chromium
-```
+Check the executable path and permissions for your account. Use a trusted installation of the browser.
 
 ### Connection Refused
 

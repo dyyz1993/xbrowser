@@ -1,277 +1,68 @@
-# Plugin Testing Guide
+# Plugin testing
 
-Test patterns, mock factories, and coverage checklist for xbrowser plugins.
+Use [plugin development](plugin-development.md) for project structure. The official workspace is [xbrowser-plugins](https://github.com/dyyz1993/xbrowser-plugins). A third-party package can use its own test runner. Use a disposable browser profile, local fixtures and an account with no publishing credentials.
 
-**Related**: [../SKILL.md](../SKILL.md) for overview, [plugin-development.md](plugin-development.md) for dev guide.
+## Test the public command
 
-## Contents
+For an independent plugin, run the project's dependency installation and type checks, then inspect the local directory. Use the exact site name registered by the plugin.
 
-- [Test File Location](#test-file-location)
-- [Mock xcli-core Requirement](#mock-xcli-core-requirement)
-- [Test Template](#test-template)
-- [Mock Factories](#mock-factories)
-- [Coverage Checklist](#coverage-checklist)
-- [Running Tests](#running-tests)
-
----
-
-## Test File Location
-
-Every plugin MUST have a test file at `tests/plugins/<name>.test.ts`:
-
-```
-tests/plugins/
-├── douyin.test.ts       → .xcli/plugins/douyin/
-├── devto.test.ts        → .xcli/plugins/devto/
-├── juejin.test.ts       → .xcli/plugins/juejin/
-├── medium.test.ts       → .xcli/plugins/medium/
-├── csdn.test.ts         → .xcli/plugins/csdn/
-└── ...
+```sh
+npm install
+npm run typecheck
+xbrowser plugin validate . --publish --json
+xbrowser plugin inspect . --json
+npm pack --dry-run
 ```
 
----
+After review, install and invoke your own code. For the `hello` starter:
 
-## Mock xcli-core Requirement
-
-ALL test files that import modules depending on `@dyyz1993/xcli-core` MUST mock it with complete exports:
-
-```typescript
-vi.mock('@dyyz1993/xcli-core', () => ({
-  parseArgs: (argv: string[]) => { /* simple parser */ },
-  registerCommandDefinition: vi.fn(),  // ← CRITICAL: chain-parser.ts needs this
-  outputFormatter: vi.fn(),
-  isCommandResult: vi.fn(),
-  helpGenerator: vi.fn(() => ({ generate: vi.fn() })),
-}));
+```sh
+xbrowser plugin install .
+xbrowser plugin schema hello-local hello --json
+xbrowser hello-local hello --name Alice --json
+xbrowser hello-local hello --json
+xbrowser plugin uninstall hello-local
 ```
 
-Without `registerCommandDefinition`, tests fail with:
-`No "registerCommandDefinition" export is defined on the "@dyyz1993/xcli-core" mock`
+Check the returned message for both a supplied name and the default. Try empty input and check the process status, structured error and hints. Test a clean installation of the packed files as well. A workspace can hide missing runtime dependencies. When inspecting a third-party archive, examine its contents first. Installation loads code.
 
----
+## Verify an official plugin
 
-## Test Template
+In the plugin repository use Node.js 22 with the pinned pnpm 10 release. Commands below are relative to that repository's root.
 
-```typescript
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import plugin from '../../.xcli/plugins/my-site/index.ts';
-
-// 1. Mock XCLIAPI
-const mockSite = { command: vi.fn(), login: vi.fn(), logout: vi.fn() };
-const mockXCLI = { createSite: vi.fn(() => mockSite) };
-
-// 2. Helper: get registered command handler
-function getHandler(name: string): Function {
-  const call = mockSite.command.mock.calls.find((c: unknown[]) => c[0] === name);
-  return call![1].handler;
-}
-
-// 3. Helper: create mock page
-function createMockPage() {
-  return {
-    goto: vi.fn(),
-    waitForTimeout: vi.fn(),
-    waitForLoadState: vi.fn(),
-    waitForSelector: vi.fn(),
-    evaluate: vi.fn(),
-    evaluateHandle: vi.fn(),
-    locator: vi.fn(() => ({
-      first: vi.fn(), isVisible: vi.fn(), click: vi.fn(), fill: vi.fn(),
-    })),
-    fill: vi.fn(),
-    click: vi.fn(),
-    url: vi.fn(() => 'https://example.com'),
-    keyboard: { insertText: vi.fn(), press: vi.fn() },
-    mouse: { wheel: vi.fn(), move: vi.fn(), click: vi.fn() },
-    close: vi.fn(),
-    viewportSize: vi.fn(() => ({ width: 1280, height: 720 })),
-  };
-}
-
-// 4. Helper: create mock context
-function createMockContext(pageOverrides: Record<string, unknown> = {}) {
-  return {
-    page: createMockPage(),
-    storage: {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn().mockResolvedValue(undefined),
-      delete: vi.fn().mockResolvedValue(undefined),
-    },
-    waitForHuman: vi.fn().mockResolvedValue({ solved: true }),
-    options: {},
-  };
-}
-
-describe('my-site plugin', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    plugin(mockXCLI as any);
-  });
-
-  // ——— Registration tests ———
-  it('should create site with correct name', () => {
-    expect(mockXCLI.createSite).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'my-site' })
-    );
-  });
-
-  it('should register expected commands', () => {
-    const names = mockSite.command.mock.calls.map((c: unknown[]) => c[0]);
-    expect(names).toContain('search');
-  });
-
-  it('each command should have description, scope, parameters, handler', () => {
-    for (const call of mockSite.command.mock.calls) {
-      const [, def] = call as [string, Record<string, unknown>];
-      expect(def).toHaveProperty('description');
-      expect(def).toHaveProperty('scope');
-      expect(def).toHaveProperty('parameters');
-      expect(def).toHaveProperty('handler');
-    }
-  });
-
-  it('should register login/logout hooks', () => {
-    expect(mockSite.login).toHaveBeenCalled();
-    expect(mockSite.logout).toHaveBeenCalled();
-  });
-
-  // ——— Handler tests ———
-  describe('search command', () => {
-    it('should throw when no page', async () => {
-      const handler = getHandler('search');
-      await expect(handler({ keyword: 'test' }, {})).rejects.toThrow();
-    });
-
-    it('should navigate to search page', async () => {
-      const handler = getHandler('search');
-      const ctx = createMockContext();
-      await handler({ keyword: 'test' }, ctx);
-      expect(ctx.page.goto).toHaveBeenCalled();
-    });
-
-    it('should return ok result on success', async () => {
-      const handler = getHandler('search');
-      const ctx = createMockContext();
-      const result = await handler({ keyword: 'test' }, ctx);
-      expect(result.success).toBe(true);
-      expect(result.data).toBeDefined();
-    });
-  });
-
-  describe('login hook', () => {
-    it('should navigate to login page', async () => {
-      const loginFn = mockSite.login.mock.calls[0][0];
-      const ctx = createMockContext();
-      await loginFn(ctx);
-      expect(ctx.page.goto).toHaveBeenCalled();
-    });
-
-    it('should save login state to storage', async () => {
-      const loginFn = mockSite.login.mock.calls[0][0];
-      const ctx = createMockContext();
-      await loginFn(ctx);
-      expect(ctx.storage.set).toHaveBeenCalled();
-    });
-  });
-});
+```sh
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm typecheck:plugins
+pnpm check:contracts
+pnpm exec vitest run tests/plugins/marketplace.test.ts
+pnpm test
 ```
 
----
+- `pnpm typecheck` covers shared types, plugin source and the test suite. `typecheck:plugins` compiles each entry independently.
+- `check:contracts` registers the repository's own code without invoking the command handlers. Run it without any release credentials. It checks folder names, slugs, versions, registered names, explicit login requirements and command documentation.
+- `node scripts/check-contracts.mjs baidu` selects a single plugin. Use `pnpm docs:commands baidu` to create missing command documentation and update managed sections. Existing command descriptions and examples need manual review.
+- The release comparison can be previewed with `node scripts/publish-plugins.mjs --only baidu --dry-run`. This contacts the target marketplace and does not upload an archive.
 
-## Mock Factories
+## Test a handler in isolation
 
-### createMockPage
+Place tests under `tests/plugins/` in the official plugin repository. Relative imports use `../../plugins/<slug>/index.ts`. Use a small fake registration API or a real `Core` loader. Capture the command entry, parse the input with its parameter schema and exercise the handler with only the context it needs. Mock page calls and network requests at the boundary. Existing examples:
 
-```typescript
-function createMockPage(overrides: Record<string, unknown> = {}) {
-  return {
-    goto: vi.fn().mockResolvedValue(undefined),
-    waitForTimeout: vi.fn().mockResolvedValue(undefined),
-    waitForLoadState: vi.fn().mockResolvedValue(undefined),
-    waitForSelector: vi.fn().mockResolvedValue(undefined),
-    evaluate: vi.fn().mockResolvedValue(null),
-    evaluateHandle: vi.fn().mockResolvedValue(null),
-    locator: vi.fn(() => ({
-      first: vi.fn(), isVisible: vi.fn().mockResolvedValue(false),
-      click: vi.fn(), fill: vi.fn(),
-    })),
-    fill: vi.fn().mockResolvedValue(undefined),
-    click: vi.fn().mockResolvedValue(undefined),
-    url: vi.fn(() => 'https://example.com'),
-    keyboard: { insertText: vi.fn(), press: vi.fn() },
-    mouse: { wheel: vi.fn(), move: vi.fn(), click: vi.fn() },
-    close: vi.fn(),
-    viewportSize: vi.fn(() => ({ width: 1280, height: 720 })),
-    content: vi.fn().mockResolvedValue('<html><body></body></html>'),
-    title: vi.fn().mockResolvedValue('Test'),
-    ...overrides,
-  };
-}
-```
+- [Marketplace submission](https://github.com/dyyz1993/xbrowser-plugins/blob/master/tests/plugins/marketplace.test.ts) covers registration, credentials and upload form fields with local fixtures.
+- [File upload](https://github.com/dyyz1993/xbrowser-plugins/blob/master/tests/shared/file-upload.test.ts) exercises browser-facing input.
+- [Media adapters](https://github.com/dyyz1993/xbrowser-plugins/blob/master/tests/plugins/media-contract-adapters.test.ts) checks shared results across plugins.
 
-### createMockContext
+If a partial module mock is necessary, preserve the real exports used by the rest of the plugin. Avoid globally mocking registration, validation or result construction when those are the subject of the test.
 
-```typescript
-function createMockContext(pageOverrides: Record<string, unknown> = {}) {
-  return {
-    page: createMockPage(pageOverrides),
-    storage: {
-      get: vi.fn().mockResolvedValue(null),
-      set: vi.fn().mockResolvedValue(undefined),
-      delete: vi.fn().mockResolvedValue(undefined),
-    },
-    waitForHuman: vi.fn().mockResolvedValue({ solved: true }),
-    options: {},
-    output: { format: 'text', verbose: false },
-    logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() },
-  };
-}
-```
+## Coverage checklist
 
-### Important Mock Notes
+| Scenario | Assert |
+| --- | --- |
+| Successful command | Exact data and result schema, not just a truthy response |
+| Defaults and errors | Required input is validated, defaults are applied, missing page or session produces a useful failure |
+| Authentication | Signed-out and signed-in fixtures are distinct. No raw credentials are returned |
+| Side effects | Read-only or preview paths do not submit content. Failures do not repeat a completed write |
+| Lifecycle | Reuse the caller's page and session. Release temporary tabs, files and listeners on both success and failure |
+| Distribution | Archive contains its entry, dependencies and command documentation. Installed `schema` and the manifest agree |
 
-- **`viewportSize`**: Required for plugins that check page dimensions — return `{ width: 1280, height: 720 }`
-- **`evaluate`**: Controls what DOM queries return — `null` means "not found"
-- **`evaluateHandle`**: For `safeClickSelector` — return `null` for "element not found"
-- **`waitForHuman`**: In production it never resolves — it rejects with `HumanWaitRequiredError`
-  (`code: 'NEEDS_HUMAN'`) and the command ends (fail-closed). In unit tests the mock decides:
-  `mockResolvedValue({ solved: true })` lets you exercise the code *after* the call;
-  `mockRejectedValue(new HumanWaitRequiredError('需要人工协助', '完成登录'))` exercises the
-  fail-closed path — assert the handler rethrows it (or returns `fail`), never swallows it.
-
----
-
-## Coverage Checklist
-
-Every plugin test MUST cover:
-
-- [ ] `createSite` called with correct `name`, `url`, `requiresLogin`
-- [ ] All command names registered
-- [ ] Each command has `description`, `scope`, `parameters`, `handler`
-- [ ] Login/logout hooks registered (if `requiresLogin: true`)
-- [ ] No-page error handling (handler throws or returns `fail()`)
-- [ ] Navigation paths (`page.goto` URLs)
-- [ ] Return value structure (`result.data` fields)
-- [ ] Tips/messages on success and failure
-- [ ] Storage operations in login/logout hooks
-
----
-
-## Running Tests
-
-```bash
-# Single plugin test
-npx vitest run tests/plugins/my-site.test.ts
-
-# All plugin tests
-npx vitest run tests/plugins/
-
-# Watch mode
-npx vitest watch tests/plugins/my-site.test.ts
-
-# With timeout for slow tests
-npx vitest run tests/plugins/ --testTimeout 15000
-
-# Full validation
-npm run validate
-```
+For real page behavior see the [loopback page fixture](https://docs.xbrowser.dev/plugins/page-plugin). Run browser-driver integration tests in the CLI repository where the driver is implemented.

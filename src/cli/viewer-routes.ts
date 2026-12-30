@@ -1,6 +1,20 @@
 import { outputResult } from './output.js';
-import { getDaemonConfig, getDaemonProcessStatus, startDaemonProcess } from '../daemon/daemon.js';
+import { localAccount } from '../browser/local-accounts.js';
+import { getDaemonProcessStatus, startDaemonProcess } from '../daemon/daemon.js';
+import { currentDaemonPort } from '../daemon/registry.js';
 import { forwardViewerCheckSelector } from '../client/daemon-client.js';
+
+/** The panel and its deep links must target the same per-port daemon registry. */
+async function viewerPort(option: unknown): Promise<number> {
+  const requested = option ? Number(option) : undefined;
+  const target = requested || currentDaemonPort();
+  let status = getDaemonProcessStatus(target);
+  if (!status.running) {
+    await startDaemonProcess(target);
+    status = getDaemonProcessStatus(target);
+  }
+  return requested || status.port || target;
+}
 
 export async function handleViewer(
   _args: string[],
@@ -12,16 +26,13 @@ export async function handleViewer(
   // Previously read options.name which was always undefined.
   const name = (options.session as string) || process.env.XBROWSER_SESSION || 'default';
   const selector = options.selector as string | undefined;
-  const userPort = options.port ? Number(options.port) : undefined;
-
-  let status = getDaemonProcessStatus();
-  if (!status.running) {
-    await startDaemonProcess(userPort || 9224);
-    status = getDaemonProcessStatus();
+  const port = await viewerPort(options.port);
+  if (localAccount(name)) {
+    // The Viewer alone is intentionally read-only for a persistent account.
+    outputResult({ url: `http://localhost:${port}/sessions?session=${encodeURIComponent(name)}`, name, focused: false }, mode);
+    return;
   }
-
-  const port = userPort || status.port || getDaemonConfig().basePort;
-  let url = `http://localhost:${port}/preview/${name}`;
+  let url = `http://localhost:${port}/preview/${encodeURIComponent(name)}`;
 
   if (selector) {
     try {
@@ -46,16 +57,7 @@ export async function handleOverview(
   options: Record<string, unknown>,
   mode: string,
 ): Promise<void> {
-  const envPort = process.env.XBROWSER_DAEMON_PORT ? Number(process.env.XBROWSER_DAEMON_PORT) : undefined;
-  const userPort = options.port ? Number(options.port) : envPort;
-
-  let status = getDaemonProcessStatus();
-  if (!status.running) {
-    await startDaemonProcess(userPort || 9224);
-    status = getDaemonProcessStatus();
-  }
-
-  const port = userPort || status.port || getDaemonConfig().basePort;
+  const port = await viewerPort(options.port);
   const url = `http://localhost:${port}/sessions`;
   let counts: { total: number; running: number; idle: number; needsHuman: number } | undefined;
   try {

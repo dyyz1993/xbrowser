@@ -133,16 +133,26 @@ describe('flushStdio in a real child process (stdout is a pipe)', () => {
     return r.stdout.length;
   };
 
-  it('exit right after the write: on POSIX the tail is lost (the bug); on Windows the pipe is synchronous', () => {
-    // macOS 上实测写 20 万字符时 40 次里 36 次只剩 65536 字节、4 次剩 131072：一定会丢，但断点不固定，
-    // 所以断言「丢了」而不是某个字节数
-    const got = [run('process.exit(0);'), run('process.exit(0);'), run('process.exit(0);')];
-    // 三次各剩多少字节打出来：CI 的 ubuntu 上这一行就是 Linux 上的实测值
-    console.info(`[flush-stdio] ${process.platform}: ${got.join(' / ')} of ${SIZE} bytes kept`);
-    for (const g of got) {
-      if (process.platform === 'win32') expect(g).toBe(SIZE);
-      else expect(g).toBeLessThan(SIZE);
+  it('exit with a full pipe can drop the tail on POSIX', async () => {
+    // spawnSync drains concurrently. A fast reader can receive all bytes even
+    // without flushStdio, so make backpressure deterministic on POSIX.
+    if (process.platform === 'win32') {
+      expect(run('process.exit(0);')).toBe(SIZE);
+      return;
     }
+    const child = spawn(process.execPath, ['-e', `process.stdout.write('x'.repeat(${SIZE})); process.exit(0);`],
+      { stdio: ['ignore', 'pipe', 'inherit'] });
+    let received = 0;
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.on('error', reject);
+      child.on('exit', () => {
+        child.stdout.on('data', (chunk: Buffer) => { received += chunk.length; });
+      });
+      child.on('close', resolve);
+    });
+    expect(code).toBe(0);
+    expect(received).toBeGreaterThan(0);
+    expect(received).toBeLessThan(SIZE);
   });
 
   it('exit after flushStdio: every byte arrives', () => {

@@ -5,6 +5,7 @@ export function previewHTML(sessionId: string, _host: string): string {
   const sessionLiteral = JSON.stringify(sessionId).replace(/</g, '\\u003c');
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
+<link rel="icon" href="/panel/mark.svg">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>xbrowser — ${safeTitle}</title>
 <style>
@@ -73,6 +74,23 @@ body{display:flex;flex-direction:column;touch-action:manipulation}
 .view-tab.active{background:#0f3460;color:#cde;font-weight:600}
 .view-tab:active{background:#1a5276}
 ${workspaceStyle}
+html.panel{color-scheme:light;--work-base:#f6f8fc;--work-panel:white;--work-press:#efecff;--work-line:#dce1eb;--work-text:#131b31;--work-muted:#64708b;--work-accent:#5036ed}
+.panel .workspace-top{background:#f7f8fc}
+.panel .workspace-status[data-state=waiting]{color:#99500d}
+.panel .workspace-status[data-state=waiting] .workspace-dot{background:#ffac13}
+.panel .workspace-error{color:#ae4311;background:#fff7e2}
+.panel .workspace-address-form input{background:#f8faff;font-size:14px}
+.panel .workspace-brand,.panel .bar,.panel .view-tabs,.panel .workspace-status{display:none!important}
+.panel .workspace-tab.active{background:white;color:var(--work-text)}
+.panel .viewport{background:#edf0f7}
+.panel .viewport.tablet-mode{touch-action:none}
+.panel .input-panel{background:#f7f9fe;border-top:1px solid #dce1eb}
+.panel .input-label{color:#465570}
+.panel .input-panel input{background:white;color:#131b31;border:1px solid #c3cedd;border-radius:8px}
+.panel .input-panel .send-btn{background:#5138ee;color:white}
+.panel .workspace-icon,.panel .workspace-tab-select{min-height:32px}
+.panel .workspace-tabs{max-width:calc(100% - 44px)}
+@media(max-width:520px){.panel .workspace-top,.panel .workspace-navigation{padding:4px 6px;gap:3px}.panel .workspace-address-form input{font-size:16px}}
 </style></head><body>
 ${workspaceHeader}
 <div class="bar">
@@ -167,6 +185,33 @@ ${workspaceHeader}
 <script>
 (function(){
 const sid=${sessionLiteral};
+// Credentials are handed to this iframe in memory. They never go in a URL,
+// DOM attribute, polling response, cookie or local storage.
+const panel=parent!==window && new URLSearchParams(location.search).get('panel')==='1';
+if(panel) document.documentElement.classList.add('panel');
+let panelBinding=null, panelReady=false;
+let zoomed=false, panX=0, panY=0;
+function panelNote(type,message){
+  if(panel) parent.postMessage({type,session:sid,handoffId:panelBinding?.handoffId,message},location.origin);
+}
+function bindPanel(){
+  if(panelBinding && connected) sendMsg({type:'panel_bind',token:panelBinding.token,handoffId:panelBinding.handoffId});
+}
+if(panel) window.addEventListener('message',function(event){
+  if(event.origin!==location.origin||event.source!==parent||event.data?.session!==sid) return;
+  if(event.data.type==='xbrowser-bind'&&!panelBinding){
+    panelBinding=event.data;
+    bindPanel();
+  } else if(event.data.type==='xbrowser-zoom'&&panelReady&&event.data.handoffId===panelBinding?.handoffId){
+    zoomed=event.data.zoomed===true;
+    panX=0;
+    panY=0;
+    cursorEl.style.display='none';
+    resizeCanvas();
+  } else if(event.data.type==='xbrowser-return'&&panelReady&&event.data.handoffId===panelBinding?.handoffId){
+    sendMsg({type:'solved',handoffId:panelBinding.handoffId});
+  }
+});
 const PROTO=location.protocol==='https:'?'wss:':'ws:';
 let ws=null;
 let connected=false;
@@ -176,7 +221,6 @@ let originalViewport=null;
 let viewSwitching=false;
 let currentUrl='';
 let currentFocusedSelector='';
-let currentFocusedValue='';
 let suppressFocus=false;
 let deviceMode='desktop';
 
@@ -291,6 +335,12 @@ $('snapshot-fullscreen').addEventListener('click',function(){
 });
 document.addEventListener('keydown',function(e){
   if(e.key==='Escape'){
+    if(panel){
+      e.stopImmediatePropagation();
+      panelReady=false;
+      panelNote('xbrowser-exit');
+      return;
+    }
     var fullscreen=$('snapshot-fullscreen');
     if(fullscreen.style.display==='flex'){
       fullscreen.style.display='none';
@@ -341,6 +391,17 @@ function resizeCanvas(){
   const scale=Math.min(bw/remoteViewport.width,bh/remoteViewport.height);
   canvas.style.width=(remoteViewport.width*scale)+'px';
   canvas.style.height=(remoteViewport.height*scale)+'px';
+  if(panel) panCanvas();
+}
+// Only the display is magnified. Changing the account's viewport would
+// reflow the target website and invalidate the agent's page state.
+function panCanvas(){
+  const zoom=zoomed?3:1;
+  const dx=Math.max(0,(canvas.clientWidth*zoom-viewportEl.clientWidth)/2);
+  const dy=Math.max(0,(canvas.clientHeight*zoom-viewportEl.clientHeight)/2);
+  panX=clamp(panX,-dx,dx);
+  panY=clamp(panY,-dy,dy);
+  canvas.style.transform=zoomed?'translate('+panX+'px,'+panY+'px) scale('+zoom+')':'';
 }
 window.addEventListener('resize',resizeCanvas);
 resizeCanvas();
@@ -361,14 +422,14 @@ function drawFrame(bitmap){
  }
 
 function connectWS(){
-  ws=new WebSocket(PROTO+'//'+location.host+'/preview/'+sid);
+  ws=new WebSocket(PROTO+'//'+location.host+'/preview/'+encodeURIComponent(sid));
   ws.onopen=()=>{
     connected=true;
     dot.className='dot ok';
     connEl.textContent='WS';
     workspace.open();
     if(deviceMode==='desktop') createPCKeyboard();
-    checkFocus();
+    if(panel) bindPanel(); else checkFocus();
     // Apply crop from URL params (?crop=x,y,w,h or ?selector=.cls)
     setTimeout(applyUrlCrop,500);
     // Start connection health check — auto-reconnect on failure
@@ -379,6 +440,22 @@ function connectWS(){
     try{
       if(typeof e.data==='string'){
         var _m=JSON.parse(e.data);
+        if(panel){
+          if(_m.type==='panel_ready' && _m.handoffId===panelBinding?.handoffId){
+            panelReady=true;
+            panelNote('xbrowser-ready');
+            return;
+          }
+          if(_m.type==='workspace_error') panelNote('xbrowser-error',_m.message);
+          if(_m.type==='handoff-timeout' && _m.retained && _m.handoffId===panelBinding?.handoffId){
+            panelNote('xbrowser-task-expired');
+            return;
+          }
+          if((_m.type==='resolved'||_m.type==='handoff-timeout')&&_m.handoffId===panelBinding?.handoffId){
+            panelReady=false;
+            panelNote(_m.type==='resolved'?'xbrowser-released':'xbrowser-timeout');
+          }
+        }
         if(workspace.message(_m)) return;
         if(_m.type==='views_update'){
           updateViewTabs(_m.views);
@@ -493,7 +570,8 @@ function connectWS(){
       }else if(m.type==='input_focused'){
         if(suppressFocus) return;
         currentFocusedSelector=m.selector||'';
-        currentFocusedValue=m.value||'';
+        if(inputField.type!==(m.password?'password':'text')) inputField.value='';
+        inputField.type=m.password?'password':'text';
         inputLabel.textContent=(m.tag||'input')+(m.placeholder?' — '+m.placeholder:'');
         if(deviceMode==='mobile'||deviceMode==='tablet'){
           if(inputPanel.style.display!=='flex'){
@@ -544,6 +622,8 @@ function connectWS(){
   };
   ws.onclose=()=>{
     connected=false;
+    panelReady=false;
+    panelNote('xbrowser-disconnected');
     dot.className='dot';
     connEl.textContent='';
     urlEl.textContent='disconnected';
@@ -669,6 +749,8 @@ function selectView(vid){
  }
 
 function sendMsg(obj){
+  if(panel && (!parent.document.fullscreenElement || parent.document.hidden)) return;
+  if(panel&&!panelReady&&!['panel_bind','workspace_request','health_ping','reconnect'].includes(obj.type)) return;
   if(ws&&ws.readyState===WebSocket.OPEN){
     const data=JSON.stringify(obj);
     ws.send(data);
@@ -1077,7 +1159,14 @@ viewportEl.addEventListener('touchstart',(e)=>{
   suppressFocus=false;
   sendUserActivity();
   const t=e.touches[0];
+  if(panel && e.touches.length>1){
+    clearTimeout(tpLongPressTimer);
+    tpStartPos=null;
+    tpIsScrolling=true;
+    return;
+  }
   if(e.touches.length===1){
+    if(panel && e.target!==canvas){tpStartPos=null;return;}
     const r=viewerToRemote(t.clientX,t.clientY);
     tpCursorRemote.x=clamp(r.x,0,remoteViewport.width);
     tpCursorRemote.y=clamp(r.y,0,remoteViewport.height);
@@ -1085,6 +1174,7 @@ viewportEl.addEventListener('touchstart',(e)=>{
     tpTotalDist=0;
     setCursorAtRemote(tpCursorRemote.x,tpCursorRemote.y,'moving');
     tpIsDragging=false;
+    if(zoomed) return;
     tpLongPressTimer=setTimeout(()=>{
       tpIsDragging=true;
       tpShowGesture('DRAG');
@@ -1100,11 +1190,25 @@ viewportEl.addEventListener('touchmove',(e)=>{
     clearTimeout(tpLongPressTimer);
     const t=e.touches[0];
     const r=viewerToRemote(t.clientX,t.clientY);
+    if(panel && !tpStartPos) return;
     if(tpStartPos){
       const dx=t.clientX-tpStartPos.x;
       const dy=t.clientY-tpStartPos.y;
       tpTotalDist+=Math.sqrt(dx*dx+dy*dy);
       tpStartPos={x:t.clientX,y:t.clientY};
+      if(panel && !tpIsDragging && tpTotalDist>7){
+        tpIsScrolling=true;
+        if(zoomed){
+          cursorEl.style.display='none';
+          panX+=dx;
+          panY+=dy;
+          panCanvas();
+          return;
+        }
+        const scale=remoteViewport.width/Math.max(1,getImgContentRect().width);
+        sendMsg({type:'scroll',deltaX:Math.round(-dx*scale),deltaY:Math.round(-dy*scale)});
+        return;
+      }
     }
     tpCursorRemote.x=clamp(r.x,0,remoteViewport.width);
     tpCursorRemote.y=clamp(r.y,0,remoteViewport.height);
@@ -1136,7 +1240,7 @@ viewportEl.addEventListener('touchend',(e)=>{
     tpIsDragging=false;
     sendMsg({type:'input_mouse',action:'up',x:tpCursorRemote.x,y:tpCursorRemote.y});
     setCursorAtRemote(tpCursorRemote.x,tpCursorRemote.y,'idle');
-  }else if(e.touches.length===0&&!tpIsScrolling&&tpTotalDist<15){
+  }else if(e.touches.length===0&&!tpIsScrolling&&tpTotalDist<15&&(!panel||tpStartPos)){
     sendMsg({type:'input_mouse',action:'click',x:tpCursorRemote.x,y:tpCursorRemote.y});
     setCursorAtRemote(tpCursorRemote.x,tpCursorRemote.y,'click');
     setTimeout(()=>setCursorAtRemote(tpCursorRemote.x,tpCursorRemote.y,'idle'),150);
@@ -1146,6 +1250,15 @@ viewportEl.addEventListener('touchend',(e)=>{
   }
   tpStartPos=e.touches.length>0?{x:e.touches[0].clientX,y:e.touches[0].clientY}:null;
 },{passive:false});
+
+viewportEl.addEventListener('touchcancel',()=>{
+  if(!panel) return;
+  clearTimeout(tpLongPressTimer);
+  if(tpIsDragging) sendMsg({type:'input_mouse',action:'up',x:tpCursorRemote.x,y:tpCursorRemote.y});
+  tpIsDragging=false;
+  tpIsScrolling=false;
+  tpStartPos=null;
+});
 
 // --- Virtual Keyboard Toolbar ---
 toolbarEl.addEventListener('click',(e)=>{
@@ -1177,6 +1290,7 @@ function hideInputPanel(){
   }
   resizeCanvas();
   inputField.blur();
+  if(inputField.type==='password') inputField.value='';
 }
 function syncInputValue(){
   const text=inputField.value;
@@ -1210,6 +1324,9 @@ inputField.addEventListener('keydown',(e)=>{
 // --- Device Mode ---
 function detectMode(){
   if('ontouchstart' in window||navigator.maxTouchPoints>0){
+    // Inside a short phone iframe a separate touchpad leaves no room for
+    // the page. Direct touch maps taps to the actual letterboxed canvas.
+    if(panel) return 'tablet';
     const minDim=Math.min(window.innerWidth,window.innerHeight);
     if(minDim>=768) return 'tablet';
     return 'mobile';
@@ -1235,7 +1352,7 @@ function applyMode(mode){
     setCursorAtRemote(tpCursorRemote.x,tpCursorRemote.y,'idle');
   }else{
     createPCKeyboard();
-    setTimeout(pcFocusHiddenInput,50);
+    if(!panel) setTimeout(pcFocusHiddenInput,50);
   }
   resizeCanvas();
 }

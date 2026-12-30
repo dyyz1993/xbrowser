@@ -16,6 +16,7 @@
  *    have is one entry with a source for each; a failing one is reported by its
  *    address and costs the others nothing.
  */
+import { compare, valid } from 'semver';
 import { PluginInstaller } from './installer.js';
 import { listBuiltinPacks } from './builtin-packs.js';
 import { NPMSearcher } from './npm-search.js';
@@ -117,41 +118,11 @@ function matchRank(key: string, query: string): number {
   return -1;
 }
 
-/**
- * Compare two semver-ish versions. Returns null when either is not
- * `major.minor.patch` so callers skip the comparison instead of guessing.
- */
+/** Ignore build metadata. Reject partial versions and stray suffixes instead of guessing. */
 export function compareVersions(a: string, b: string): number | null {
-  const pa = parseVersion(a);
-  const pb = parseVersion(b);
-  if (!pa || !pb) return null;
-  for (let i = 0; i < 3; i++) {
-    if (pa.numeric[i] !== pb.numeric[i]) return pa.numeric[i] - pb.numeric[i];
-  }
-  // a release outranks any of its prereleases
-  if (!pa.pre.length && pb.pre.length) return 1;
-  if (pa.pre.length && !pb.pre.length) return -1;
-  const n = Math.max(pa.pre.length, pb.pre.length);
-  for (let i = 0; i < n; i++) {
-    const x = pa.pre[i];
-    const y = pb.pre[i];
-    if (x === undefined) return -1;
-    if (y === undefined) return 1;
-    const xn = /^\d+$/.test(x) ? Number(x) : NaN;
-    const yn = /^\d+$/.test(y) ? Number(y) : NaN;
-    if (!Number.isNaN(xn) && !Number.isNaN(yn)) {
-      if (xn !== yn) return xn - yn;
-      continue;
-    }
-    if (x !== y) return x < y ? -1 : 1;
-  }
-  return 0;
-}
-
-function parseVersion(v: string): { numeric: number[]; pre: string[] } | null {
-  const m = /^\s*v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(v ?? '');
-  if (!m) return null;
-  return { numeric: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] ? m[4].split('.') : [] };
+  const left = valid(a);
+  const right = valid(b);
+  return left && right ? compare(left, right) : null;
 }
 
 function str(v: unknown): string | undefined {

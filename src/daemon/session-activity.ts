@@ -31,11 +31,25 @@ export interface FinishCommandOptions {
   clearNeedsHuman?: boolean;
 }
 
+export interface ActivityRecord {
+  name: string;
+  command: string;
+  at: number;
+}
+
 export class SessionActivityTracker {
+  private recent: ActivityRecord[] = [];
+
+  /** A small process-local timeline. No arguments, page contents or return values. */
+  getRecent(): ActivityRecord[] {
+    return this.recent.slice();
+  }
   private readonly entries = new Map<string, ActivityEntry>();
 
   beginCommand(sessionName: string, command: string): (opts?: FinishCommandOptions) => void {
     const now = Date.now();
+    this.recent.unshift({ name: sessionName, command, at: now });
+    this.recent.length = Math.min(this.recent.length, 50);
     const entry = this.entries.get(sessionName) ?? { inFlight: 0 };
     entry.inFlight += 1;
     entry.currentCommand = command;
@@ -83,6 +97,7 @@ export class SessionActivityTracker {
 
   clear(sessionName: string): void {
     this.entries.delete(sessionName);
+    this.recent = this.recent.filter(item => item.name !== sessionName);
   }
 }
 

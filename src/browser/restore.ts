@@ -1,3 +1,4 @@
+import { accountRouteError, localAccount } from './local-accounts.js';
 import { errMsg } from '../utils/error.js';
 import { createBrowser } from './connection.js';
 import {
@@ -130,10 +131,14 @@ export async function restoreSessionDetailed(
 ): Promise<RestoreSessionResult> {
   let preservedMeta: SessionDiskMeta | null = null;
   const inMemory = findSession(name);
+  if (localAccount(name) && (!inMemory?.account || cdpEndpoint)) throw accountRouteError(name);
   if (inMemory) {
     if (await isSessionPageAlive(inMemory)) {
       return { status: 'restored', session: inMemory };
     }
+    // A transient page probe must not replace a signed-in account or silently
+    // attach it to an auto-discovered CDP browser.
+    if (inMemory.account) throw new Error('本机账号页面暂时无法访问，请在工作台核对后重试。');
     logSessionEvent('stale_session', `name="${name}" — page probe failed; rebuilding`);
     if (inMemory.isCDP) {
       // Preserve disk binding across transient disconnects: calling closeSessionByName()

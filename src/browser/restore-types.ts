@@ -4,6 +4,8 @@ import type { CloudSessionInfo } from '../cloud/types.js';
 import type { LoginSyncOutcome } from '../cloud/login-sync.js';
 
 export interface ManagedSession {
+  /** Panel-created local accounts have a persistent browser profile. */
+  account?: import('./local-accounts.js').LocalAccount;
   id: string;
   name: string;
   context: BrowserContext;
@@ -49,6 +51,10 @@ export interface SessionDiskMeta {
 }
 
 export interface BrowserLaunchOptions {
+  /** Use the URL for tab selection only. The caller will navigate with its own wait and timeout options. */
+  deferNavigation?: boolean;
+  /** Internal binding. A client cannot supply a filesystem path. */
+  localAccount?: string;
   headless?: boolean;
   /** --headed: a real (headed) browser, started hidden on macOS so it never takes the focus */
   headed?: boolean;

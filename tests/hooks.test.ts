@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { ExecutionHook } from '../src/hooks/loader.js';
 
+// Synthetic failures in hook tests must never update the project's persistent ledger.
+vi.mock('../src/lib/mistake-ledger.js', () => ({ recordMistake: vi.fn() }));
+
 describe('loadHooks', () => {
   const originalEnv = process.env.XBROWSER_HOOKS;
 

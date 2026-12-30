@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync } from 'fs';
 import { join, resolve, basename } from 'path';
 import { homedir } from 'os';
+import { fileURLToPath } from 'node:url';
 import {
   PluginAlreadyInstalledError,
   PluginInstaller as CorePluginInstaller,
@@ -29,6 +30,20 @@ export type PluginSourceType = 'local' | 'npm' | 'git' | 'url';
 
 /** Hosts that are xbrowser's own package infrastructure rather than a plugin's site. */
 const INFRASTRUCTURE_HOSTS = ['xbrowser.dev', 'marketplace.xbrowser.dev'];
+
+/** Local archives often unpack into "package". Keep install and uninstall
+ * aligned with the registered site, while retaining older unnamed directories. */
+function localPluginName(dir: string): string {
+  const pkg = readJsonFile<{ xbrowser?: { slug?: unknown } } | null>(join(dir, 'package.json'), null);
+  const slug = pkg?.xbrowser?.slug;
+  return typeof slug === 'string' && /^[a-z0-9_-]+$/.test(slug) ? slug : basename(dir);
+}
+
+function assertPluginName(name: string): void {
+  if (!name.trim() || name.startsWith('.') || /[\/\\]/.test(name) || ['node_modules', 'shared'].includes(name)) {
+    throw new Error('Expected an installed plugin name, not a path or a reserved directory');
+  }
+}
 
 /**
  * The marketplace listing and the package it handed out do not agree. Measured on
@@ -180,10 +195,11 @@ export class PluginInstaller {
   /**
    * Uninstall a plugin by name.
    *
-   * @param name - The plugin directory name to remove.
+   * @param name - The install name (explicit alias, local slug, or derived source name).
    * @throws If the plugin is not installed.
    */
   async uninstall(name: string): Promise<void> {
+    assertPluginName(name);
     if (isBuiltinPack(name)) {
       throw new Error(`"${name}" is a built-in plugin pack: it ships with xbrowser and cannot be uninstalled.`);
     }
@@ -223,7 +239,7 @@ export class PluginInstaller {
    * load until the files are there.
    */
   private async fixSharedDeps(pluginDir: string): Promise<string[]> {
-    const outcome = await ensureSharedDeps(pluginDir, this.shared, (line) => (line.startsWith('⚠️') ? console.warn(line) : console.log(line)));
+    const outcome = await ensureSharedDeps(pluginDir, this.shared, (line) => process.stderr.write(line + '\n'));
     return outcome.missing.map(
       (file) =>
         `shared/${file} is missing: the plugin imports it, and neither a checkout of the repository nor GitHub has it. ` +
@@ -269,6 +285,7 @@ export class PluginInstaller {
    * otherwise be replaced without a word.
    */
   private assertNotOccupied(name: string, options: InstallOptions): void {
+    assertPluginName(name);
     if (options.force || !existsSync(this.legacyDir(name))) return;
     throw new PluginAlreadyInstalledError(name, this.legacyDir(name));
   }
@@ -329,7 +346,7 @@ export class PluginInstaller {
       return 'url';
     }
     if (source.startsWith('file://')) {
-      const filePath = decodeURIComponent(new URL(source).pathname);
+      const filePath = fileURLToPath(source);
       if (existsSync(filePath)) return 'url';
     }
     if (source.endsWith('.git') || source.includes('github.com/')) return 'git';
@@ -358,7 +375,7 @@ export class PluginInstaller {
       case 'url':
         if (source.startsWith('file://')) {
           // `file:///dir` names a directory on this machine, as `./dir` does
-          return { source: { type: 'local', dir: decodeURIComponent(new URL(source).pathname), name }, name };
+          return { source: { type: 'local', dir: fileURLToPath(source), name }, name };
         }
         return { source: { type: 'url', url: source, name }, name };
       case 'git': {
@@ -378,7 +395,7 @@ export class PluginInstaller {
   private deriveName(source: string, type: PluginSourceType): string {
     switch (type) {
       case 'local':
-        return basename(resolve(source));
+        return localPluginName(resolve(source));
       case 'npm':
         return pluginNameFromPackageName(stripNpmVersion(source));
       case 'git': {
@@ -386,6 +403,7 @@ export class PluginInstaller {
         return base;
       }
       case 'url': {
+        if (source.startsWith('file://')) return localPluginName(fileURLToPath(source));
         const parts = new URL(source).pathname.split('/');
         let derived = parts[parts.length - 1] || 'plugin';
         derived = derived.replace(/\.(tar\.gz|tgz|tar|zip)$/, '');

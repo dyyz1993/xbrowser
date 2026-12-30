@@ -1,6 +1,9 @@
 import { EventEmitter } from 'events';
 import type { Server } from 'http';
 import type { Page } from './browser-shim.js';
+import { isLocalRequest } from './daemon/local-http.js';
+import type { SessionControl } from './daemon/session-control.js';
+import { getActiveHandoffGate } from './human-handoff-gate.js';
 import { StreamCoordinator } from './ws/stream-coordinator.js';
 import { SessionManager, type WSClient, type WSLike } from './ws/session-manager.js';
 import { MessageDispatcher } from './ws/message-handler.js';
@@ -27,14 +30,15 @@ export interface WSServerConfig {
  * Outbound WebSocket message types sent to connected clients.
  */
 export type WSMessage =
+  | { type: 'panel_ready'; handoffId: string }
   | { type: 'screenshot'; data: ScreencastMessage }
   | { type: 'command'; data: CommandMessage }
   | { type: 'status'; data: StatusMessage }
   | { type: 'captcha-detected'; sessionId: string; url: string; reason: string; timeout: number; handoffId?: string }
   | { type: 'resolved'; sessionId: string; handoffId?: string; pageUrl?: string }
-  | { type: 'handoff-timeout'; sessionId: string; handoffId?: string }
+  | { type: 'handoff-timeout'; sessionId: string; handoffId?: string; retained?: boolean }
   | { type: 'navigation'; url: string; title: string }
-  | { type: 'input_focused'; selector: string; value: string; tag: string; placeholder?: string }
+  | { type: 'input_focused'; selector: string; value: string; tag: string; placeholder?: string; password?: boolean }
   | { type: 'input_blur'; selector: string }
   | { type: 'file_upload_result'; success: boolean; fileName: string; error?: string }
   | { type: 'file_input_clicked'; selector: string }
@@ -59,6 +63,7 @@ export interface ViewInfo {
  * Inbound WebSocket message types received from clients.
  */
 export type WSInboundMessage =
+  | { type: 'panel_bind'; token: string; handoffId: string }
   | { type: 'click'; x: number; y: number; button?: 'left' | 'right' }
   | { type: 'type'; text: string }
   | { type: 'keypress'; key: string }
@@ -86,6 +91,11 @@ export type WSInboundMessage =
   | { type: 'input_blur' }
   | { type: 'select_view'; rect: { x: number; y: number; width: number; height: number } | null }
   | WorkspaceInboundMessage;
+
+interface PendingInput {
+  done: Promise<void>;
+  move?: { clientId: string; current: () => boolean; message: WSInboundMessage };
+}
 
 /**
  * A screencast frame message with binary image data.
@@ -157,12 +167,8 @@ function extractPeerInfo(req: unknown): { remoteAddress?: string; origin?: strin
  * - **StreamCoordinator**: frame processing, stream state, crop management
  * - **MessageDispatcher**: inbound message routing to typed handlers
  *
- * **Network binding note (pre-existing limitation)**: the standalone server
- * binds `0.0.0.0` by default and the daemon attaches to the xcli-core HTTP
- * server, which calls `listen(port)` without a host — i.e. all interfaces,
- * not loopback-only. Workspace controls add no new listener (they ride this
- * same WS endpoint), so they do not extend remote reachability; hardening
- * the bind to 127.0.0.1 would be a separate, behavior-changing fix.
+ * The daemon uses its private HTTP listener for this endpoint. Standalone
+ * servers keep their own host option for backwards compatibility.
  */
 export class WSServer extends EventEmitter {
   private port: number;
@@ -175,6 +181,34 @@ export class WSServer extends EventEmitter {
   private readonly sessionManager: SessionManager;
   private readonly messageDispatcher: MessageDispatcher;
   private readonly workspaceController: WorkspaceController;
+  // Scope ordering to a page. A slow input must not delay a different account or health pings.
+  private readonly inputTails = new WeakMap<Page, PendingInput>();
+  private control?: SessionControl;
+
+  setSessionControl(control: SessionControl): void {
+    this.control = control;
+  }
+
+  localPanelStream(session: string): boolean {
+    return this.isPanelAccount(session) && !!this.control?.status(session)?.occupied;
+  }
+
+  isPanelAccount(session: string): boolean {
+    return !!this.control?.isAccount(session);
+  }
+
+  panelClaimed(session: string): boolean {
+    return !!this.control?.status(session);
+  }
+
+  retainPanelOnTimeout(session: string, handoffId: string): boolean {
+    return this.control?.retainOnTimeout(session, handoffId) ?? false;
+  }
+
+  interactionUrl(session: string): string {
+    const route = this.isPanelAccount(session) || this.panelClaimed(session) ? '/sessions?session=' : '/preview/';
+    return `http://localhost:${this.getPort()}${route}${encodeURIComponent(session)}`;
+  }
 
   constructor(config: WSServerConfig = {}) {
     super();
@@ -256,7 +290,9 @@ export class WSServer extends EventEmitter {
   // -----------------------------------------------------------------------
 
   registerSession(sessionId: string, page: Page, options?: { interval?: number; quality?: number; type?: 'jpeg' | 'png'; width?: number; height?: number }): void {
-    this.sessionManager.registerSession(sessionId, page, options);
+    // Only a local account can use the panel's full-resolution live stream.
+    const capture = this.isPanelAccount(sessionId) ? { width: 1440, height: 900, quality: 88, ...options } : options;
+    this.sessionManager.registerSession(sessionId, page, capture);
   }
 
   /** Restart screencast for a session — used by viewer reconnect button. */
@@ -385,9 +421,15 @@ export class WSServer extends EventEmitter {
 
     httpServer.on('upgrade', (request, socket, head) => {
       if (request.url === path || request.url?.startsWith(path + '/')) {
+        if (this.control && (!isLocalRequest(request) || !checkWorkspaceTrust(extractPeerInfo(request), this.port).ok)) {
+          socket.destroy();
+          return;
+        }
         this.wsServer!.handleUpgrade(request, socket, head, (ws) => {
           const urlPath = (request.url || '').replace(/\?.*$/, '').replace(/\/+$/, '');
-          const sessionId = urlPath === path ? undefined : urlPath.slice(path.length + 1);
+          let sessionId: string | undefined;
+          try { sessionId = urlPath === path ? undefined : decodeURIComponent(urlPath.slice(path.length + 1)); }
+          catch { ws.close(1008, 'Invalid session'); return; }
           this.wsServer!.emit('connection', ws, request, sessionId);
         });
       }
@@ -395,13 +437,18 @@ export class WSServer extends EventEmitter {
 
     this.setupConnectionHandler(this.wsServer);
 
-    const addr = httpServer.address();
-    if (addr && typeof addr === 'object') {
-      this.port = addr.port;
-    }
-
     this.isRunning = true;
-    this.emit('started', { port: this.port, path });
+    // The HTTP host may still be binding when the viewer is attached. Use its
+    // actual listening port for the local origin check, never the Host header.
+    const attached = this.wsServer;
+    const onListening = () => {
+      if (this.wsServer !== attached || !this.isRunning) return;
+      const addr = httpServer.address();
+      if (addr && typeof addr === 'object') this.port = addr.port;
+      this.emit('started', { port: this.port, path });
+    };
+    if (httpServer.listening) onListening();
+    else httpServer.once('listening', onListening);
   }
 
   async stop(): Promise<void> {
@@ -475,7 +522,9 @@ export class WSServer extends EventEmitter {
             return;
           }
 
-          this.handleInboundMessage(clientId, msg).catch(() => {});
+          this.handleInboundMessage(clientId, msg).catch(() => {
+            if (this.control) this.sendToClient(clientId, { type: 'workspace_error', message: '操作未完成，请核对页面后再试。' });
+          });
         } catch {
           // ignore parse errors
         }
@@ -516,9 +565,107 @@ export class WSServer extends EventEmitter {
   // -----------------------------------------------------------------------
 
   private async handleInboundMessage(clientId: string, msg: WSInboundMessage): Promise<void> {
+    if ((msg.type === 'input_mouse' || msg.type === 'click') &&
+        (!Number.isFinite(msg.x) || !Number.isFinite(msg.y))) return;
+
     const sessionId = this.sessionManager.getClientSessionId(clientId);
     const page = sessionId ? this.sessionManager.getPageForSession(sessionId) ?? null : null;
+    if (msg.type === 'panel_bind') {
+      if (sessionId && page && this.control?.bind(sessionId, clientId, msg.token, msg.handoffId)) {
+        this.sendToClient(clientId, { type: 'panel_ready', handoffId: msg.handoffId });
+      } else {
+        this.sendToClient(clientId, { type: 'workspace_error', message: '接管已失效，请从工作台重新进入。' });
+      }
+      return;
+    }
+    const ordered = msg.type === 'solved' || msg.type === 'click' ||
+      msg.type === 'workspace_navigate' || msg.type === 'workspace_history' || msg.type === 'workspace_tab' ||
+      msg.type === 'select_view' || msg.type === 'file_upload' ||
+      msg.type === 'keypress' || msg.type === 'type' || msg.type === 'scroll' ||
+      msg.type === 'focus_element' || msg.type === 'focus_clear' ||
+      msg.type === 'input_mouse' || msg.type === 'input_keyboard' ||
+      msg.type === 'input_fill' || msg.type === 'input_insert_text' || msg.type === 'input_blur';
+    if (this.control && sessionId && (ordered || msg.type === 'file_list' || msg.type === 'file_download')
+        && !this.control.permits(sessionId, clientId)) {
+      this.sendToClient(clientId, { type: 'workspace_error', message: '此页仅供查看，请从工作台接管后操作。' });
+      return;
+    }
+    if (!ordered || !page || !sessionId) {
+      return this.dispatchInboundMessage(clientId, msg, sessionId, page);
+    }
 
+    // A WS listener does not await the previous frame. The driver's async move
+    // preceding mouseDown can otherwise finish *after* the one for mouseUp.
+    // Bind each event to the original page/owner; never replay after a rebind.
+    const client = this.sessionManager.getClient(clientId);
+    const gate = getActiveHandoffGate(sessionId);
+    const current = () => this.sessionManager.getClient(clientId) === client &&
+      this.sessionManager.getClientSessionId(clientId) === sessionId &&
+      this.sessionManager.getPageForSession(sessionId) === page &&
+      getActiveHandoffGate(sessionId) === gate &&
+      (!this.control || this.control.permits(sessionId, clientId));
+    const prior = this.inputTails.get(page);
+    const move = msg.type === 'input_mouse' && msg.action === 'move';
+    // Keep only the most recent consecutive, not-yet-started pointer sample.
+    // Never collapse a press, release, keyboard event or another user's move.
+    if (move && prior?.move?.clientId === clientId && prior.move.current()) {
+      prior.move.message = msg;
+      return prior.done;
+    }
+    const queued = prior && move ? { clientId, current, message: msg } : undefined;
+    const run = async () => {
+      if (!current()) {
+        if (msg.type === 'solved' && this.control) {
+          this.sendToClient(clientId, { type: 'workspace_error', message: '页面已切换，请核对当前标签页再交还。' });
+        }
+        return;
+      }
+      const message = queued?.message ?? msg;
+      if (queued) {
+        const tail = this.inputTails.get(page);
+        if (tail?.move === queued) delete tail.move;
+      }
+      const draft = this.control?.draftFor(clientId);
+      const doneWriting = move ? undefined : this.control?.writing(clientId);
+      try {
+        if (draft && !move && message.type !== 'solved') {
+          const crop = this.streamCoordinator.getCrop(sessionId);
+          await draft.observe(page, message, crop?.box.x ?? 0, crop?.box.y ?? 0);
+          if (!current()) return;
+        }
+        await this.dispatchInboundMessage(clientId, message, sessionId, page, current);
+        // In-page filters often update the tab title without a navigation.
+        // Read only after the actual driver click, including slower touch taps.
+        if (draft && current() && (message.type === 'click' || (message.type === 'input_mouse' &&
+          (message.action === 'up' || message.action === 'click')))) {
+          void this.workspaceController.pushState(sessionId, (sid, state) => {
+            if (current()) this.sendWorkspaceToSessionClients(sid, state);
+          }).catch(() => { /* title refresh must not fail a human input */ });
+        }
+      } catch (err) {
+        draft?.stop('操作未完成，请重新演示。');
+        throw err;
+      } finally { doneWriting?.(); }
+    };
+    // If an earlier input fails, drop the already queued follow-ups (including
+    // Continue). A fresh explicit request after the queue drains may proceed.
+    const done = prior ? prior.done.then(run) : run();
+    const next: PendingInput = { done, move: queued };
+    this.inputTails.set(page, next);
+    try {
+      await done;
+    } finally {
+      if (this.inputTails.get(page) === next) this.inputTails.delete(page);
+    }
+  }
+
+  private async dispatchInboundMessage(
+    clientId: string,
+    msg: WSInboundMessage,
+    sessionId: string | undefined,
+    page: Page | null,
+    isCurrent?: () => boolean,
+  ): Promise<void> {
     // Adjust coordinates for active crop (sub-view offset)
     const crop = sessionId ? this.streamCoordinator.getCrop(sessionId) : undefined;
     const ox = crop ? crop.box.x : 0;
@@ -528,6 +675,18 @@ export class WSServer extends EventEmitter {
     // names the handoff being confirmed, so a late/duplicate confirmation of an earlier
     // handoff can never release a later one (#554).
     if (msg.type === 'solved') {
+      if (sessionId && this.control) {
+        const gate = getActiveHandoffGate(sessionId);
+        if (gate && (gate.starting || gate.handoffId !== msg.handoffId)) {
+          this.sendToClient(clientId, { type: 'workspace_error', message: '交接状态已变化，请核对最新任务。' });
+          return;
+        }
+        const mode = await this.control.release(sessionId, clientId, msg.handoffId);
+        if (mode === 'manual') {
+          this.broadcastToSession(sessionId, { type: 'resolved', sessionId, handoffId: msg.handoffId });
+          return;
+        }
+      }
       this.emit('human-solved', { sessionId: sessionId ?? null, clientId, ...(msg.handoffId ? { handoffId: msg.handoffId } : {}) });
       return;
     }
@@ -602,6 +761,7 @@ export class WSServer extends EventEmitter {
       page,
       message: msg,
       cropOffset: { ox, oy },
+      isCurrent,
       sendToClient: (id, message) => this.sendToClient(id, message),
       broadcastToSession: (sid, message) => this.broadcastToSession(sid, message),
     };
@@ -614,6 +774,7 @@ export class WSServer extends EventEmitter {
   // -----------------------------------------------------------------------
 
   private handleClientDisconnect(clientId: string): void {
+    this.control?.disconnect(clientId);
     const sessionId = this.sessionManager.getClientSessionId(clientId);
     if (sessionId) {
       this.stopScreencastIfNeeded(sessionId);
@@ -638,6 +799,10 @@ export class WSServer extends EventEmitter {
   }
 
   broadcastToSession(sessionId: string, message: WSMessage): void {
+    if (message.type === 'resolved' || message.type === 'captcha-detected') {
+      this.control?.events.emit(sessionId, message.type === 'resolved' ? 'returned' : 'waiting',
+        { handoffId: message.handoffId, paused: message.type !== 'resolved' });
+    }
     const clients = this.sessionManager.getSessionClients(sessionId);
     if (!clients) return;
     for (const clientId of clients) {

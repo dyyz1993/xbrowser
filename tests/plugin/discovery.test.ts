@@ -92,6 +92,12 @@ describe('compareVersions', () => {
   });
 
   it('refuses to guess on non-semver values', () => {
+    expect(compareVersions('1.0.0+build.42', '1.0.0+beta')).toBe(0);
+    expect(compareVersions('1.0.0-3', '1.0.0--tag')).toBeLessThan(0);
+    for (const malformed of ['1.0.0extra', '1.0.0.1', '01.2.3', '1.0.0-01', '1.0.0-alpha..1', '1.0.0+']) {
+      expect(compareVersions(malformed, '1.0.0')).toBeNull();
+      expect(compareVersions('9.2.0', malformed)).toBeNull();
+    }
     expect(compareVersions('latest', '1.0.0')).toBeNull();
     expect(compareVersions('1.0', '1.0.0')).toBeNull();
   });
