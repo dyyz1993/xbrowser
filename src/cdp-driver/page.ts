@@ -14,6 +14,7 @@
 
 import { EventEmitter } from 'node:events';
 import { errMsg } from '../utils/error.js';
+import { pref } from '../utils/prefs.js';
 import type { CDPConnection } from './connection.js';
 import type {
   XBPage, XBContext, XBBrowser, XBLocator, XBMouse, XBKeyboard,
@@ -68,11 +69,14 @@ export class XBPageImpl implements XBPage {
   private _closed = false;
   private _url = 'about:blank';
   private _viewportSize: { width: number; height: number } | null = null;
-  private _loadState: PageLoadState = {
+  // NavigationService resets this exact object on goto/reload, even for tabs
+  // attached after their first document loaded. Never replace the reference.
+  private readonly _loadState: PageLoadState = {
     loadFired: true,
     domContentFired: true,
     networkIdle: true,
   };
+  private readonly loadWaiters = new Set<(error?: Error) => void>();
 
   readonly mouse: XBMouse;
   readonly keyboard: XBKeyboard;
@@ -271,7 +275,7 @@ export class XBPageImpl implements XBPage {
       // the load state as reached, or every waitForLoadState('load'/'dom…')
       // needlessly burns its full timeout (d07: 30s per call).
       if (curUrl && curUrl !== 'about:blank' && curUrl !== '') {
-        this._loadState = { loadFired: true, domContentFired: true, networkIdle: true };
+        Object.assign(this._loadState, { loadFired: true, domContentFired: true, networkIdle: true });
       }
     } catch { /* target info optional */ }
   }
@@ -316,8 +320,40 @@ export class XBPageImpl implements XBPage {
 
     if (checkState()) return;
 
+    // Reuse the session's lifecycle events. The check above also covers CDP
+    // events delivered before the navigation command's reply. The preference
+    // belongs to this command, not to the async context of the socket callback.
+    if ((state === 'load' || state === 'domcontentloaded') && pref('XBROWSER_ACCELERATE') === '1') {
+      if (this._browserImpl.disconnected) throw new Error('Browser is disconnected');
+      return new Promise<void>((resolve, reject) => {
+        const disconnected = (): void => finish(new Error('Browser is disconnected'));
+        const detached = (event: unknown): void => {
+          if ((event as { sessionId?: string })?.sessionId === this.sessionId) {
+            finish(new Error('Page is closed'));
+          }
+        };
+        const finish = (error?: Error): void => {
+          if (!error && !checkState()) return;
+          clearTimeout(timer);
+          this.loadWaiters.delete(finish);
+          this.conn.off('disconnect', disconnected);
+          this.conn.off('Target.detachedFromTarget', detached);
+          if (error) reject(error);
+          else resolve();
+        };
+        const timer = setTimeout(() => {
+          finish(new Error(`waitForLoadState('${state}') timeout after ${timeout}ms`));
+        }, timeout);
+        this.loadWaiters.add(finish);
+        this.conn.on('disconnect', disconnected);
+        this.conn.on('Target.detachedFromTarget', detached);
+      });
+    }
+
     return new Promise((resolve, reject) => {
+      let poll: ReturnType<typeof setTimeout>;
       const timer = setTimeout(() => {
+        clearTimeout(poll);
         reject(new Error(`waitForLoadState('${state}') timeout after ${timeout}ms`));
       }, timeout);
 
@@ -326,7 +362,7 @@ export class XBPageImpl implements XBPage {
           clearTimeout(timer);
           resolve();
         } else {
-          setTimeout(check, 50);
+          poll = setTimeout(check, 50);
         }
       };
       check();
@@ -711,6 +747,7 @@ export class XBPageImpl implements XBPage {
   async close(): Promise<void> {
     if (this._closed) return;
     this._closed = true;
+    for (const finish of this.loadWaiters) finish(new Error('Page is closed'));
 
     // Clear network idle timer to prevent leaks
     if (this.networkIdleTimer) {
@@ -883,8 +920,14 @@ export class XBPageImpl implements XBPage {
       setUrl: (url) => { this._url = url; },
       currentUrl: () => this.url(),
       mainFrame: () => this.mainFrame(),
-      markLoadFired: () => { this._loadState.loadFired = true; },
-      markDomContentFired: () => { this._loadState.domContentFired = true; },
+      markLoadFired: () => {
+        this._loadState.loadFired = true;
+        for (const check of this.loadWaiters) check();
+      },
+      markDomContentFired: () => {
+        this._loadState.domContentFired = true;
+        for (const check of this.loadWaiters) check();
+      },
       getBeforeUnloadAccept: () => this._beforeUnloadAccept,
       setInputFiles: (selector, files) => this.setInputFiles(selector, files),
     });

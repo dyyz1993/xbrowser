@@ -141,3 +141,18 @@ return await xb.snapshot();
 **不是沙箱。** 脚本跑在运行 `xbrowser` 的那台机器上，权限和你自己跑一个 `node` 脚本一样。这是给能跑 Bash 的 agent 用的：它本来就能跑 `node`，`code` 没有给它任何新的权限，所以这里不需要沙箱。
 
 也正因为这样，**MCP 服务器里没有对应的 `browser_code` 工具**：在 MCP 服务端执行模型写的代码，等于让任何能对模型说话的人（比如页面里的一段提示注入）在跑 MCP 的机器上执行代码；这一类工具出过事（Playwright MCP 的 `browser_run_code` 因 RCE 改名 `browser_run_code_unsafe`），要做就得有沙箱、命令白名单、逐步审批和一次安全评审。需要多步的 MCP 调用用 `browser_batch`（它的每一步都是一条已有的命令）。
+
+## 可选的 CDP 加速
+
+`XBROWSER_ACCELERATE=1` 只对当前命令生效。等待 `load` 和 `domcontentloaded` 时直接响应页面事件，保留原超时，`networkidle` 的判断不变。
+
+```bash
+XBROWSER_ACCELERATE=1 XBROWSER_STEALTH=fast xbrowser code --session demo <<'EOF'
+await xb.goto('https://example.org')
+return await xb.text('h1')
+EOF
+```
+
+输入加速只在已有的 `fast` 或 `off` 模式下启用。顶层页面中唯一、可见且中心能命中的 CSS 目标可以走快速点击。鼠标移入后会再次检查位置，目标移动时停止。普通短文本框可通过 CDP 一次插入并立即回读。检测到的受控编辑器和富文本继续走原输入逻辑。需要逐键事件或页面会异步改写输入时，请使用 `XBROWSER_FILL_TYPE=type`。一旦按下鼠标或文字可能已经送达，失败时不会盲目重发。
+
+默认关闭，设置 `XBROWSER_ACCELERATE=0` 即可在同一 daemon 内对照。真实任务的同机对比见[评测说明](../tests/benchmarks/real-world/README.md)。
